@@ -208,6 +208,9 @@ interface PlannerTopicDao {
     @Query("SELECT * FROM planner_topics WHERE subjectId = :subjectId AND isArchived = 0 ORDER BY sortOrder, name COLLATE NOCASE")
     fun observeForSubject(subjectId: String): Flow<List<PlannerTopicEntity>>
 
+    @Query("SELECT * FROM planner_topics WHERE isArchived = 0 ORDER BY sortOrder, name COLLATE NOCASE")
+    fun observeAllActive(): Flow<List<PlannerTopicEntity>>
+
     @Upsert
     suspend fun upsert(topic: PlannerTopicEntity)
 

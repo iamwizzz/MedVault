@@ -51,6 +51,9 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val tasks by database.tasks().observeAll().collectAsState(initial = emptyList())
     val subjects by database.subjects().observeActive().collectAsState(initial = emptyList())
+    val topics by database.topics().observeAllActive().collectAsState(initial = emptyList())
+    var selectedSubject by remember { mutableStateOf<PlannerSubjectEntity?>(null) }
+    var showSessionEditor by remember { mutableStateOf(false) }
     var destination by remember { mutableStateOf(PlannerDestination.OVERVIEW) }
     var drawerOpen by remember { mutableStateOf(false) }
     val plannerDrawerState = rememberDrawerState(DrawerValue.Closed)
@@ -116,7 +119,7 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
         Scaffold(
             containerColor = PlannerBg,
             floatingActionButton = {
-                if (destination in setOf(PlannerDestination.OVERVIEW, PlannerDestination.TASKS, PlannerDestination.SUBJECTS)) {
+                if (destination in setOf(PlannerDestination.OVERVIEW, PlannerDestination.MY_DAY, PlannerDestination.TASKS, PlannerDestination.SUBJECTS)) {
                     Box {
                         FloatingActionButton(
                             onClick = { showAddMenu = true },
@@ -126,7 +129,7 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
                         ) { Icon(Icons.Default.Add, contentDescription = "Add") }
                         DropdownMenu(expanded = showAddMenu, onDismissRequest = { showAddMenu = false }) {
                             DropdownMenuItem(text = { Text("New task") }, leadingIcon = { Icon(Icons.Default.Checklist, null) }, onClick = { showAddMenu = false; editingTask = null; showTaskEditor = true })
-                            DropdownMenuItem(text = { Text("New subject") }, leadingIcon = { Icon(Icons.Default.MenuBook, null) }, onClick = { showAddMenu = false; showSubjectEditor = true })
+                            DropdownMenuItem(text = { Text("New subject") }, leadingIcon = { Icon(Icons.Default.MenuBook, null) }, onClick = { showAddMenu = false; showSubjectEditor = true })\n                            if (destination == PlannerDestination.MY_DAY) DropdownMenuItem(text = { Text("Plan study session") }, leadingIcon = { Icon(Icons.Default.Schedule, null) }, onClick = { showAddMenu = false; showSessionEditor = true })
                         }
                     }
                 }
@@ -198,7 +201,7 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
             }
         )
     }
-    if (showSubjectEditor) {
+    if (showSessionEditor) {\n        PlannerSessionEditorSheet(tasks, subjects, topics, onDismiss = { showSessionEditor = false }, onSave = { session -> scope.launch { database.sessions().upsert(session) }; showSessionEditor = false })\n    }\n    if (showSubjectEditor) {
         PlannerSubjectEditorDialog(
             onDismiss = { showSubjectEditor = false },
             onSave = { name ->
@@ -420,7 +423,7 @@ private fun PlannerTaskEditorSheet(
     var duration by remember(initial?.id) { mutableStateOf(initial?.durationMinutes?.takeIf { it > 0 }?.toString().orEmpty()) }
     var notes by remember(initial?.id) { mutableStateOf(initial?.notes.orEmpty()) }
     var status by remember(initial?.id) { mutableStateOf(initial?.status ?: "PENDING") }
-    var subjectMenu by remember { mutableStateOf(false) }
+    var topicId by remember(initial?.id) { mutableStateOf(initial?.topicId) }\n    var topicMenu by remember { mutableStateOf(false) }\n    var subjectMenu by remember { mutableStateOf(false) }
     var typeMenu by remember { mutableStateOf(false) }
     var priorityMenu by remember { mutableStateOf(false) }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Color(0xFF151E31), contentColor = PlannerInk) {
@@ -434,7 +437,7 @@ private fun PlannerTaskEditorSheet(
                     subjects.forEach { subject -> DropdownMenuItem(text = { Text(subject.name) }, onClick = { subjectName = subject.name; subjectMenu = false }) }
                 }
             }
-            OutlinedTextField(due, { due = it }, Modifier.fillMaxWidth(), label = { Text("Due date (YYYY-MM-DD)") }, singleLine = true)
+            Box {\n                OutlinedButton(onClick = { topicMenu = true }, modifier = Modifier.fillMaxWidth(), enabled = subjectName.isNotBlank()) { Text(topics.firstOrNull { it.id == topicId }?.name ?: "No topic") }\n                DropdownMenu(topicMenu, { topicMenu = false }) {\n                    DropdownMenuItem(text = { Text("No topic") }, onClick = { topicId = null; topicMenu = false })\n                    topics.filter { it.subjectId == subjects.firstOrNull { s -> s.name == subjectName }?.id }.forEach { topic -> DropdownMenuItem(text = { Text(topic.name) }, onClick = { topicId = topic.id; topicMenu = false }) }\n                }\n            }\n            OutlinedTextField(due, { due = it }, Modifier.fillMaxWidth(), label = { Text("Due date (YYYY-MM-DD)") }, singleLine = true)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(Modifier.weight(1f)) {
                     OutlinedButton(onClick = { typeMenu = true }, modifier = Modifier.fillMaxWidth()) { Text(type) }

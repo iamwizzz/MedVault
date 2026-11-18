@@ -1,0 +1,160 @@
+package com.medvault.app
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import java.time.*
+import java.time.format.DateTimeFormatter
+import java.util.UUID
+
+private val PWInk = Color(0xFFF5F6FA)
+private val PWMuted = Color(0xFF9299AA)
+private val PWPanel = Color(0xFF171D30)
+private val PWAccent = Color(0xFF78AFFF)
+private val PWFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+
+@Composable
+fun PlannerSubjectTopicsContent(subject: PlannerSubjectEntity, database: PlannerDatabase, onBack: () -> Unit, onAddSession: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val topics by database.topics().observeForSubject(subject.id).collectAsState(initial = emptyList())
+    var editing by remember { mutableStateOf<PlannerTopicEntity?>(null) }
+    var parent by remember { mutableStateOf<PlannerTopicEntity?>(null) }
+    var showEditor by remember { mutableStateOf(false) }
+    val roots = topics.filter { it.parentTopicId == null }
+    Column(Modifier.fillMaxSize()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, null); Text("Subjects") }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onAddSession) { Icon(Icons.Default.Schedule, null); Text("Session") }
+        }
+        Text(subject.name, color = PWInk, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+        Text("${topics.size} topics", color = PWMuted, fontSize = 12.sp)
+        Button(onClick = { editing = null; parent = null; showEditor = true }, colors = ButtonDefaults.buttonColors(containerColor = PWAccent, contentColor = Color(0xFF080B12))) { Icon(Icons.Default.Add, null); Text("Add topic") }
+        if (roots.isEmpty()) { PWEmpty("No topics yet", "Create topics and optional subtopics for this subject.") }
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp), contentPadding = PaddingValues(bottom = 80.dp)) {
+            items(roots, key = { it.id }) { root ->
+                val children = topics.filter { it.parentTopicId == root.id }
+                Card(colors = CardDefaults.cardColors(containerColor = PWPanel), shape = RoundedCornerShape(16.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) { Text(root.name, color = PWInk, fontWeight = FontWeight.SemiBold); Text("${children.size} subtopics", color = PWMuted, fontSize = 11.sp) }
+                            IconButton(onClick = { editing = root; parent = null; showEditor = true }) { Icon(Icons.Default.Edit, null, tint = PWMuted) }
+                            IconButton(onClick = { scope.launch { database.topics().archive(root.id) } }) { Icon(Icons.Default.Archive, null, tint = PWMuted) }
+                            IconButton(onClick = { editing = null; parent = root; showEditor = true }) { Icon(Icons.Default.Add, "Add subtopic", tint = PWAccent) }
+                        }
+                        children.forEach { child ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("↳  ${child.name}", color = PWInk, modifier = Modifier.weight(1f), fontSize = 13.sp)
+                                IconButton(onClick = { editing = child; parent = null; showEditor = true }) { Icon(Icons.Default.Edit, null, tint = PWMuted) }
+                                IconButton(onClick = { scope.launch { database.topics().archive(child.id) } }) { Icon(Icons.Default.Archive, null, tint = PWMuted) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (showEditor) {
+        var name by remember(editing?.id, parent?.id) { mutableStateOf(editing?.name.orEmpty()) }
+        AlertDialog(onDismissRequest = { showEditor = false }, title = { Text(if (parent != null) "New subtopic" else if (editing == null) "New topic" else "Rename topic") },
+            text = { OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true) },
+            confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = {
+                val old = editing; val parentTopic = parent
+                scope.launch { database.topics().upsert(PlannerTopicEntity(id = old?.id ?: UUID.randomUUID().toString(), subjectId = subject.id, name = name.trim(), parentTopicId = old?.parentTopicId ?: parentTopic?.id, createdAt = old?.createdAt ?: System.currentTimeMillis())) }
+                showEditor = false
+            }) { Text("Save", color = PWAccent) } },
+            dismissButton = { TextButton(onClick = { showEditor = false }) { Text("Cancel") } }, containerColor = Color(0xFF151E31), titleContentColor = PWInk)
+    }
+}
+
+@Composable
+fun PlannerMyDayContent(database: PlannerDatabase, tasks: List<PlannerTaskEntity>, onAddSession: () -> Unit, onEditTask: (PlannerTaskEntity) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val today = LocalDate.now()
+    val zone = ZoneId.systemDefault()
+    val from = remember(today) { today.atStartOfDay(zone).toInstant().toEpochMilli() }
+    val until = remember(today) { today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() }
+    val sessions by database.sessions().observeBetween(from, until).collectAsState(initial = emptyList())
+    val due = tasks.filter { it.dueDate == today.toString() && it.status != "COMPLETED" }
+    val unscheduled = tasks.filter { it.dueDate.isBlank() && it.status != "COMPLETED" }
+    Column(Modifier.fillMaxSize()) {
+        Text(today.format(DateTimeFormatter.ofPattern("EEEE, d MMMM")), color = PWMuted, fontSize = 13.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) { Text("Study sessions", color = PWInk, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f)); TextButton(onClick = onAddSession) { Icon(Icons.Default.Add, null); Text("Plan session") } }
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 90.dp)) {
+            if (sessions.isEmpty()) item { PWEmpty("No sessions planned", "Add a time block, linked to a task or independent.") }
+            items(sessions, key = { it.id }) { session ->
+                Card(colors = CardDefaults.cardColors(containerColor = PWPanel), shape = RoundedCornerShape(15.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(session.title, color = PWInk, fontWeight = FontWeight.SemiBold)
+                            Text("${Instant.ofEpochMilli(session.startAt).atZone(zone).format(DateTimeFormatter.ofPattern("HH:mm"))} – ${Instant.ofEpochMilli(session.endAt).atZone(zone).format(DateTimeFormatter.ofPattern("HH:mm"))}", color = PWMuted, fontSize = 12.sp)
+                            Text(session.status.lowercase().replaceFirstChar { it.uppercase() }, color = PWAccent, fontSize = 10.sp)
+                        }
+                        if (session.status == "PLANNED") {
+                            TextButton(onClick = { scope.launch { database.sessions().updateCompletion(session.id, "COMPLETED", ((session.endAt-session.startAt)/60000).toInt()) } }) { Text("Done") }
+                            TextButton(onClick = { scope.launch { database.sessions().updateCompletion(session.id, "SKIPPED", null) } }) { Text("Skip") }
+                        }
+                    }
+                }
+            }
+            item { Text("Due today", color = PWInk, fontWeight = FontWeight.SemiBold) }
+            if (due.isEmpty()) item { Text("No tasks due today.", color = PWMuted, fontSize = 12.sp) }
+            items(due, key = { "due-${it.id}" }) { t -> PWTask(t, { scope.launch { database.tasks().upsert(t.copy(status = "COMPLETED", completedAt = System.currentTimeMillis())) } }, { onEditTask(t) }) }
+            item { Text("Unscheduled tasks", color = PWInk, fontWeight = FontWeight.SemiBold) }
+            if (unscheduled.isEmpty()) item { Text("No unscheduled tasks.", color = PWMuted, fontSize = 12.sp) }
+            items(unscheduled.take(8), key = { "unscheduled-${it.id}" }) { t -> PWTask(t, {}, { onEditTask(t) }) }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PlannerSessionEditorSheet(tasks: List<PlannerTaskEntity>, subjects: List<PlannerSubjectEntity>, topics: List<PlannerTopicEntity>, onDismiss: () -> Unit, onSave: (PlannerSessionEntity) -> Unit) {
+    val zone = ZoneId.systemDefault()
+    val startDefault = LocalDateTime.now().withSecond(0).withNano(0).plusMinutes(30)
+    var title by remember { mutableStateOf("") }
+    var start by remember { mutableStateOf(startDefault.format(PWFormat)) }
+    var end by remember { mutableStateOf(startDefault.plusHours(1).format(PWFormat)) }
+    var taskId by remember { mutableStateOf<Long?>(null) }
+    var subjectId by remember { mutableStateOf<String?>(null) }
+    var topicId by remember { mutableStateOf<String?>(null) }
+    var notes by remember { mutableStateOf("") }
+    var taskMenu by remember { mutableStateOf(false) }
+    var subjectMenu by remember { mutableStateOf(false) }
+    var topicMenu by remember { mutableStateOf(false) }
+    val parsedStart = runCatching { LocalDateTime.parse(start, PWFormat) }.getOrNull()
+    val parsedEnd = runCatching { LocalDateTime.parse(end, PWFormat) }.getOrNull()
+    val valid = title.isNotBlank() && parsedStart != null && parsedEnd != null && parsedEnd.isAfter(parsedStart)
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Color(0xFF151E31), contentColor = PWInk) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Plan study session", fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("Title *") }, singleLine = true)
+            OutlinedTextField(start, { start = it }, Modifier.fillMaxWidth(), label = { Text("Start (YYYY-MM-DD HH:MM)") }, singleLine = true)
+            OutlinedTextField(end, { end = it }, Modifier.fillMaxWidth(), label = { Text("End (YYYY-MM-DD HH:MM)") }, singleLine = true)
+            Box { OutlinedButton(onClick = { taskMenu = true }, modifier = Modifier.fillMaxWidth()) { Text(tasks.firstOrNull { it.id == taskId }?.title ?: "Independent session") }
+                DropdownMenu(taskMenu, { taskMenu = false }) { DropdownMenuItem(text = { Text("Independent session") }, onClick = { taskId = null; taskMenu = false }); tasks.filter { it.status != "COMPLETED" }.forEach { t -> DropdownMenuItem(text = { Text(t.title) }, onClick = { taskId = t.id; if (title.isBlank()) title = t.title; taskMenu = false }) } } }
+            Box { OutlinedButton(onClick = { subjectMenu = true }, modifier = Modifier.fillMaxWidth()) { Text(subjects.firstOrNull { it.id == subjectId }?.name ?: "No subject") }
+                DropdownMenu(subjectMenu, { subjectMenu = false }) { DropdownMenuItem(text = { Text("No subject") }, onClick = { subjectId = null; topicId = null; subjectMenu = false }); subjects.forEach { s -> DropdownMenuItem(text = { Text(s.name) }, onClick = { subjectId = s.id; topicId = null; subjectMenu = false }) } } }
+            Box { OutlinedButton(onClick = { topicMenu = true }, modifier = Modifier.fillMaxWidth(), enabled = subjectId != null) { Text(topics.firstOrNull { it.id == topicId }?.name ?: "No topic") }
+                DropdownMenu(topicMenu, { topicMenu = false }) { DropdownMenuItem(text = { Text("No topic") }, onClick = { topicId = null; topicMenu = false }); topics.filter { it.subjectId == subjectId }.forEach { t -> DropdownMenuItem(text = { Text(t.name) }, onClick = { topicId = t.id; topicMenu = false }) } } }
+            OutlinedTextField(notes, { notes = it }, Modifier.fillMaxWidth(), label = { Text("Notes") }, minLines = 2)
+            if (!valid) Text("Enter valid dates. End must be after start.", color = Color(0xFFFFB27A), fontSize = 11.sp)
+            Button(enabled = valid, onClick = { onSave(PlannerSessionEntity(UUID.randomUUID().toString(), title.trim(), taskId, subjectId, topicId, parsedStart!!.atZone(zone).toInstant().toEpochMilli(), parsedEnd!!.atZone(zone).toInstant().toEpochMilli(), notes = notes.trim())) }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = PWAccent, contentColor = Color(0xFF080B12))) { Text("Save session") }
+        }
+    }
+}
+
+@Composable private fun PWEmpty(title: String, detail: String) { Card(colors = CardDefaults.cardColors(containerColor = PWPanel), shape = RoundedCornerShape(16.dp)) { Column(Modifier.fillMaxWidth().padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) { Text(title, color = PWInk, fontWeight = FontWeight.SemiBold); Text(detail, color = PWMuted, fontSize = 12.sp) } } }
+@Composable private fun PWTask(task: PlannerTaskEntity, onDone: () -> Unit, onEdit: () -> Unit) { Card(Modifier.fillMaxWidth().clickable(onClick = onEdit), colors = CardDefaults.cardColors(containerColor = PWPanel), shape = RoundedCornerShape(14.dp)) { Row(Modifier.padding(11.dp), verticalAlignment = Alignment.CenterVertically) { Text(task.title, color = PWInk, modifier = Modifier.weight(1f)); TextButton(onClick = onDone) { Text("Done") } } } }
