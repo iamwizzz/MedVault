@@ -332,7 +332,7 @@ private fun PlannerSubjectsContent(
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp), contentPadding = PaddingValues(bottom = 90.dp)) {
                 items(subjects, key = { it.id }) { subject ->
-                    Card(colors = CardDefaults.cardColors(containerColor = PlannerPanel), shape = RoundedCornerShape(17.dp)) {
+                    Card(modifier = Modifier.fillMaxWidth().clickable { onSelect(subject) }, colors = CardDefaults.cardColors(containerColor = PlannerPanel), shape = RoundedCornerShape(17.dp)) {
                         Row(Modifier.fillMaxWidth().padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(40.dp).background(PlannerAccent.copy(alpha = 0.13f), RoundedCornerShape(13.dp)), contentAlignment = Alignment.Center) {
                                 Icon(Icons.Default.MenuBook, null, tint = PlannerAccent)
