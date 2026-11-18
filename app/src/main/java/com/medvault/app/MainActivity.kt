@@ -2192,6 +2192,24 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
     var editionSearchLoading by state.editionSearchLoading
     var editionSearchLoaded by state.editionSearchLoaded
     var pendingDeleteLecture by remember { mutableStateOf<DownloadedLecture?>(null) }
+    val pinPreferences = remember(context) {
+        context.getSharedPreferences("medvault_pinned_lecture_subjects", android.content.Context.MODE_PRIVATE)
+    }
+    var pinnedSubjectKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    fun subjectPinKey(subject: TelegramForumTopic): String =
+        "${activeEdition.name}:${subject.chatId}:${subject.topicId}"
+    LaunchedEffect(activeEdition, topics, pinPreferences) {
+        pinnedSubjectKeys = topics.asSequence()
+            .map(::subjectPinKey)
+            .filter { pinPreferences.getBoolean(it, false) }
+            .toSet()
+    }
+    fun toggleSubjectPin(subject: TelegramForumTopic) {
+        val key = subjectPinKey(subject)
+        val shouldPin = key !in pinnedSubjectKeys
+        pinnedSubjectKeys = if (shouldPin) pinnedSubjectKeys + key else pinnedSubjectKeys - key
+        pinPreferences.edit().putBoolean(key, shouldPin).apply()
+    }
     // Keep a small LRU of completed subject histories. A generation token owns
     // each request so callbacks from a screen we have left cannot mutate it.
     val openTopic: (TelegramForumTopic) -> Unit = { selected ->
@@ -2234,8 +2252,9 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
         }
     }
 
-    val visibleTopics = remember(topics, topicSearch) {
+    val visibleTopics = remember(topics, topicSearch, pinnedSubjectKeys, activeEdition) {
         topics.filter { it.name.contains(topicSearch.trim(), ignoreCase = true) }
+            .sortedByDescending { subjectPinKey(it) in pinnedSubjectKeys }
     }
 
     LaunchedEffect(Unit) {
@@ -2573,15 +2592,22 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                         animationSpec = spring(dampingRatio = 0.78f, stiffness = 700f),
                         label = "subject_card_press"
                     )
+                    val isPinned = subjectPinKey(item) in pinnedSubjectKeys
                     Card(
                         Modifier.fillMaxWidth()
                             .graphicsLayer { scaleX = cardScale; scaleY = cardScale }
                             .clickable(interactionSource = interactionSource, indication = null) {
                                 openTopic(item)
                             },
-                        colors = CardDefaults.cardColors(containerColor = Color(0xB51A263B)),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isPinned) Color(0xC21D2B45) else Color(0xB51A263B)
+                        ),
                         shape = RoundedCornerShape(21.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.085f))
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            if (isPinned) Color(0xFF78AFFF).copy(alpha = 0.34f)
+                            else Color.White.copy(alpha = 0.085f)
+                        )
                     ) {
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 14.dp),
@@ -2599,6 +2625,21 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                                 Text(item.name, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
                                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 Text("OPEN SUBJECT", color = Color(0xFF9299AA), fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.1.sp)
+                            }
+                            IconButton(
+                                onClick = { toggleSubjectPin(item) },
+                                modifier = Modifier.size(36.dp).background(
+                                    if (isPinned) Color(0xFF78AFFF).copy(alpha = 0.14f)
+                                    else Color.White.copy(alpha = 0.035f),
+                                    CircleShape
+                                )
+                            ) {
+                                Icon(
+                                    Icons.Default.PushPin,
+                                    contentDescription = if (isPinned) "Unpin subject" else "Pin subject to top",
+                                    tint = if (isPinned) Color(0xFF78AFFF) else Color(0xFF9299AA),
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                             Icon(Icons.Default.ChevronRight, null, tint = Color(0xFF9299AA), modifier = Modifier.size(20.dp))
                         }
