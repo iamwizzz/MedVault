@@ -69,8 +69,8 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
             .onFailure { migrationError = it.message ?: "Could not import your existing planner tasks." }
     }
 
-    BackHandler(enabled = drawerOpen || destination != PlannerDestination.OVERVIEW) {
-        if (drawerOpen) drawerOpen = false else destination = PlannerDestination.OVERVIEW
+    BackHandler(enabled = drawerOpen || selectedSubject != null || destination != PlannerDestination.OVERVIEW) {
+        if (drawerOpen) drawerOpen = false else if (selectedSubject != null) selectedSubject = null else destination = PlannerDestination.OVERVIEW
     }
 
     ModalNavigationDrawer(
@@ -129,7 +129,8 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
                         ) { Icon(Icons.Default.Add, contentDescription = "Add") }
                         DropdownMenu(expanded = showAddMenu, onDismissRequest = { showAddMenu = false }) {
                             DropdownMenuItem(text = { Text("New task") }, leadingIcon = { Icon(Icons.Default.Checklist, null) }, onClick = { showAddMenu = false; editingTask = null; showTaskEditor = true })
-                            DropdownMenuItem(text = { Text("New subject") }, leadingIcon = { Icon(Icons.Default.MenuBook, null) }, onClick = { showAddMenu = false; showSubjectEditor = true })\n                            if (destination == PlannerDestination.MY_DAY) DropdownMenuItem(text = { Text("Plan study session") }, leadingIcon = { Icon(Icons.Default.Schedule, null) }, onClick = { showAddMenu = false; showSessionEditor = true })
+                            DropdownMenuItem(text = { Text("New subject") }, leadingIcon = { Icon(Icons.Default.MenuBook, null) }, onClick = { showAddMenu = false; showSubjectEditor = true })
+                            if (destination == PlannerDestination.MY_DAY) DropdownMenuItem(text = { Text("Plan study session") }, leadingIcon = { Icon(Icons.Default.Schedule, null) }, onClick = { showAddMenu = false; showSessionEditor = true })
                         }
                     }
                 }
@@ -181,7 +182,8 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
                             onEdit = { editingTask = it; showTaskEditor = true },
                             onDelete = { task -> scope.launch { database.tasks().deleteById(task.id) } }
                         )
-                        PlannerDestination.SUBJECTS -> PlannerSubjectsContent(subjects = subjects, onAdd = { showSubjectEditor = true }, onArchive = { subject -> scope.launch { database.subjects().archive(subject.id) } })
+                        PlannerDestination.MY_DAY -> PlannerMyDayContent(database, tasks, onAddSession = { showSessionEditor = true }, onEditTask = { editingTask = it; showTaskEditor = true })
+                        PlannerDestination.SUBJECTS -> if (selectedSubject == null) PlannerSubjectsContent(subjects = subjects, onAdd = { showSubjectEditor = true }, onSelect = { selectedSubject = it }, onArchive = { subject -> scope.launch { database.subjects().archive(subject.id) } }) else PlannerSubjectTopicsContent(selectedSubject!!, database, onBack = { selectedSubject = null }, onAddSession = { showSessionEditor = true })
                         else -> PlannerComingSoonContent(page)
                     }
                 }
@@ -193,6 +195,7 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
         PlannerTaskEditorSheet(
             initial = editingTask,
             subjects = subjects,
+            topics = topics,
             onDismiss = { showTaskEditor = false; editingTask = null },
             onSave = { task ->
                 scope.launch { database.tasks().upsert(task) }
@@ -201,7 +204,10 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
             }
         )
     }
-    if (showSessionEditor) {\n        PlannerSessionEditorSheet(tasks, subjects, topics, onDismiss = { showSessionEditor = false }, onSave = { session -> scope.launch { database.sessions().upsert(session) }; showSessionEditor = false })\n    }\n    if (showSubjectEditor) {
+    if (showSessionEditor) {
+        PlannerSessionEditorSheet(tasks, subjects, topics, onDismiss = { showSessionEditor = false }, onSave = { session -> scope.launch { database.sessions().upsert(session) }; showSessionEditor = false })
+    }
+    if (showSubjectEditor) {
         PlannerSubjectEditorDialog(
             onDismiss = { showSubjectEditor = false },
             onSave = { name ->
@@ -313,6 +319,7 @@ private fun PlannerTasksContent(
 private fun PlannerSubjectsContent(
     subjects: List<PlannerSubjectEntity>,
     onAdd: () -> Unit,
+    onSelect: (PlannerSubjectEntity) -> Unit,
     onArchive: (PlannerSubjectEntity) -> Unit
 ) {
     Column(Modifier.fillMaxSize()) {
@@ -412,6 +419,7 @@ private fun PlannerComingSoonContent(destination: PlannerDestination) {
 private fun PlannerTaskEditorSheet(
     initial: PlannerTaskEntity?,
     subjects: List<PlannerSubjectEntity>,
+    topics: List<PlannerTopicEntity>,
     onDismiss: () -> Unit,
     onSave: (PlannerTaskEntity) -> Unit
 ) {
@@ -423,7 +431,9 @@ private fun PlannerTaskEditorSheet(
     var duration by remember(initial?.id) { mutableStateOf(initial?.durationMinutes?.takeIf { it > 0 }?.toString().orEmpty()) }
     var notes by remember(initial?.id) { mutableStateOf(initial?.notes.orEmpty()) }
     var status by remember(initial?.id) { mutableStateOf(initial?.status ?: "PENDING") }
-    var topicId by remember(initial?.id) { mutableStateOf(initial?.topicId) }\n    var topicMenu by remember { mutableStateOf(false) }\n    var subjectMenu by remember { mutableStateOf(false) }
+    var topicId by remember(initial?.id) { mutableStateOf(initial?.topicId) }
+    var topicMenu by remember { mutableStateOf(false) }
+    var subjectMenu by remember { mutableStateOf(false) }
     var typeMenu by remember { mutableStateOf(false) }
     var priorityMenu by remember { mutableStateOf(false) }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Color(0xFF151E31), contentColor = PlannerInk) {
@@ -437,7 +447,14 @@ private fun PlannerTaskEditorSheet(
                     subjects.forEach { subject -> DropdownMenuItem(text = { Text(subject.name) }, onClick = { subjectName = subject.name; subjectMenu = false }) }
                 }
             }
-            Box {\n                OutlinedButton(onClick = { topicMenu = true }, modifier = Modifier.fillMaxWidth(), enabled = subjectName.isNotBlank()) { Text(topics.firstOrNull { it.id == topicId }?.name ?: "No topic") }\n                DropdownMenu(topicMenu, { topicMenu = false }) {\n                    DropdownMenuItem(text = { Text("No topic") }, onClick = { topicId = null; topicMenu = false })\n                    topics.filter { it.subjectId == subjects.firstOrNull { s -> s.name == subjectName }?.id }.forEach { topic -> DropdownMenuItem(text = { Text(topic.name) }, onClick = { topicId = topic.id; topicMenu = false }) }\n                }\n            }\n            OutlinedTextField(due, { due = it }, Modifier.fillMaxWidth(), label = { Text("Due date (YYYY-MM-DD)") }, singleLine = true)
+            Box {
+                OutlinedButton(onClick = { topicMenu = true }, modifier = Modifier.fillMaxWidth(), enabled = subjectName.isNotBlank()) { Text(topics.firstOrNull { it.id == topicId }?.name ?: "No topic") }
+                DropdownMenu(topicMenu, { topicMenu = false }) {
+                    DropdownMenuItem(text = { Text("No topic") }, onClick = { topicId = null; topicMenu = false })
+                    topics.filter { it.subjectId == subjects.firstOrNull { s -> s.name == subjectName }?.id }.forEach { topic -> DropdownMenuItem(text = { Text(topic.name) }, onClick = { topicId = topic.id; topicMenu = false }) }
+                }
+            }
+            OutlinedTextField(due, { due = it }, Modifier.fillMaxWidth(), label = { Text("Due date (YYYY-MM-DD)") }, singleLine = true)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(Modifier.weight(1f)) {
                     OutlinedButton(onClick = { typeMenu = true }, modifier = Modifier.fillMaxWidth()) { Text(type) }
