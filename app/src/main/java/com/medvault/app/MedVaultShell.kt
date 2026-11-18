@@ -1500,3 +1500,102 @@ fun MedVaultQuestionScreen(onBack: () -> Unit, dailyMode: Boolean) {
         }
     }
 }
+
+
+@Composable
+fun MedVaultLibraryAccessLockScreen(onBack: () -> Unit, onUnlock: () -> Unit) {
+    var password by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
+    var incorrectPassword by remember { mutableStateOf(false) }
+    val expectedPasswordHash = "2277f816d34ae3bce45f2f2b4d50fa2eb1a3b1b00c00e03d3bffec8315d2510c"
+
+    Column(
+        Modifier.fillMaxSize()
+            .background(Brush.linearGradient(listOf(Color(0xFF0B1428), Color(0xFF080B12), Color(0xFF100B1B))))
+            .padding(horizontal = 24.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        IconButton(onClick = onBack) {
+            Icon(Icons.Default.ArrowBack, "Back", tint = ShellInk)
+        }
+        Spacer(Modifier.weight(0.35f))
+        Column(
+            Modifier.fillMaxWidth().liquidGlassSurface(ShellBlue, 30.dp).padding(26.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Box(
+                Modifier.size(76.dp)
+                    .background(ShellBlue.copy(alpha = 0.13f), CircleShape)
+                    .border(1.dp, ShellBlue.copy(alpha = 0.30f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Lock, null, tint = ShellBlue, modifier = Modifier.size(34.dp))
+            }
+            Text("LIBRARY ACCESS", color = ShellBlue, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.8.sp)
+            Text("Unlock library sources", color = ShellInk, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Text("Enter your password to manage MedVault's content sources.", color = ShellMuted, fontSize = 13.sp, lineHeight = 19.sp)
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it; incorrectPassword = false },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("Password") },
+                placeholder = { Text("Enter password") },
+                visualTransformation = if (passwordVisible) androidx.compose.ui.text.input.VisualTransformation.None
+                    else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                        Icon(
+                            if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                            tint = ShellMuted
+                        )
+                    }
+                },
+                isError = incorrectPassword,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = ShellBlue,
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.18f),
+                    focusedLabelColor = ShellBlue,
+                    cursorColor = ShellBlue,
+                    focusedTextColor = ShellInk,
+                    unfocusedTextColor = ShellInk
+                )
+            )
+            if (incorrectPassword) Text("Incorrect password. Try again.", color = Color(0xFFFF8A80), fontSize = 12.sp)
+            Button(
+                onClick = {
+                    val enteredHash = java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(password.toByteArray(Charsets.UTF_8))
+                        .joinToString("") { "%02x".format(it) }
+                    if (enteredHash == expectedPasswordHash) {
+                        password = ""
+                        incorrectPassword = false
+                        onUnlock()
+                    } else {
+                        password = ""
+                        incorrectPassword = true
+                    }
+                },
+                enabled = password.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+                shape = RoundedCornerShape(18.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = ShellBlue, contentColor = Color(0xFF101827))
+            ) {
+                Icon(Icons.Default.LockOpen, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(9.dp))
+                Text("Unlock", fontWeight = FontWeight.Bold)
+            }
+        }
+        Spacer(Modifier.weight(0.65f))
+        Text(
+            "MEDVAULT  ·  PRIVATE CONTENT SETTINGS",
+            Modifier.fillMaxWidth(),
+            color = ShellMuted.copy(alpha = 0.65f),
+            fontSize = 9.sp,
+            letterSpacing = 1.1.sp,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+        )
+    }
+}

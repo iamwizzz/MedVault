@@ -167,6 +167,7 @@ class MainActivity : ComponentActivity() {
     private var selectedPdfTitle by mutableStateOf("Document")
     private var pdfReturnScreen by mutableStateOf("qbank")
     private var screen by mutableStateOf("home")
+    private var libraryLockReturnScreen by mutableStateOf("settings")
     private var playerReturnScreen by mutableStateOf("videos")
     private var telegramProgressRevision by mutableIntStateOf(0)
     private var accountMenu by mutableStateOf(false)
@@ -351,7 +352,9 @@ class MainActivity : ComponentActivity() {
                     activeAccountEmail = activeAccountEmail,
                     onOpenQBank = { screen = "qbank" },
                     onOpenOffline = { screen = "offline" },
-                    onOpenStudySources = { screen = "study_sources" },
+                    onOpenStudySources = { libraryLockReturnScreen = screen; screen = "library_lock" },
+                    onLibraryLockBack = { screen = libraryLockReturnScreen },
+                    onUnlockLibrarySources = { screen = "study_sources" },
                     onOpenDailyDose = { screen = "daily_dose" },
                     onOpenUpdates = { screen = "updates" },
                     onOpenPractice = { screen = "practice" },
@@ -381,7 +384,7 @@ class MainActivity : ComponentActivity() {
                     onSettings = { screen = "settings" },
                     onGoogleSettings = { screen = "google_settings" },
                     onTelegramSettings = { screen = "telegram_settings" },
-                    onManageTelegramGroups = { screen = "study_sources" },
+                    onManageTelegramGroups = { libraryLockReturnScreen = screen; screen = "library_lock" },
                     accountMenu = accountMenu,
                     pipMode = pipMode,
                     fullscreen = fullscreen,
@@ -1799,7 +1802,8 @@ private fun MedVaultRoot(
     onSettings: () -> Unit, onGoogleSettings: () -> Unit,
     onTelegramSettings: () -> Unit, onManageTelegramGroups: () -> Unit,
     onOpenQBank: () -> Unit, onOpenOffline: () -> Unit,
-    onOpenStudySources: () -> Unit, onOpenDailyDose: () -> Unit, onOpenUpdates: () -> Unit, onOpenPractice: () -> Unit,
+    onOpenStudySources: () -> Unit, onLibraryLockBack: () -> Unit, onUnlockLibrarySources: () -> Unit,
+    onOpenDailyDose: () -> Unit, onOpenUpdates: () -> Unit, onOpenPractice: () -> Unit,
     onOpenRapidRevision: () -> Unit, onOpenNotes: () -> Unit, onOpenBookmarks: () -> Unit, onOpenPlanner: () -> Unit,
     selectedPdfFile: File?, selectedPdfTitle: String,
     onOpenPdf: (File, String) -> Unit, onClosePdf: () -> Unit,
@@ -1847,7 +1851,9 @@ private fun MedVaultRoot(
     BackHandler(enabled = screen !in setOf("home", "videos") && !pipMode) {
         when (screen) {
             "player" -> onPlayerBack()
-            "settings", "study_sources", "telegram_settings", "telegram" -> onHome()
+            "settings", "telegram_settings", "telegram" -> onHome()
+            "study_sources" -> onLibraryLockBack()
+            "library_lock" -> onLibraryLockBack()
             "drive" -> onFolderBack()
             else -> onHome()
         }
@@ -1891,7 +1897,8 @@ private fun MedVaultRoot(
                     "bookmarks" -> MedVaultBookmarksScreen(onBack = onHome, onPlayLecture = onPlayTelegramLecture, onOpenPdf = onOpenPdf)
                     "planner" -> MedVaultStudyPlannerScreen(onBack = onHome)
                     "offline" -> MedVaultOfflineScreen(downloadedLectures, onOpenPdf, onPlayOffline, onHome, onDeleteOffline)
-                    "study_sources" -> TelegramStudySourcesSettingsScreen(onBack = onSettings, onConnectAccount = onOpenTelegram)
+                    "study_sources" -> TelegramStudySourcesSettingsScreen(onBack = onLibraryLockBack, onConnectAccount = onOpenTelegram)
+                    "library_lock" -> MedVaultLibraryAccessLockScreen(onBack = onLibraryLockBack, onUnlock = onUnlockLibrarySources)
                     "settings" -> MedVaultSettingsScreen(onBack = onHome, onStudySources = onOpenStudySources, onConnectAccount = onOpenTelegram)
                     "daily_dose" -> MedVaultQuestionScreen(onBack = onHome, dailyMode = true)
                     "practice" -> MedVaultQuestionScreen(onBack = onHome, dailyMode = false)
