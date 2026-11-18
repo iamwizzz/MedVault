@@ -491,6 +491,7 @@ private fun PlannerTaskEditorSheet(
                             durationMinutes = duration.toIntOrNull()?.coerceAtLeast(0) ?: 0,
                             notes = notes.trim(),
                             subjectId = subject?.id,
+                            topicId = topicId?.takeIf { selectedId -> topics.any { it.id == selectedId && it.subjectId == subject?.id } },
                             createdAt = initial?.createdAt ?: System.currentTimeMillis(),
                             completedAt = initial?.completedAt
                         ))
