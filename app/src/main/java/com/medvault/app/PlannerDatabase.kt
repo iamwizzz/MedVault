@@ -238,6 +238,18 @@ interface PlannerExamDao {
     @Query("SELECT * FROM planner_exams ORDER BY examDate")
     fun observeAll(): Flow<List<PlannerExamEntity>>
 
+    @Query("SELECT * FROM planner_exams WHERE examDate >= :from AND examDate < :until ORDER BY examDate")
+    fun observeBetween(from: Long, until: Long): Flow<List<PlannerExamEntity>>
+
+    @Query("DELETE FROM planner_exams WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM planner_exam_subjects WHERE examId = :examId")
+    suspend fun clearExamSubjects(examId: String)
+
+    @Query("SELECT GROUP_CONCAT(s.name, ', ') FROM planner_subjects s INNER JOIN planner_exam_subjects x ON x.subjectId = s.id WHERE x.examId = :examId")
+    fun observeSubjectNames(examId: String): Flow<String?>
+
     @Upsert
     suspend fun upsert(exam: PlannerExamEntity)
 

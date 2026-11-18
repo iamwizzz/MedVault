@@ -54,6 +54,8 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
     val topics by database.topics().observeAllActive().collectAsState(initial = emptyList())
     var selectedSubject by remember { mutableStateOf<PlannerSubjectEntity?>(null) }
     var showSessionEditor by remember { mutableStateOf(false) }
+    var showExamEditor by remember { mutableStateOf(false) }
+    var editingExam by remember { mutableStateOf<PlannerExamEntity?>(null) }
     var destination by remember { mutableStateOf(PlannerDestination.OVERVIEW) }
     var drawerOpen by remember { mutableStateOf(false) }
     val plannerDrawerState = rememberDrawerState(DrawerValue.Closed)
@@ -119,7 +121,7 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
         Scaffold(
             containerColor = PlannerBg,
             floatingActionButton = {
-                if (destination in setOf(PlannerDestination.OVERVIEW, PlannerDestination.MY_DAY, PlannerDestination.TASKS, PlannerDestination.SUBJECTS)) {
+                if (destination in setOf(PlannerDestination.OVERVIEW, PlannerDestination.MY_DAY, PlannerDestination.CALENDAR, PlannerDestination.TASKS, PlannerDestination.SUBJECTS, PlannerDestination.EXAMS)) {
                     Box {
                         FloatingActionButton(
                             onClick = { showAddMenu = true },
@@ -130,7 +132,8 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
                         DropdownMenu(expanded = showAddMenu, onDismissRequest = { showAddMenu = false }) {
                             DropdownMenuItem(text = { Text("New task") }, leadingIcon = { Icon(Icons.Default.Checklist, null) }, onClick = { showAddMenu = false; editingTask = null; showTaskEditor = true })
                             DropdownMenuItem(text = { Text("New subject") }, leadingIcon = { Icon(Icons.Default.MenuBook, null) }, onClick = { showAddMenu = false; showSubjectEditor = true })
-                            if (destination == PlannerDestination.MY_DAY) DropdownMenuItem(text = { Text("Plan study session") }, leadingIcon = { Icon(Icons.Default.Schedule, null) }, onClick = { showAddMenu = false; showSessionEditor = true })
+                            if (destination == PlannerDestination.MY_DAY || destination == PlannerDestination.CALENDAR) DropdownMenuItem(text = { Text("Plan study session") }, leadingIcon = { Icon(Icons.Default.Schedule, null) }, onClick = { showAddMenu = false; showSessionEditor = true })
+                            if (destination == PlannerDestination.EXAMS) DropdownMenuItem(text = { Text("Add exam") }, leadingIcon = { Icon(Icons.Default.School, null) }, onClick = { showAddMenu = false; editingExam = null; showExamEditor = true })
                         }
                     }
                 }
@@ -183,6 +186,8 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
                             onDelete = { task -> scope.launch { database.tasks().deleteById(task.id) } }
                         )
                         PlannerDestination.MY_DAY -> PlannerMyDayContent(database, tasks, onAddSession = { showSessionEditor = true }, onEditTask = { editingTask = it; showTaskEditor = true })
+                        PlannerDestination.CALENDAR -> PlannerCalendarContent(database, tasks, onAddSession = { showSessionEditor = true }, onEditTask = { editingTask = it; showTaskEditor = true }, onEditExam = { editingExam = it; showExamEditor = true })
+                        PlannerDestination.EXAMS -> PlannerExamsContent(database, subjects, onAdd = { editingExam = null; showExamEditor = true }, onEdit = { editingExam = it; showExamEditor = true })
                         PlannerDestination.SUBJECTS -> if (selectedSubject == null) PlannerSubjectsContent(subjects = subjects, onAdd = { showSubjectEditor = true }, onSelect = { selectedSubject = it }, onArchive = { subject -> scope.launch { database.subjects().archive(subject.id) } }) else PlannerSubjectTopicsContent(selectedSubject!!, database, onBack = { selectedSubject = null }, onAddSession = { showSessionEditor = true })
                         else -> PlannerComingSoonContent(page)
                     }
@@ -207,7 +212,7 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
     if (showSessionEditor) {
         PlannerSessionEditorSheet(tasks, subjects, topics, onDismiss = { showSessionEditor = false }, onSave = { session -> scope.launch { database.sessions().upsert(session) }; showSessionEditor = false })
     }
-    if (showSubjectEditor) {
+    if (showExamEditor) {\n        PlannerExamEditorSheet(initial = editingExam, subjects = subjects, database = database, onDismiss = { showExamEditor = false; editingExam = null }, onSave = { exam, subjectIds -> scope.launch { database.exams().upsert(exam); database.exams().clearExamSubjects(exam.id); if (subjectIds.isNotEmpty()) database.exams().setExamSubjects(subjectIds.map { PlannerExamSubjectCrossRef(exam.id, it) }) }; showExamEditor = false; editingExam = null })\n    }\n    if (showSubjectEditor) {
         PlannerSubjectEditorDialog(
             onDismiss = { showSubjectEditor = false },
             onSave = { name ->
