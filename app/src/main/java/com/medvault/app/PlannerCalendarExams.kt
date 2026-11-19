@@ -32,6 +32,7 @@ fun PlannerCalendarContent(
     database: PlannerDatabase,
     tasks: List<PlannerTaskEntity>,
     onAddSession: () -> Unit,
+    onEditSession: (PlannerSessionEntity) -> Unit,
     onEditTask: (PlannerTaskEntity) -> Unit,
     onEditExam: (PlannerExamEntity) -> Unit
 ) {
@@ -84,7 +85,7 @@ fun PlannerCalendarContent(
             if (examsForDay.isNotEmpty()) item { Text("EXAMS", color = PCMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
             items(examsForDay, key = { "exam-${it.id}" }) { exam -> PCEvent(exam.name, "Exam · ${exam.type}", { onEditExam(exam) }) }
             if (sessionsForDay.isNotEmpty()) item { Text("STUDY SESSIONS", color = PCMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
-            items(sessionsForDay, key = { "session-${it.id}" }) { session -> PCEvent(session.title, "${Instant.ofEpochMilli(session.startAt).atZone(PCZone).format(DateTimeFormatter.ofPattern("HH:mm"))} – ${Instant.ofEpochMilli(session.endAt).atZone(PCZone).format(DateTimeFormatter.ofPattern("HH:mm"))}", {}) }
+            items(sessionsForDay, key = { "session-${it.id}" }) { session -> PCEvent(session.title, "${Instant.ofEpochMilli(session.startAt).atZone(PCZone).format(DateTimeFormatter.ofPattern("HH:mm"))} – ${Instant.ofEpochMilli(session.endAt).atZone(PCZone).format(DateTimeFormatter.ofPattern("HH:mm"))}", { onEditSession(session) }) }
             if (tasksForDay.isNotEmpty()) item { Text("TASKS", color = PCMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
             items(tasksForDay, key = { "task-${it.id}" }) { task -> PCEvent(task.title, "${task.type} · ${task.status.lowercase()}", { onEditTask(task) }) }
             if (examsForDay.isEmpty() && sessionsForDay.isEmpty() && tasksForDay.isEmpty()) item { PCEmpty("Nothing scheduled", "Select another date or add a task, exam or study session.") }

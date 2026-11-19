@@ -229,6 +229,9 @@ interface PlannerSessionDao {
     @Upsert
     suspend fun upsert(session: PlannerSessionEntity)
 
+    @Query("DELETE FROM planner_sessions WHERE id = :id")
+    suspend fun deleteById(id: String)
+
     @Query("UPDATE planner_sessions SET status = :status, actualDurationMinutes = :actualDuration WHERE id = :id")
     suspend fun updateCompletion(id: String, status: String, actualDuration: Int?)
 }

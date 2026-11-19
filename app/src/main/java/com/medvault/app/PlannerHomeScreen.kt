@@ -54,6 +54,7 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
     val topics by database.topics().observeAllActive().collectAsState(initial = emptyList())
     var selectedSubject by remember { mutableStateOf<PlannerSubjectEntity?>(null) }
     var showSessionEditor by remember { mutableStateOf(false) }
+    var editingSession by remember { mutableStateOf<PlannerSessionEntity?>(null) }
     var showExamEditor by remember { mutableStateOf(false) }
     var editingExam by remember { mutableStateOf<PlannerExamEntity?>(null) }
     var destination by remember { mutableStateOf(PlannerDestination.OVERVIEW) }
@@ -186,8 +187,8 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
                             onEdit = { editingTask = it; showTaskEditor = true },
                             onDelete = { task -> scope.launch { database.tasks().deleteById(task.id) } }
                         )
-                        PlannerDestination.MY_DAY -> PlannerMyDayContent(database, tasks, onAddSession = { showSessionEditor = true }, onEditTask = { editingTask = it; showTaskEditor = true })
-                        PlannerDestination.CALENDAR -> PlannerCalendarContent(database, tasks, onAddSession = { showSessionEditor = true }, onEditTask = { editingTask = it; showTaskEditor = true }, onEditExam = { editingExam = it; showExamEditor = true })
+                        PlannerDestination.MY_DAY -> PlannerMyDayContent(database, tasks, onAddSession = { editingSession = null; showSessionEditor = true }, onEditSession = { editingSession = it; showSessionEditor = true }, onEditTask = { editingTask = it; showTaskEditor = true })
+                        PlannerDestination.CALENDAR -> PlannerCalendarContent(database, tasks, onAddSession = { editingSession = null; showSessionEditor = true }, onEditSession = { editingSession = it; showSessionEditor = true }, onEditTask = { editingTask = it; showTaskEditor = true }, onEditExam = { editingExam = it; showExamEditor = true })
                         PlannerDestination.EXAMS -> PlannerExamsContent(database, subjects, onAdd = { editingExam = null; showExamEditor = true }, onEdit = { editingExam = it; showExamEditor = true })
                         PlannerDestination.REVISION -> PlannerRevisionContent(tasks = tasks.filter { it.type.equals("Revision", ignoreCase = true) }, onToggle = { task -> scope.launch { val completed = task.status != "COMPLETED"; database.tasks().upsert(task.copy(status = if (completed) "COMPLETED" else "PENDING", completedAt = if (completed) System.currentTimeMillis() else null)) } }, onEdit = { editingTask = it; showTaskEditor = true }, onDelete = { task -> scope.launch { database.tasks().deleteById(task.id) } })
                         PlannerDestination.INSIGHTS -> PlannerInsightsContent(tasks = tasks, subjects = subjects, database = database)
@@ -213,7 +214,7 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
         )
     }
     if (showSessionEditor) {
-        PlannerSessionEditorSheet(tasks, subjects, topics, onDismiss = { showSessionEditor = false }, onSave = { session -> scope.launch { database.sessions().upsert(session) }; showSessionEditor = false })
+        PlannerSessionEditorSheet(initial = editingSession, tasks = tasks, subjects = subjects, topics = topics, onDismiss = { showSessionEditor = false; editingSession = null }, onSave = { session -> scope.launch { database.sessions().upsert(session) }; showSessionEditor = false; editingSession = null })
     }
     if (showExamEditor) {
         PlannerExamEditorSheet(
