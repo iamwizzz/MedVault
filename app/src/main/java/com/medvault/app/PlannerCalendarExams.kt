@@ -147,7 +147,11 @@ fun PlannerExamEditorSheet(
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 26.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Text(if (initial == null) "Add exam" else "Edit exam", fontSize = 21.sp, fontWeight = FontWeight.Bold)
             OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Exam name *") }, singleLine = true)
-            OutlinedTextField(date, { date = it }, Modifier.fillMaxWidth(), label = { Text("Date (YYYY-MM-DD)") }, singleLine = true)
+            PlannerDatePickerField(
+                label = "Exam date",
+                date = parsedDate,
+                onDateSelected = { date = it.toString() }
+            )
             Box {
                 OutlinedButton(onClick = { typeMenu = true }, modifier = Modifier.fillMaxWidth()) { Text(type) }
                 DropdownMenu(typeMenu, { typeMenu = false }) {

@@ -87,6 +87,8 @@ fun PlannerMyDayContent(database: PlannerDatabase, tasks: List<PlannerTaskEntity
     val from = remember(today) { today.atStartOfDay(zone).toInstant().toEpochMilli() }
     val until = remember(today) { today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() }
     val sessions by database.sessions().observeBetween(from, until).collectAsState(initial = emptyList())
+    var completingSession by remember { mutableStateOf<PlannerSessionEntity?>(null) }
+    var actualMinutes by remember { mutableStateOf("") }
     val due = tasks.filter { it.dueDate == today.toString() && it.status != "COMPLETED" }
     val unscheduled = tasks.filter { it.dueDate.isBlank() && it.status != "COMPLETED" }
     Column(Modifier.fillMaxSize()) {
@@ -103,7 +105,10 @@ fun PlannerMyDayContent(database: PlannerDatabase, tasks: List<PlannerTaskEntity
                             Text(session.status.lowercase().replaceFirstChar { it.uppercase() }, color = PWAccent, fontSize = 10.sp)
                         }
                         if (session.status == "PLANNED") {
-                            TextButton(onClick = { scope.launch { database.sessions().updateCompletion(session.id, "COMPLETED", ((session.endAt-session.startAt)/60000).toInt()) } }) { Text("Done") }
+                            TextButton(onClick = {
+                                completingSession = session
+                                actualMinutes = ((session.endAt - session.startAt) / 60000).toInt().coerceAtLeast(1).toString()
+                            }) { Text("Done") }
                             TextButton(onClick = { scope.launch { database.sessions().updateCompletion(session.id, "SKIPPED", null) } }) { Text("Skip") }
                         }
                     }
@@ -117,6 +122,36 @@ fun PlannerMyDayContent(database: PlannerDatabase, tasks: List<PlannerTaskEntity
             items(unscheduled.take(8), key = { "unscheduled-${it.id}" }) { t -> PWTask(t, {}, { onEditTask(t) }) }
         }
     }
+    completingSession?.let { session ->
+        val minutes = actualMinutes.toIntOrNull()
+        AlertDialog(
+            onDismissRequest = { completingSession = null },
+            containerColor = Color(0xFF151E31),
+            title = { Text("Record actual study time", color = PWInk) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(session.title, color = PWMuted, fontSize = 12.sp)
+                    OutlinedTextField(
+                        value = actualMinutes,
+                        onValueChange = { actualMinutes = it.filter(Char::isDigit).take(4) },
+                        label = { Text("Actual minutes") },
+                        singleLine = true
+                    )
+                    Text("The scheduled duration is prefilled. Change it to the time you actually studied.", color = PWMuted, fontSize = 11.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = minutes != null && minutes in 1..1440,
+                    onClick = {
+                        scope.launch { database.sessions().updateCompletion(session.id, "COMPLETED", minutes) }
+                        completingSession = null
+                    }
+                ) { Text("Save", color = PWAccent) }
+            },
+            dismissButton = { TextButton(onClick = { completingSession = null }) { Text("Cancel", color = PWMuted) } }
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -125,8 +160,8 @@ fun PlannerSessionEditorSheet(tasks: List<PlannerTaskEntity>, subjects: List<Pla
     val zone = ZoneId.systemDefault()
     val startDefault = LocalDateTime.now().withSecond(0).withNano(0).plusMinutes(30)
     var title by remember { mutableStateOf("") }
-    var start by remember { mutableStateOf(startDefault.format(PWFormat)) }
-    var end by remember { mutableStateOf(startDefault.plusHours(1).format(PWFormat)) }
+    var start by remember { mutableStateOf(startDefault) }
+    var end by remember { mutableStateOf(startDefault.plusHours(1)) }
     var taskId by remember { mutableStateOf<Long?>(null) }
     var subjectId by remember { mutableStateOf<String?>(null) }
     var topicId by remember { mutableStateOf<String?>(null) }
@@ -134,15 +169,13 @@ fun PlannerSessionEditorSheet(tasks: List<PlannerTaskEntity>, subjects: List<Pla
     var taskMenu by remember { mutableStateOf(false) }
     var subjectMenu by remember { mutableStateOf(false) }
     var topicMenu by remember { mutableStateOf(false) }
-    val parsedStart = runCatching { LocalDateTime.parse(start, PWFormat) }.getOrNull()
-    val parsedEnd = runCatching { LocalDateTime.parse(end, PWFormat) }.getOrNull()
-    val valid = title.isNotBlank() && parsedStart != null && parsedEnd != null && parsedEnd.isAfter(parsedStart)
+    val valid = title.isNotBlank() && end.isAfter(start)
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Color(0xFF151E31), contentColor = PWInk) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Plan study session", fontSize = 21.sp, fontWeight = FontWeight.Bold)
             OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("Title *") }, singleLine = true)
-            OutlinedTextField(start, { start = it }, Modifier.fillMaxWidth(), label = { Text("Start (YYYY-MM-DD HH:MM)") }, singleLine = true)
-            OutlinedTextField(end, { end = it }, Modifier.fillMaxWidth(), label = { Text("End (YYYY-MM-DD HH:MM)") }, singleLine = true)
+            PlannerDateTimePickerField("Starts", start) { start = it }
+            PlannerDateTimePickerField("Ends", end) { end = it }
             Box { OutlinedButton(onClick = { taskMenu = true }, modifier = Modifier.fillMaxWidth()) { Text(tasks.firstOrNull { it.id == taskId }?.title ?: "Independent session") }
                 DropdownMenu(taskMenu, { taskMenu = false }) { DropdownMenuItem(text = { Text("Independent session") }, onClick = { taskId = null; taskMenu = false }); tasks.filter { it.status != "COMPLETED" }.forEach { t -> DropdownMenuItem(text = { Text(t.title) }, onClick = { taskId = t.id; if (title.isBlank()) title = t.title; taskMenu = false }) } } }
             Box { OutlinedButton(onClick = { subjectMenu = true }, modifier = Modifier.fillMaxWidth()) { Text(subjects.firstOrNull { it.id == subjectId }?.name ?: "No subject") }
@@ -151,7 +184,7 @@ fun PlannerSessionEditorSheet(tasks: List<PlannerTaskEntity>, subjects: List<Pla
                 DropdownMenu(topicMenu, { topicMenu = false }) { DropdownMenuItem(text = { Text("No topic") }, onClick = { topicId = null; topicMenu = false }); topics.filter { it.subjectId == subjectId }.forEach { t -> DropdownMenuItem(text = { Text(t.name) }, onClick = { topicId = t.id; topicMenu = false }) } } }
             OutlinedTextField(notes, { notes = it }, Modifier.fillMaxWidth(), label = { Text("Notes") }, minLines = 2)
             if (!valid) Text("Enter valid dates. End must be after start.", color = Color(0xFFFFB27A), fontSize = 11.sp)
-            Button(enabled = valid, onClick = { onSave(PlannerSessionEntity(UUID.randomUUID().toString(), title.trim(), taskId, subjectId, topicId, parsedStart!!.atZone(zone).toInstant().toEpochMilli(), parsedEnd!!.atZone(zone).toInstant().toEpochMilli(), notes = notes.trim())) }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = PWAccent, contentColor = Color(0xFF080B12))) { Text("Save session") }
+            Button(enabled = valid, onClick = { onSave(PlannerSessionEntity(UUID.randomUUID().toString(), title.trim(), taskId, subjectId, topicId, start.atZone(zone).toInstant().toEpochMilli(), end.atZone(zone).toInstant().toEpochMilli(), notes = notes.trim())) }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = PWAccent, contentColor = Color(0xFF080B12))) { Text("Save session") }
         }
     }
 }

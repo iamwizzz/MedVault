@@ -481,7 +481,13 @@ private fun PlannerTaskEditorSheet(
                     topics.filter { it.subjectId == subjects.firstOrNull { s -> s.name == subjectName }?.id }.forEach { topic -> DropdownMenuItem(text = { Text(topic.name) }, onClick = { topicId = topic.id; topicMenu = false }) }
                 }
             }
-            OutlinedTextField(due, { due = it }, Modifier.fillMaxWidth(), label = { Text("Due date (YYYY-MM-DD)") }, singleLine = true)
+            val parsedDue = due.takeIf { it.isNotBlank() }?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() }
+            PlannerDatePickerField(
+                label = "Due date",
+                date = parsedDue,
+                onDateSelected = { due = it.toString() },
+                onClear = { due = "" }
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(Modifier.weight(1f)) {
                     OutlinedButton(onClick = { typeMenu = true }, modifier = Modifier.fillMaxWidth()) { Text(type) }
