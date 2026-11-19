@@ -123,7 +123,7 @@ private fun PICard(title: String, content: @Composable ColumnScope.() -> Unit) {
  }
 }
 @Composable
-private fun PIStat(label: String, value: String, color: Color) {
+private fun RowScope.PIStat(label: String, value: String, color: Color) {
  Surface(color = PIPanel, shape = RoundedCornerShape(13.dp), modifier = Modifier.weight(1f)) {
   Column(Modifier.padding(11.dp)) { Text(value, color = color, fontSize = 20.sp, fontWeight = FontWeight.Bold); Text(label, color = PIMuted, fontSize = 10.sp) }
  }
