@@ -193,7 +193,7 @@ fun PlannerSessionEditorSheet(initial: PlannerSessionEntity?, tasks: List<Planne
             PlannerDateTimePickerField("Starts", start) { start = it }
             PlannerDateTimePickerField("Ends", end) { end = it }
             Box { OutlinedButton(onClick = { taskMenu = true }, modifier = Modifier.fillMaxWidth()) { Text(tasks.firstOrNull { it.id == taskId }?.title ?: "Independent session") }
-                DropdownMenu(taskMenu, { taskMenu = false }) { DropdownMenuItem(text = { Text("Independent session") }, onClick = { taskId = null; taskMenu = false }); tasks.filter { it.status != "COMPLETED" }.forEach { t -> DropdownMenuItem(text = { Text(t.title) }, onClick = { taskId = t.id; if (title.isBlank()) title = t.title; taskMenu = false }) } } }
+                DropdownMenu(taskMenu, { taskMenu = false }) { DropdownMenuItem(text = { Text("Independent session") }, onClick = { taskId = null; taskMenu = false }); tasks.filter { it.status != "COMPLETED" }.forEach { t -> DropdownMenuItem(text = { Text(t.title) }, onClick = { taskId = t.id; subjectId = t.subjectId; topicId = t.topicId; if (title.isBlank()) title = t.title; taskMenu = false }) } } }
             Box { OutlinedButton(onClick = { subjectMenu = true }, modifier = Modifier.fillMaxWidth()) { Text(subjects.firstOrNull { it.id == subjectId }?.name ?: "No subject") }
                 DropdownMenu(subjectMenu, { subjectMenu = false }) { DropdownMenuItem(text = { Text("No subject") }, onClick = { subjectId = null; topicId = null; subjectMenu = false }); subjects.forEach { s -> DropdownMenuItem(text = { Text(s.name) }, onClick = { subjectId = s.id; topicId = null; subjectMenu = false }) } } }
             Box { OutlinedButton(onClick = { topicMenu = true }, modifier = Modifier.fillMaxWidth(), enabled = subjectId != null) { Text(topics.firstOrNull { it.id == topicId }?.name ?: "No topic") }
@@ -201,12 +201,17 @@ fun PlannerSessionEditorSheet(initial: PlannerSessionEntity?, tasks: List<Planne
             OutlinedTextField(notes, { notes = it }, Modifier.fillMaxWidth(), label = { Text("Notes") }, minLines = 2)
             if (!valid) Text("Enter valid dates. End must be after start.", color = Color(0xFFFFB27A), fontSize = 11.sp)
             Button(enabled = valid, onClick = {
+                val linkedTask = tasks.firstOrNull { it.id == taskId }
+                val resolvedSubjectId = linkedTask?.subjectId ?: subjectId
+                val resolvedTopicId = (linkedTask?.topicId ?: topicId)?.takeIf { selectedId ->
+                    topics.any { it.id == selectedId && it.subjectId == resolvedSubjectId }
+                }
                 val session = PlannerSessionEntity(
                     id = initial?.id ?: UUID.randomUUID().toString(),
                     title = title.trim(),
                     taskId = taskId,
-                    subjectId = subjectId,
-                    topicId = topicId,
+                    subjectId = resolvedSubjectId,
+                    topicId = resolvedTopicId,
                     startAt = start.atZone(zone).toInstant().toEpochMilli(),
                     endAt = end.atZone(zone).toInstant().toEpochMilli(),
                     status = initial?.status ?: "PLANNED",
