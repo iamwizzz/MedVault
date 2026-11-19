@@ -539,9 +539,9 @@ class MainActivity : ComponentActivity() {
                         phase = launchFlowViewModel.phase,
                         displayName = launchFlowViewModel.displayName,
                         onWelcomeFinished = { launchFlowViewModel.phase = "profile" },
-                        onProfileSaved = { name ->
+                        onProfileSaved = { name, photoUri ->
                             launchFlowViewModel.saveProfile(
-                                getSharedPreferences("medvault_profile", MODE_PRIVATE), name
+                                getSharedPreferences("medvault_profile", MODE_PRIVATE), name, photoUri
                             )
                         },
                         onGreetingFinished = { launchFlowViewModel.phase = "home" }
@@ -4805,10 +4805,11 @@ private class MedVaultLaunchFlowViewModel : ViewModel() {
         phase = if (prefs.getBoolean("onboarding_complete", false)) "greeting" else "welcome"
     }
 
-    fun saveProfile(prefs: android.content.SharedPreferences, name: String) {
+    fun saveProfile(prefs: android.content.SharedPreferences, name: String, photoUri: String?) {
         val cleanName = name.trim()
         if (cleanName.isBlank()) return
         prefs.edit().putString("display_name", cleanName)
+            .putString("profile_photo_uri", photoUri)
             .putBoolean("onboarding_complete", true).apply()
         displayName = cleanName
         phase = "home"
@@ -4820,7 +4821,7 @@ private fun MedVaultLaunchFlowScreen(
     phase: String,
     displayName: String,
     onWelcomeFinished: () -> Unit,
-    onProfileSaved: (String) -> Unit,
+    onProfileSaved: (String, String?) -> Unit,
     onGreetingFinished: () -> Unit
 ) {
     when (phase) {
@@ -4867,8 +4868,22 @@ private fun MedVaultNamasteWelcomeScreen(onContinue: () -> Unit) {
 }
 
 @Composable
-private fun MedVaultProfileSetupScreen(onSave: (String) -> Unit) {
+private fun MedVaultProfileSetupScreen(onSave: (String, String?) -> Unit) {
+    val context = LocalContext.current
     var name by remember { mutableStateOf("") }
+    var photoUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    val photoPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            photoUri = uri
+        }
+    }
     val canContinue = name.trim().isNotEmpty()
     Box(Modifier.fillMaxSize().background(Color(0xFF050914)), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
@@ -4876,10 +4891,25 @@ private fun MedVaultProfileSetupScreen(onSave: (String) -> Unit) {
             drawCircle(Brush.radialGradient(listOf(Color(0xFF234B9C).copy(alpha = 0.19f), Color.Transparent), center, size.width * 0.66f), size.width * 0.66f, center)
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Box(Modifier.size(88.dp).background(Color(0xFF18294A), CircleShape).border(1.dp, Color(0xFF78AFFF).copy(alpha = 0.55f), CircleShape), contentAlignment = Alignment.Center) {
-                Icon(Icons.Default.Person, contentDescription = null, tint = Color(0xFF9FC2FF), modifier = Modifier.size(42.dp))
+            Box(
+                Modifier.size(92.dp).background(Color(0xFF18294A), CircleShape)
+                    .border(1.dp, Color(0xFF78AFFF).copy(alpha = 0.55f), CircleShape)
+                    .clip(CircleShape).clickable { photoPicker.launch(arrayOf("image/*")) },
+                contentAlignment = Alignment.Center
+            ) {
+                if (photoUri != null) {
+                    AsyncImage(model = photoUri, contentDescription = "Selected profile photo", modifier = Modifier.fillMaxSize().clip(CircleShape), contentScale = ContentScale.Crop)
+                } else {
+                    Icon(Icons.Default.Person, contentDescription = null, tint = Color(0xFF9FC2FF), modifier = Modifier.size(42.dp))
+                }
+                Box(Modifier.align(Alignment.BottomEnd).size(28.dp).background(Color(0xFF78AFFF), CircleShape), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.CameraAlt, contentDescription = "Choose profile photo", tint = Color(0xFF071326), modifier = Modifier.size(16.dp))
+                }
             }
-            Spacer(Modifier.height(28.dp))
+            TextButton(onClick = { photoPicker.launch(arrayOf("image/*")) }) {
+                Text(if (photoUri == null) "Add profile photo · Optional" else "Change photo", color = Color(0xFF8FB8FF), fontSize = 12.sp)
+            }
+            Spacer(Modifier.height(12.dp))
             Text("Your name", color = Color.White, fontSize = 29.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
             Text("Let’s personalise MedVault", color = Color(0xFFAAB4CA), fontSize = 15.sp)
@@ -4899,7 +4929,7 @@ private fun MedVaultProfileSetupScreen(onSave: (String) -> Unit) {
             )
             Spacer(Modifier.height(26.dp))
             Button(
-                onClick = { if (canContinue) onSave(name) }, enabled = canContinue,
+                onClick = { if (canContinue) onSave(name, photoUri?.toString()) }, enabled = canContinue,
                 modifier = Modifier.fillMaxWidth().height(54.dp), shape = RoundedCornerShape(18.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF78AFFF), contentColor = Color(0xFF071326), disabledContainerColor = Color(0xFF33415B), disabledContentColor = Color(0xFF7E8AA2))
             ) { Text("Continue", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }

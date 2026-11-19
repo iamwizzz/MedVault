@@ -98,6 +98,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import coil.compose.AsyncImage
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -1305,6 +1308,14 @@ fun MedVaultSettingsScreen(onBack: () -> Unit, onStudySources: () -> Unit, onCon
     val context = androidx.compose.ui.platform.LocalContext.current
     val prefs = remember { context.getSharedPreferences("medvault_profile", android.content.Context.MODE_PRIVATE) }
     var displayName by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(prefs.getString("display_name", "Aftab Khan") ?: "Aftab Khan") }
+    var photoUri by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(prefs.getString("profile_photo_uri", null)) }
+    val profilePhotoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            photoUri = uri.toString()
+            prefs.edit().putString("profile_photo_uri", photoUri).apply()
+        }
+    }
     var editing by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     var showAbout by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
 
@@ -1319,7 +1330,11 @@ fun MedVaultSettingsScreen(onBack: () -> Unit, onStudySources: () -> Unit, onCon
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xE6202D46)), shape = RoundedCornerShape(30.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.13f))) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.AccountCircle, null, tint = ShellBlue, modifier = Modifier.size(52.dp))
+                    if (photoUri != null) {
+                        AsyncImage(model = android.net.Uri.parse(photoUri), contentDescription = "Profile photo", modifier = Modifier.size(56.dp).clip(CircleShape), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                    } else {
+                        Icon(Icons.Default.AccountCircle, null, tint = ShellBlue, modifier = Modifier.size(52.dp))
+                    }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(displayName, color = ShellInk, fontWeight = FontWeight.Bold, fontSize = 18.sp)
@@ -1328,6 +1343,18 @@ fun MedVaultSettingsScreen(onBack: () -> Unit, onStudySources: () -> Unit, onCon
                     TextButton(onClick = { editing = !editing }) { Text(if (editing) "Close" else "Edit") }
                 }
                 if (editing) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { profilePhotoPicker.launch(arrayOf("image/*")) }) {
+                            Text(if (photoUri == null) "Add photo" else "Change photo", color = ShellBlue)
+                        }
+                        if (photoUri != null) {
+                            TextButton(onClick = {
+                                runCatching { context.contentResolver.releasePersistableUriPermission(android.net.Uri.parse(photoUri), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                                photoUri = null
+                                prefs.edit().remove("profile_photo_uri").apply()
+                            }) { Text("Remove", color = Color(0xFFFF8A80)) }
+                        }
+                    }
                     OutlinedTextField(
                         value = displayName,
                         onValueChange = { displayName = it },
@@ -1336,7 +1363,7 @@ fun MedVaultSettingsScreen(onBack: () -> Unit, onStudySources: () -> Unit, onCon
                         label = { Text("Name") }
                     )
                     Button(onClick = {
-                        prefs.edit().putString("display_name", displayName.trim().ifBlank { "Medical student" }).apply()
+                         prefs.edit().putString("display_name", displayName.trim().ifBlank { "Medical student" }).putString("profile_photo_uri", photoUri).apply()
                         editing = false
                     }) { Text("Save profile") }
                 }
