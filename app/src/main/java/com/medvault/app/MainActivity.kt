@@ -4948,50 +4948,74 @@ private fun MedVaultAmbientGreetingScreen(displayName: String, onFinished: () ->
         }
     }
     val cleanName = displayName.ifBlank { "there" }
-    val ambient = rememberInfiniteTransition(label = "ambient-hello")
-    val glowAlpha by ambient.animateFloat(
-        initialValue = 0.15f, targetValue = 0.23f,
-        animationSpec = infiniteRepeatable(
-            tween(3600, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-            RepeatMode.Reverse
-        ),
-        label = "ambient-hello-pulse"
-    )
+    var showGreeting by remember { mutableStateOf(false) }
     var showName by remember { mutableStateOf(false) }
+    var showPrompt by remember { mutableStateOf(false) }
+
     LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(420)
+        showGreeting = true
+        kotlinx.coroutines.delay(220)
         showName = true
+        kotlinx.coroutines.delay(180)
+        showPrompt = true
         kotlinx.coroutines.delay(1450)
         onFinished()
     }
-    Box(Modifier.fillMaxSize().background(Color(0xFF050914)), contentAlignment = Alignment.Center) {
+
+    Box(
+        Modifier.fillMaxSize().background(Color(0xFF050914)),
+        contentAlignment = Alignment.CenterStart
+    ) {
         Canvas(Modifier.fillMaxSize()) {
-            val center = Offset(size.width * 0.5f, size.height * 0.46f)
+            val upperGlow = Offset(size.width * 0.82f, size.height * 0.12f)
             drawCircle(
                 Brush.radialGradient(
-                    listOf(
-                        Color(0xFF385EC8).copy(alpha = glowAlpha),
-                        Color(0xFF1B3478).copy(alpha = glowAlpha * 0.42f),
-                        Color.Transparent
-                    ),
-                    center, size.width * 0.76f
+                    listOf(Color(0xFF385EC8).copy(alpha = 0.105f), Color(0xFF1B3478).copy(alpha = 0.035f), Color.Transparent),
+                    upperGlow, size.width * 0.82f
                 ),
-                size.width * 0.76f, center
+                size.width * 0.82f, upperGlow
+            )
+            val lowerGlow = Offset(size.width * 0.04f, size.height * 0.82f)
+            drawCircle(
+                Brush.radialGradient(
+                    listOf(Color(0xFF294A9D).copy(alpha = 0.075f), Color.Transparent),
+                    lowerGlow, size.width * 0.58f
+                ),
+                size.width * 0.58f, lowerGlow
             )
         }
+
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+            Modifier.fillMaxWidth()
+                .padding(horizontal = 30.dp)
+                .offset(y = (-24).dp),
+            horizontalAlignment = Alignment.Start
         ) {
-            Text(greeting, color = Color(0xFFB9C9F7), fontSize = 25.sp, fontWeight = FontWeight.Normal)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showGreeting,
+                enter = fadeIn(tween(360)) +
+                    androidx.compose.animation.slideInVertically(tween(360)) { it / 14 },
+                exit = ExitTransition.None
+            ) {
+                Text(greeting, color = Color(0xFFB9C9F7), fontSize = 32.sp, fontWeight = FontWeight.Normal)
+            }
             androidx.compose.animation.AnimatedVisibility(
                 visible = showName,
                 enter = fadeIn(tween(420)) +
-                    androidx.compose.animation.slideInVertically(tween(420)) { it / 5 },
+                    androidx.compose.animation.slideInVertically(tween(420)) { it / 10 },
                 exit = ExitTransition.None
             ) {
-                Text(cleanName, color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.SemiBold)
+                Text(cleanName, color = Color.White, fontSize = 60.sp, fontWeight = FontWeight.SemiBold,
+                    letterSpacing = (-1.2).sp)
+            }
+            Spacer(Modifier.height(8.dp))
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showPrompt,
+                enter = fadeIn(tween(380)),
+                exit = ExitTransition.None
+            ) {
+                Text("Ready for today's learning?", color = Color(0xFF9AA4B8), fontSize = 17.sp,
+                    fontWeight = FontWeight.Normal)
             }
         }
     }
