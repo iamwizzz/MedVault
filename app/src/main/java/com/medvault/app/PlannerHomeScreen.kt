@@ -212,7 +212,25 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
     if (showSessionEditor) {
         PlannerSessionEditorSheet(tasks, subjects, topics, onDismiss = { showSessionEditor = false }, onSave = { session -> scope.launch { database.sessions().upsert(session) }; showSessionEditor = false })
     }
-    if (showExamEditor) {\n        PlannerExamEditorSheet(initial = editingExam, subjects = subjects, database = database, onDismiss = { showExamEditor = false; editingExam = null }, onSave = { exam, subjectIds -> scope.launch { database.exams().upsert(exam); database.exams().clearExamSubjects(exam.id); if (subjectIds.isNotEmpty()) database.exams().setExamSubjects(subjectIds.map { PlannerExamSubjectCrossRef(exam.id, it) }) }; showExamEditor = false; editingExam = null })\n    }\n    if (showSubjectEditor) {
+    if (showExamEditor) {
+        PlannerExamEditorSheet(
+            initial = editingExam,
+            subjects = subjects,
+            database = database,
+            onDismiss = { showExamEditor = false; editingExam = null },
+            onSave = { exam, subjectIds ->
+                scope.launch {
+                    database.exams().upsert(exam)
+                    database.exams().clearExamSubjects(exam.id)
+                    if (subjectIds.isNotEmpty()) {
+                        database.exams().setExamSubjects(subjectIds.map { PlannerExamSubjectCrossRef(exam.id, it) })
+                    }
+                }
+                showExamEditor = false
+                editingExam = null
+            }
+        )
+    }\n    if (showSubjectEditor) {
         PlannerSubjectEditorDialog(
             onDismiss = { showSubjectEditor = false },
             onSave = { name ->
