@@ -121,7 +121,7 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
         Scaffold(
             containerColor = PlannerBg,
             floatingActionButton = {
-                if (destination in setOf(PlannerDestination.OVERVIEW, PlannerDestination.MY_DAY, PlannerDestination.CALENDAR, PlannerDestination.TASKS, PlannerDestination.SUBJECTS, PlannerDestination.EXAMS)) {
+                if (destination in setOf(PlannerDestination.OVERVIEW, PlannerDestination.MY_DAY, PlannerDestination.CALENDAR, PlannerDestination.TASKS, PlannerDestination.SUBJECTS, PlannerDestination.EXAMS, PlannerDestination.REVISION)) {
                     Box {
                         FloatingActionButton(
                             onClick = { showAddMenu = true },
@@ -134,6 +134,7 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
                             DropdownMenuItem(text = { Text("New subject") }, leadingIcon = { Icon(Icons.Default.MenuBook, null) }, onClick = { showAddMenu = false; showSubjectEditor = true })
                             if (destination == PlannerDestination.MY_DAY || destination == PlannerDestination.CALENDAR) DropdownMenuItem(text = { Text("Plan study session") }, leadingIcon = { Icon(Icons.Default.Schedule, null) }, onClick = { showAddMenu = false; showSessionEditor = true })
                             if (destination == PlannerDestination.EXAMS) DropdownMenuItem(text = { Text("Add exam") }, leadingIcon = { Icon(Icons.Default.School, null) }, onClick = { showAddMenu = false; editingExam = null; showExamEditor = true })
+                            if (destination == PlannerDestination.REVISION) DropdownMenuItem(text = { Text("New revision task") }, leadingIcon = { Icon(Icons.Default.Replay, null) }, onClick = { showAddMenu = false; editingTask = PlannerTaskEntity(id = System.currentTimeMillis(), title = "", type = "Revision"); showTaskEditor = true })
                         }
                     }
                 }
@@ -188,6 +189,8 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
                         PlannerDestination.MY_DAY -> PlannerMyDayContent(database, tasks, onAddSession = { showSessionEditor = true }, onEditTask = { editingTask = it; showTaskEditor = true })
                         PlannerDestination.CALENDAR -> PlannerCalendarContent(database, tasks, onAddSession = { showSessionEditor = true }, onEditTask = { editingTask = it; showTaskEditor = true }, onEditExam = { editingExam = it; showExamEditor = true })
                         PlannerDestination.EXAMS -> PlannerExamsContent(database, subjects, onAdd = { editingExam = null; showExamEditor = true }, onEdit = { editingExam = it; showExamEditor = true })
+                        PlannerDestination.REVISION -> PlannerRevisionContent(tasks = tasks.filter { it.type.equals("Revision", ignoreCase = true) }, onToggle = { task -> scope.launch { val completed = task.status != "COMPLETED"; database.tasks().upsert(task.copy(status = if (completed) "COMPLETED" else "PENDING", completedAt = if (completed) System.currentTimeMillis() else null)) } }, onEdit = { editingTask = it; showTaskEditor = true }, onDelete = { task -> scope.launch { database.tasks().deleteById(task.id) } })
+                        PlannerDestination.INSIGHTS -> PlannerInsightsContent(tasks = tasks, subjects = subjects, database = database)
                         PlannerDestination.SUBJECTS -> if (selectedSubject == null) PlannerSubjectsContent(subjects = subjects, onAdd = { showSubjectEditor = true }, onSelect = { selectedSubject = it }, onArchive = { subject -> scope.launch { database.subjects().archive(subject.id) } }) else PlannerSubjectTopicsContent(selectedSubject!!, database, onBack = { selectedSubject = null }, onAddSession = { showSessionEditor = true })
                         else -> PlannerComingSoonContent(page)
                     }
