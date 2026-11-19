@@ -214,7 +214,7 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
         )
     }
     if (showSessionEditor) {
-        PlannerSessionEditorSheet(initial = editingSession, tasks = tasks, subjects = subjects, topics = topics, onDismiss = { showSessionEditor = false; editingSession = null }, onSave = { session -> scope.launch { database.sessions().upsert(session) }; showSessionEditor = false; editingSession = null })
+        PlannerSessionEditorSheet(initial = editingSession, tasks = tasks, subjects = subjects, topics = topics, onDismiss = { showSessionEditor = false; editingSession = null }, onHasOverlap = { session -> database.sessions().findPlannedOverlap(session.startAt, session.endAt, session.id) != null }, onSave = { session -> scope.launch { database.sessions().upsert(session) }; showSessionEditor = false; editingSession = null })
     }
     if (showExamEditor) {
         PlannerExamEditorSheet(

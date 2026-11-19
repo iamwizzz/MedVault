@@ -42,7 +42,9 @@ fun PlannerCalendarContent(
     val until = remember(month) { month.plusMonths(1).atDay(1).atStartOfDay(PCZone).toInstant().toEpochMilli() }
     val sessions by database.sessions().observeBetween(from, until).collectAsState(initial = emptyList())
     val exams by database.exams().observeBetween(from, until).collectAsState(initial = emptyList())
-    val sessionsForDay = sessions.filter { Instant.ofEpochMilli(it.startAt).atZone(PCZone).toLocalDate() == selectedDate }
+    val selectedStart = selectedDate.atStartOfDay(PCZone).toInstant().toEpochMilli()
+    val selectedEnd = selectedDate.plusDays(1).atStartOfDay(PCZone).toInstant().toEpochMilli()
+    val sessionsForDay = sessions.filter { it.endAt > selectedStart && it.startAt < selectedEnd }
     val tasksForDay = tasks.filter { it.dueDate == selectedDate.toString() }
     val examsForDay = exams.filter { Instant.ofEpochMilli(it.examDate).atZone(PCZone).toLocalDate() == selectedDate }
     Column(Modifier.fillMaxSize()) {

@@ -169,7 +169,8 @@ fun PlannerMyDayContent(database: PlannerDatabase, tasks: List<PlannerTaskEntity
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PlannerSessionEditorSheet(initial: PlannerSessionEntity?, tasks: List<PlannerTaskEntity>, subjects: List<PlannerSubjectEntity>, topics: List<PlannerTopicEntity>, onDismiss: () -> Unit, onSave: (PlannerSessionEntity) -> Unit) {
+fun PlannerSessionEditorSheet(initial: PlannerSessionEntity?, tasks: List<PlannerTaskEntity>, subjects: List<PlannerSubjectEntity>, topics: List<PlannerTopicEntity>, onDismiss: () -> Unit, onHasOverlap: suspend (PlannerSessionEntity) -> Boolean, onSave: (PlannerSessionEntity) -> Unit) {
+    val scope = rememberCoroutineScope()
     val zone = ZoneId.systemDefault()
     val startDefault = LocalDateTime.now().withSecond(0).withNano(0).plusMinutes(30)
     var title by remember(initial?.id) { mutableStateOf(initial?.title.orEmpty()) }
@@ -182,6 +183,8 @@ fun PlannerSessionEditorSheet(initial: PlannerSessionEntity?, tasks: List<Planne
     var taskMenu by remember { mutableStateOf(false) }
     var subjectMenu by remember { mutableStateOf(false) }
     var topicMenu by remember { mutableStateOf(false) }
+    var overlappingSession by remember { mutableStateOf<PlannerSessionEntity?>(null) }
+    var pendingSave by remember { mutableStateOf<PlannerSessionEntity?>(null) }
     val valid = title.isNotBlank() && end.isAfter(start)
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Color(0xFF151E31), contentColor = PWInk) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -198,7 +201,7 @@ fun PlannerSessionEditorSheet(initial: PlannerSessionEntity?, tasks: List<Planne
             OutlinedTextField(notes, { notes = it }, Modifier.fillMaxWidth(), label = { Text("Notes") }, minLines = 2)
             if (!valid) Text("Enter valid dates. End must be after start.", color = Color(0xFFFFB27A), fontSize = 11.sp)
             Button(enabled = valid, onClick = {
-                onSave(PlannerSessionEntity(
+                val session = PlannerSessionEntity(
                     id = initial?.id ?: UUID.randomUUID().toString(),
                     title = title.trim(),
                     taskId = taskId,
@@ -210,8 +213,25 @@ fun PlannerSessionEditorSheet(initial: PlannerSessionEntity?, tasks: List<Planne
                     actualDurationMinutes = initial?.actualDurationMinutes,
                     notes = notes.trim(),
                     createdAt = initial?.createdAt ?: System.currentTimeMillis()
-                ))
+                )
+                scope.launch {
+                    if (session.status == "PLANNED" && onHasOverlap(session)) {
+                        pendingSave = session
+                    } else {
+                        onSave(session)
+                    }
+                }
             }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = PWAccent, contentColor = Color(0xFF080B12))) { Text(if (initial == null) "Save session" else "Save changes") }
+            pendingSave?.let { session ->
+                AlertDialog(
+                    onDismissRequest = { pendingSave = null },
+                    containerColor = Color(0xFF151E31),
+                    title = { Text("Time conflict", color = PWInk) },
+                    text = { Text("Another planned session overlaps this time. Save anyway?", color = PWMuted) },
+                    confirmButton = { TextButton(onClick = { onSave(session); pendingSave = null }) { Text("Save anyway", color = PWAccent) } },
+                    dismissButton = { TextButton(onClick = { pendingSave = null }) { Text("Change time", color = PWMuted) } }
+                )
+            }
         }
     }
 }

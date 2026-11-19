@@ -220,8 +220,11 @@ interface PlannerTopicDao {
 
 @Dao
 interface PlannerSessionDao {
-    @Query("SELECT * FROM planner_sessions WHERE startAt >= :from AND startAt < :until ORDER BY startAt")
+    @Query("SELECT * FROM planner_sessions WHERE endAt > :from AND startAt < :until ORDER BY startAt")
     fun observeBetween(from: Long, until: Long): Flow<List<PlannerSessionEntity>>
+
+    @Query("SELECT * FROM planner_sessions WHERE status = 'PLANNED' AND endAt > :startAt AND startAt < :endAt AND id != :excludeId LIMIT 1")
+    suspend fun findPlannedOverlap(startAt: Long, endAt: Long, excludeId: String): PlannerSessionEntity?
 
     @Query("SELECT * FROM planner_sessions WHERE taskId = :taskId ORDER BY startAt")
     fun observeForTask(taskId: Long): Flow<List<PlannerSessionEntity>>
