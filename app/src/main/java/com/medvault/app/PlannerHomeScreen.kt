@@ -230,7 +230,8 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
                 editingExam = null
             }
         )
-    }\n    if (showSubjectEditor) {
+    }
+    if (showSubjectEditor) {
         PlannerSubjectEditorDialog(
             onDismiss = { showSubjectEditor = false },
             onSave = { name ->
