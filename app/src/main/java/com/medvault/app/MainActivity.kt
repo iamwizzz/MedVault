@@ -90,6 +90,8 @@ import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
@@ -134,6 +136,7 @@ private const val FOLDER_MIME =
 private const val DOWNLOAD_TAG_PREFIX = "medvault_download_"
 
 class MainActivity : ComponentActivity() {
+    private lateinit var launchFlowViewModel: MedVaultLaunchFlowViewModel
 
     private val io = Executors.newSingleThreadExecutor()
 
@@ -246,6 +249,8 @@ class MainActivity : ComponentActivity() {
             )
         }
         downloadRepository = DownloadRepository(this)
+        launchFlowViewModel = ViewModelProvider(this)[MedVaultLaunchFlowViewModel::class.java]
+        launchFlowViewModel.initialize(getSharedPreferences("medvault_profile", MODE_PRIVATE))
         ContentFeedScheduler.schedule(this)
 
         io.execute {
@@ -529,6 +534,19 @@ class MainActivity : ComponentActivity() {
                             DownloadStore.getAll(this@MainActivity)
                     }
                 )
+                if (!showBrandSplash && launchFlowViewModel.phase != "home") {
+                    MedVaultLaunchFlowScreen(
+                        phase = launchFlowViewModel.phase,
+                        displayName = launchFlowViewModel.displayName,
+                        onWelcomeFinished = { launchFlowViewModel.phase = "profile" },
+                        onProfileSaved = { name ->
+                            launchFlowViewModel.saveProfile(
+                                getSharedPreferences("medvault_profile", MODE_PRIVATE), name
+                            )
+                        },
+                        onGreetingFinished = { launchFlowViewModel.phase = "home" }
+                    )
+                }
                 AnimatedVisibility(
                     visible = showBrandSplash,
                     enter = fadeIn() + scaleIn(initialScale = 0.96f),
@@ -4763,6 +4781,174 @@ private fun MedVaultBrandSplash() {
                     translationY = (1f - content) * 7.dp.toPx()
                 }
             )
+        }
+    }
+}
+
+
+private class MedVaultLaunchFlowViewModel : ViewModel() {
+    var phase by mutableStateOf("greeting")
+    var displayName by mutableStateOf("")
+    private var initialized = false
+
+    fun initialize(prefs: android.content.SharedPreferences) {
+        if (initialized) return
+        initialized = true
+        val savedName = prefs.getString("display_name", null)?.trim().orEmpty()
+        val hasRealProfile = savedName.isNotBlank() &&
+            !savedName.equals("Aftab Khan", ignoreCase = true) &&
+            !savedName.equals("Medical student", ignoreCase = true)
+        if (!prefs.getBoolean("onboarding_complete", false) && hasRealProfile) {
+            prefs.edit().putBoolean("onboarding_complete", true).apply()
+        }
+        displayName = savedName
+        phase = if (prefs.getBoolean("onboarding_complete", false)) "greeting" else "welcome"
+    }
+
+    fun saveProfile(prefs: android.content.SharedPreferences, name: String) {
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) return
+        prefs.edit().putString("display_name", cleanName)
+            .putBoolean("onboarding_complete", true).apply()
+        displayName = cleanName
+        phase = "home"
+    }
+}
+
+@Composable
+private fun MedVaultLaunchFlowScreen(
+    phase: String,
+    displayName: String,
+    onWelcomeFinished: () -> Unit,
+    onProfileSaved: (String) -> Unit,
+    onGreetingFinished: () -> Unit
+) {
+    when (phase) {
+        "welcome" -> MedVaultNamasteWelcomeScreen(onContinue = onWelcomeFinished)
+        "profile" -> MedVaultProfileSetupScreen(onSave = onProfileSaved)
+        "greeting" -> MedVaultAmbientGreetingScreen(displayName, onGreetingFinished)
+    }
+}
+
+@Composable
+private fun MedVaultNamasteWelcomeScreen(onContinue: () -> Unit) {
+    val greetings = remember { listOf("Hello", "नमस्ते", "નમસ્તે", "வணக்கம்", "নমস্কার", "ਸਤ ਸ੍ਰੀ ਅਕਾਲ") }
+    var index by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        repeat(greetings.size) {
+            kotlinx.coroutines.delay(620)
+            if (index < greetings.lastIndex) index++
+        }
+        kotlinx.coroutines.delay(250)
+        onContinue()
+    }
+    Box(Modifier.fillMaxSize().background(Color(0xFF050914)), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val center = Offset(size.width * 0.5f, size.height * 0.43f)
+            drawCircle(Brush.radialGradient(listOf(Color(0xFF315DCE).copy(alpha = 0.20f), Color.Transparent), center, size.width * 0.78f), size.width * 0.78f, center)
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            AnimatedContent(
+                targetState = greetings[index],
+                transitionSpec = {
+                    (fadeIn(tween(360)) + androidx.compose.animation.slideInVertically(tween(360)) { it / 7 }) togetherWith
+                        (fadeOut(tween(220)) + androidx.compose.animation.slideOutVertically(tween(220)) { -it / 9 })
+                },
+                label = "namaste-language-cycle"
+            ) { greeting ->
+                Text(greeting, color = Color(0xFFF5F7FF), fontSize = if (greeting == "ਸਤ ਸ੍ਰੀ ਅਕਾਲ") 34.sp else 42.sp, fontWeight = FontWeight.Medium, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            }
+            Spacer(Modifier.height(34.dp))
+            Text("A new space for learning.", color = Color(0xFF9CAAC8), fontSize = 14.sp, letterSpacing = 0.3.sp)
+            Spacer(Modifier.height(30.dp))
+            TextButton(onClick = onContinue) { Text("Continue", color = Color(0xFF8FB8FF), fontSize = 13.sp) }
+        }
+    }
+}
+
+@Composable
+private fun MedVaultProfileSetupScreen(onSave: (String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    val canContinue = name.trim().isNotEmpty()
+    Box(Modifier.fillMaxSize().background(Color(0xFF050914)), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val center = Offset(size.width * 0.5f, size.height * 0.30f)
+            drawCircle(Brush.radialGradient(listOf(Color(0xFF234B9C).copy(alpha = 0.19f), Color.Transparent), center, size.width * 0.66f), size.width * 0.66f, center)
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Box(Modifier.size(88.dp).background(Color(0xFF18294A), CircleShape).border(1.dp, Color(0xFF78AFFF).copy(alpha = 0.55f), CircleShape), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Person, contentDescription = null, tint = Color(0xFF9FC2FF), modifier = Modifier.size(42.dp))
+            }
+            Spacer(Modifier.height(28.dp))
+            Text("Your name", color = Color.White, fontSize = 29.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            Text("Let’s personalise MedVault", color = Color(0xFFAAB4CA), fontSize = 15.sp)
+            Spacer(Modifier.height(30.dp))
+            OutlinedTextField(
+                value = name, onValueChange = { name = it }, modifier = Modifier.fillMaxWidth(),
+                singleLine = true, placeholder = { Text("Name", color = Color(0xFF77839B)) },
+                shape = RoundedCornerShape(18.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Color(0xFF78AFFF), unfocusedBorderColor = Color(0xFF34415A),
+                    focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Color(0xFF78AFFF)
+                ),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words,
+                    imeAction = androidx.compose.ui.text.input.ImeAction.Done
+                )
+            )
+            Spacer(Modifier.height(26.dp))
+            Button(
+                onClick = { if (canContinue) onSave(name) }, enabled = canContinue,
+                modifier = Modifier.fillMaxWidth().height(54.dp), shape = RoundedCornerShape(18.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF78AFFF), contentColor = Color(0xFF071326), disabledContainerColor = Color(0xFF33415B), disabledContentColor = Color(0xFF7E8AA2))
+            ) { Text("Continue", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
+            Spacer(Modifier.height(12.dp))
+            Text("Your profile can be edited later in Settings.", color = Color(0xFF7F8BA3), fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun MedVaultAmbientGreetingScreen(displayName: String, onFinished: () -> Unit) {
+    val greeting = remember {
+        when (java.time.LocalTime.now().hour) {
+            in 5..11 -> "Good morning,"
+            in 12..16 -> "Good afternoon,"
+            in 17..20 -> "Good evening,"
+            else -> "Hello,"
+        }
+    }
+    val cleanName = displayName.ifBlank { "there" }
+    val ambient = rememberInfiniteTransition(label = "ambient-hello")
+    val glowAlpha by ambient.animateFloat(
+        initialValue = 0.15f, targetValue = 0.23f,
+        animationSpec = infiniteRepeatable(tween(3600, easing = androidx.compose.animation.core.FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "ambient-hello-pulse"
+    )
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        visible = true
+        kotlinx.coroutines.delay(1450)
+        onFinished()
+    }
+    Box(Modifier.fillMaxSize().background(Color(0xFF050914)), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val center = Offset(size.width * 0.5f, size.height * 0.46f)
+            drawCircle(
+                Brush.radialGradient(listOf(Color(0xFF385EC8).copy(alpha = glowAlpha), Color(0xFF1B3478).copy(alpha = glowAlpha * 0.42f), Color.Transparent), center, size.width * 0.76f),
+                size.width * 0.76f, center
+            )
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).graphicsLayer {
+            alpha = if (visible) 1f else 0f
+            translationY = if (visible) 0f else 10.dp.toPx()
+        }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Text(greeting, color = Color(0xFFB9C9F7), fontSize = 25.sp, fontWeight = FontWeight.Normal)
+            Spacer(Modifier.height(5.dp))
+            Text(cleanName, color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(54.dp))
+            Text("EVERYTHING UNDER ONE VAULT", color = Color(0xFF9BAED8), fontSize = 10.sp, letterSpacing = 2.1.sp)
         }
     }
 }
