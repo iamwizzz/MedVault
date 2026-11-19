@@ -220,6 +220,9 @@ interface PlannerTopicDao {
 
 @Dao
 interface PlannerSessionDao {
+    @Query("SELECT * FROM planner_sessions ORDER BY startAt")
+    fun observeAll(): Flow<List<PlannerSessionEntity>>
+
     @Query("SELECT * FROM planner_sessions WHERE endAt > :from AND startAt < :until ORDER BY startAt")
     fun observeBetween(from: Long, until: Long): Flow<List<PlannerSessionEntity>>
 
