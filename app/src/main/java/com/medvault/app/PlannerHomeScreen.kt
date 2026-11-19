@@ -1,6 +1,11 @@
 package com.medvault.app
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
@@ -50,6 +55,11 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
     val database = remember { PlannerDatabase.get(context) }
     val scope = rememberCoroutineScope()
     val tasks by database.tasks().observeAll().collectAsState(initial = emptyList())
+    val sessions by database.sessions().observeAll().collectAsState(initial = emptyList())
+    val exams by database.exams().observeAll().collectAsState(initial = emptyList())
+    var reminderSettingsVersion by remember { mutableIntStateOf(0) }
+    var showReminderSettings by remember { mutableStateOf(false) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     val subjects by database.subjects().observeActive().collectAsState(initial = emptyList())
     val topics by database.topics().observeAllActive().collectAsState(initial = emptyList())
     var selectedSubject by remember { mutableStateOf<PlannerSubjectEntity?>(null) }
@@ -70,6 +80,10 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
     LaunchedEffect(database) {
         runCatching { PlannerLegacyImporter.importIfNeeded(context, database) }
             .onFailure { migrationError = it.message ?: "Could not import your existing planner tasks." }
+    }
+
+    LaunchedEffect(tasks, sessions, exams, reminderSettingsVersion) {
+        PlannerReminderScheduler.reschedule(context, tasks, sessions, exams)
     }
 
     BackHandler(enabled = drawerOpen || selectedSubject != null || destination != PlannerDestination.OVERVIEW) {
@@ -155,6 +169,7 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
                         Text("STUDY PLANNER", color = PlannerAccent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                         Text(destination.label, color = PlannerInk, fontSize = 27.sp, fontWeight = FontWeight.Bold)
                     }
+                    IconButton(onClick = { showReminderSettings = true }) { Icon(Icons.Default.NotificationsActive, "Reminder settings", tint = PlannerAccent) }
                     IconButton(onClick = onBack) { Icon(Icons.Default.Close, "Close planner", tint = PlannerMuted) }
                 }
 
@@ -198,6 +213,20 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
                 }
             }
         }
+    }
+
+    if (showReminderSettings) {
+        val hasNotificationPermission = Build.VERSION.SDK_INT < 33 ||
+            ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        PlannerReminderSettingsDialog(
+            context = context,
+            hasNotificationPermission = hasNotificationPermission,
+            onRequestPermission = {
+                if (Build.VERSION.SDK_INT >= 33) notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            },
+            onChanged = { reminderSettingsVersion++ },
+            onDismiss = { showReminderSettings = false }
+        )
     }
 
     if (showTaskEditor) {
