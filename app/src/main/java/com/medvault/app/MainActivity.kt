@@ -4786,7 +4786,7 @@ private fun MedVaultBrandSplash() {
 }
 
 
-private class MedVaultLaunchFlowViewModel : ViewModel() {
+class MedVaultLaunchFlowViewModel : ViewModel() {
     var phase by mutableStateOf("greeting")
     var displayName by mutableStateOf("")
     private var initialized = false
