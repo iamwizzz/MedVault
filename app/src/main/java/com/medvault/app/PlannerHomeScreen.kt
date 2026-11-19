@@ -59,7 +59,7 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
     val exams by database.exams().observeAll().collectAsState(initial = emptyList())
     var reminderSettingsVersion by remember { mutableIntStateOf(0) }
     var showReminderSettings by remember { mutableStateOf(false) }
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { reminderSettingsVersion++ }
     val subjects by database.subjects().observeActive().collectAsState(initial = emptyList())
     val topics by database.topics().observeAllActive().collectAsState(initial = emptyList())
     var selectedSubject by remember { mutableStateOf<PlannerSubjectEntity?>(null) }

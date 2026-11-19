@@ -78,6 +78,7 @@ object PlannerReminderScheduler {
 }
 
 class PlannerReminderWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
+    @Suppress("DEPRECATION")
     override fun doWork(): Result {
         val title = inputData.getString("title") ?: "Study Planner"
         val message = inputData.getString("message") ?: "You have a planned study activity"
@@ -93,7 +94,7 @@ class PlannerReminderWorker(context: Context, params: WorkerParameters) : Worker
         val notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             android.app.Notification.Builder(applicationContext, CHANNEL_ID)
         } else {
-            @Suppress("DEPRECATION") android.app.Notification.Builder(applicationContext)
+            android.app.Notification.Builder(applicationContext)
         }.setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(title)
             .setContentText(message)
