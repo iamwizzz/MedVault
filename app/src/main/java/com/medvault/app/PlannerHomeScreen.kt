@@ -68,9 +68,7 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
     var showExamEditor by remember { mutableStateOf(false) }
     var editingExam by remember { mutableStateOf<PlannerExamEntity?>(null) }
     var destination by remember { mutableStateOf(PlannerDestination.OVERVIEW) }
-    var drawerOpen by remember { mutableStateOf(false) }
     val plannerDrawerState = rememberDrawerState(DrawerValue.Closed)
-    LaunchedEffect(drawerOpen) { if (drawerOpen) plannerDrawerState.open() else plannerDrawerState.close() }
     var showAddMenu by remember { mutableStateOf(false) }
     var showTaskEditor by remember { mutableStateOf(false) }
     var showSubjectEditor by remember { mutableStateOf(false) }
@@ -86,8 +84,10 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
         PlannerReminderScheduler.reschedule(context, tasks, sessions, exams)
     }
 
-    BackHandler(enabled = drawerOpen || selectedSubject != null || destination != PlannerDestination.OVERVIEW) {
-        if (drawerOpen) drawerOpen = false else if (selectedSubject != null) selectedSubject = null else destination = PlannerDestination.OVERVIEW
+    BackHandler(enabled = plannerDrawerState.isOpen || selectedSubject != null || destination != PlannerDestination.OVERVIEW) {
+        if (plannerDrawerState.isOpen) scope.launch { plannerDrawerState.close() }
+        else if (selectedSubject != null) selectedSubject = null
+        else destination = PlannerDestination.OVERVIEW
     }
 
     ModalNavigationDrawer(
@@ -109,7 +109,7 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
                             icon = { Icon(item.icon, null) },
                             label = { Text(item.label, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal) },
                             selected = selected,
-                            onClick = { destination = item; drawerOpen = false },
+                            onClick = { destination = item; scope.launch { plannerDrawerState.close() } },
                             shape = RoundedCornerShape(15.dp),
                             colors = NavigationDrawerItemDefaults.colors(
                                 selectedContainerColor = PlannerAccent.copy(alpha = 0.16f),
@@ -162,7 +162,7 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
                     .padding(horizontal = 18.dp)
             ) {
                 Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { drawerOpen = true }) {
+                    IconButton(onClick = { scope.launch { plannerDrawerState.open() } }) {
                         Icon(Icons.Default.Menu, "Open planner navigation", tint = PlannerInk)
                     }
                     Column(Modifier.weight(1f)) {
