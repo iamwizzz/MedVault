@@ -4838,9 +4838,9 @@ private fun MedVaultNamasteWelcomeScreen(onContinue: () -> Unit) {
     val greetings = remember { listOf("Hello", "नमस्ते", "નમસ્તે", "வணக்கம்", "নমস্কার", "ਸਤ ਸ੍ਰੀ ਅਕਾਲ") }
     var index by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
-        repeat(greetings.size) {
+        while (true) {
             kotlinx.coroutines.delay(620)
-            if (index < greetings.lastIndex) index++
+            index = (index + 1) % greetings.size
         }
     }
     Box(Modifier.fillMaxSize().background(Color(0xFF050914)), contentAlignment = Alignment.Center) {
