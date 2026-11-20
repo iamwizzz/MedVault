@@ -4198,14 +4198,6 @@ private fun VideoScreen(
                                 ))
                                 .padding(horizontal = 12.dp, vertical = 5.dp)
                         ) {
-                            Text(
-                                file.name,
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(formatTime(position), color = Color.White, fontSize = 10.sp)
                                 PlayerTimeline(
