@@ -54,10 +54,10 @@ internal fun TelegramLectureWorkspace(
     var showDialog by remember(lecture.stableId){mutableStateOf(false)}
     var timestampTitle by remember(lecture.stableId){mutableStateOf("")}
     var pendingTime by remember(lecture.stableId){mutableLongStateOf(0L)}
-    var playlist by remember(lecture.stableId){mutableStateOf<List<TelegramLecture>>(emptyList())}
-    var loading by remember(lecture.stableId){mutableStateOf(true)}
-    var error by remember(lecture.stableId){mutableStateOf<String?>(null)}
-    var thumbs by remember(lecture.stableId){mutableStateOf<Map<Int,String>>(emptyMap())}
+    var playlist by remember(lecture.chatId,lecture.topicId){mutableStateOf<List<TelegramLecture>>(emptyList())}
+    var loading by remember(lecture.chatId,lecture.topicId){mutableStateOf(true)}
+    var error by remember(lecture.chatId,lecture.topicId){mutableStateOf<String?>(null)}
+    var thumbs by remember(lecture.chatId,lecture.topicId){mutableStateOf<Map<Int,String>>(emptyMap())}
     val playlistState=rememberLazyListState()
 
     LaunchedEffect(lecture.chatId,lecture.topicId){

@@ -1729,7 +1729,7 @@ class MainActivity : ComponentActivity() {
             mimeType = lecture.mimeType,
             accountId = "telegram-local"
         )
-        playerReturnScreen = screen
+        if (screen != "player") playerReturnScreen = screen
         screen = "player"
 
         var resumeApplied = false
