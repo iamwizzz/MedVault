@@ -117,44 +117,6 @@ internal fun TelegramLectureWorkspace(
             }
         } else {
         Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
-            Row(Modifier.fillMaxWidth().clickable{timestampsExpanded=!timestampsExpanded}.padding(vertical=4.dp),
-                verticalAlignment=Alignment.CenterVertically){
-                Icon(Icons.Default.Bookmark,null,tint=Color(0xFF9DB8FF))
-                Spacer(Modifier.width(9.dp))
-                Text("Timestamps",color=Color.White,fontSize=18.sp,fontWeight=FontWeight.SemiBold)
-                Spacer(Modifier.weight(1f))
-                Text("${timestamps.size}",color=Color(0xFF8792A3),fontSize=12.sp)
-                Icon(if(timestampsExpanded)Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    "Toggle timestamps",tint=Color(0xFF9DA7B7))
-            }
-            if(timestampsExpanded){
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){
-                    TextButton(onClick={pendingTime=player.currentPosition.coerceAtLeast(0L);timestampTitle="";showDialog=true}){Text("+ Add")}
-                }
-                if(timestamps.isEmpty()) Text("Save named moments while watching to jump back to important concepts.",color=Color(0xFF8792A3),fontSize=13.sp)
-                timestamps.forEach{(ms,title)->
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFF151A23))
-                        .clickable{player.seekTo(ms)}.padding(start=14.dp,end=4.dp,top=8.dp,bottom=8.dp),
-                        verticalAlignment=Alignment.CenterVertically){
-                        Text(formatWorkspaceTime(ms),color=Color(0xFF9DB8FF),fontSize=13.sp,fontWeight=FontWeight.SemiBold)
-                        Spacer(Modifier.width(12.dp))
-                        Text(title,color=Color.White,fontSize=13.sp,modifier=Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis)
-                        IconButton(onClick={timestamps=timestamps.filterNot{it.first==ms};saveTimestamps(prefs,lecture.stableId,timestamps)}){
-                            Icon(Icons.Default.Delete,"Delete timestamp",tint=Color(0xFF8994A6))
-                        }
-                    }
-                }
-            }
-        }
-
-        Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
-            Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
-                Icon(Icons.Default.PlaylistPlay,null,tint=Color(0xFF9DB8FF))
-                Spacer(Modifier.width(9.dp))
-                Text("Up next",color=Color.White,fontSize=18.sp,fontWeight=FontWeight.SemiBold)
-                Spacer(Modifier.weight(1f))
-                Text("${playlist.size} lectures",color=Color(0xFF8792A3),fontSize=12.sp)
-            }
             when{
                 loading->Box(Modifier.fillMaxWidth().padding(24.dp),contentAlignment=Alignment.Center){CircularProgressIndicator(color=Color(0xFF9DB8FF),modifier=Modifier.size(26.dp))}
                 error!=null->Text(error!!,color=Color(0xFFFFA4A4),fontSize=13.sp)
