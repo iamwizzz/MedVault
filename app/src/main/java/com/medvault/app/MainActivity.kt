@@ -3785,22 +3785,7 @@ private fun VideoScreen(
     lecture: TelegramLecture? = null,
     onSelectLecture: (TelegramLecture) -> Unit = {}
 ) {
-    var workspaceCompact by remember(player) { mutableStateOf(false) }
     val workspaceScroll = rememberScrollState()
-    val workspaceNestedScroll = remember {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (available.y < -6f) workspaceCompact = true
-                else if (available.y > 6f && workspaceScroll.value == 0) workspaceCompact = false
-                return Offset.Zero
-            }
-        }
-    }
-    val videoAspect by animateFloatAsState(
-        targetValue = if (workspaceCompact && !fullscreen) 3.15f else 16f / 9f,
-        animationSpec = spring(dampingRatio = 0.82f, stiffness = 360f),
-        label = "playerCollapse"
-    )
     var playing by remember(player) { mutableStateOf(player.isPlaying) }
     var playbackError by remember(player) { mutableStateOf<androidx.media3.common.PlaybackException?>(null) }
     var position by remember(player) { mutableLongStateOf(player.currentPosition.coerceAtLeast(0L)) }
@@ -3876,7 +3861,7 @@ private fun VideoScreen(
         Box(
             Modifier
                 .fillMaxWidth()
-                .then(if (fullscreen) Modifier.weight(1f) else Modifier.aspectRatio(videoAspect))
+                .then(if (fullscreen) Modifier.weight(1f) else Modifier.aspectRatio(16f / 9f))
                 .background(Color.Black)
         ) {
             AndroidView(
@@ -4313,7 +4298,6 @@ private fun VideoScreen(
                 lecture = lecture,
                 player = player,
                 scrollState = workspaceScroll,
-                nestedScrollConnection = workspaceNestedScroll,
                 onSelectLecture = onSelectLecture
             )
         }
