@@ -68,11 +68,12 @@ internal object MedVaultIOS {
 internal fun IosLargeTitleHeader(
     title: String,
     collapsed: Boolean,
+    showExpanded: Boolean = true,
     leading: (@Composable () -> Unit)? = null,
     trailing: @Composable RowScope.() -> Unit = {}
 ) {
     AnimatedVisibility(
-        visible = !collapsed,
+        visible = showExpanded && !collapsed,
         enter = fadeIn(tween(160)),
         exit = fadeOut(tween(120))
     ) {

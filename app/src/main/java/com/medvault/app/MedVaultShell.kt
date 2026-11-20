@@ -348,7 +348,7 @@ fun MedVaultHomeScreen(
                 }
             }
         }
-        IosLargeTitleHeader(title = "Your study space.", collapsed = homeCollapsed)
+        IosLargeTitleHeader(title = "Your study space.", collapsed = homeCollapsed, showExpanded = false)
     }
 }
 
