@@ -90,11 +90,32 @@ internal fun TelegramLectureWorkspace(
     }
     val cleanTitle=lecture.title.replace(Regex("(?i)\\.(mp4|mkv|webm|mov|m4v|avi|3gp)$"),"").trim()
 
-    Column(Modifier.fillMaxWidth().verticalScroll(scrollState).background(Color(0xFF0B0D12))
-        .padding(horizontal=18.dp,vertical=18.dp),verticalArrangement=Arrangement.spacedBy(22.dp)){
-        Text(cleanTitle,color=Color.White,fontSize=20.sp,fontWeight=FontWeight.SemiBold,
-            maxLines=3,overflow=TextOverflow.Ellipsis)
-
+    var selectedTab by remember(lecture.stableId){mutableIntStateOf(0)}
+    Column(Modifier.fillMaxWidth().verticalScroll(scrollState).background(Color(0xFF0B0D12)).padding(horizontal=16.dp,vertical=15.dp),verticalArrangement=Arrangement.spacedBy(15.dp)){
+        Text(cleanTitle,color=Color.White,fontSize=19.sp,lineHeight=24.sp,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
+        Text("LECTURE ${lectureNumber(lecture.title)?.toString() ?: (currentIndex+1).toString()} OF ${playlist.size.coerceAtLeast(1)}  •  ${formatWorkspaceDuration(lecture.durationSeconds)}",color=Color(0xFF8993A4),fontSize=11.sp,letterSpacing=0.35.sp)
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(Color(0xFF171C26)).padding(3.dp),horizontalArrangement=Arrangement.spacedBy(3.dp)){
+            listOf("Up Next (${playlist.size})","Timestamps (${timestamps.size})").forEachIndexed{index,label->
+                Surface(Modifier.weight(1f).height(36.dp).clickable{selectedTab=index},shape=RoundedCornerShape(10.dp),color=if(selectedTab==index)Color(0xFF303A4C)else Color.Transparent){
+                    Box(contentAlignment=Alignment.Center){Text(label,color=if(selectedTab==index)Color.White else Color(0xFF929CAE),fontSize=12.sp,fontWeight=if(selectedTab==index)FontWeight.SemiBold else FontWeight.Medium)}
+                }
+            }
+        }
+        if(selectedTab==1){
+            Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
+                Surface(Modifier.align(Alignment.Start).clickable{pendingTime=player.currentPosition.coerceAtLeast(0L);timestampTitle="";showDialog=true},shape=RoundedCornerShape(10.dp),color=Color(0xFF1D2A3D),border=androidx.compose.foundation.BorderStroke(1.dp,Color(0xFF344A69))){
+                    Text("+ Add at current time",Modifier.padding(horizontal=12.dp,vertical=9.dp),color=Color(0xFF9DBEFF),fontSize=12.sp,fontWeight=FontWeight.SemiBold)
+                }
+                if(timestamps.isEmpty())Text("No timestamps yet",color=Color(0xFF7F8999),fontSize=12.sp,modifier=Modifier.padding(vertical=14.dp))
+                timestamps.forEach{(ms,title)->
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)).background(Color(0xFF151A23)).clickable{player.seekTo(ms)}.padding(start=12.dp,end=4.dp,top=7.dp,bottom=7.dp),verticalAlignment=Alignment.CenterVertically){
+                        Text(formatWorkspaceTime(ms),color=Color(0xFF9DB8FF),fontSize=12.sp,fontWeight=FontWeight.SemiBold);Spacer(Modifier.width(10.dp))
+                        Text(title,color=Color.White,fontSize=12.sp,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
+                        IconButton(onClick={timestamps=timestamps.filterNot{it.first==ms};saveTimestamps(prefs,lecture.stableId,timestamps)}){Icon(Icons.Default.Delete,"Delete timestamp",tint=Color(0xFF8994A6),modifier=Modifier.size(17.dp))}
+                    }
+                }
+            }
+        } else {
         Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
             Row(Modifier.fillMaxWidth().clickable{timestampsExpanded=!timestampsExpanded}.padding(vertical=4.dp),
                 verticalAlignment=Alignment.CenterVertically){
@@ -147,11 +168,11 @@ internal fun TelegramLectureWorkspace(
                         val completed = record?.completed == true
                         val progress = if (record != null && record.durationMs > 0L) (record.positionMs.toFloat() / record.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
                         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp))
-                            .background(if(current)Color(0xFF202B3D)else Color(0xFF151A23))
+                            .background(if(current)Color(0xFF1C2737)else Color(0xFF141922))
                             .border(if(current) 1.4.dp else 0.6.dp, if(current) Color(0xFF86B8FF) else Color.White.copy(alpha = 0.045f), RoundedCornerShape(15.dp))
-                            .clickable(enabled=!current){onSelectLecture(item)}.padding(10.dp),
+                            .clickable(enabled=!current){onSelectLecture(item)}.padding(8.dp),
                             verticalAlignment=Alignment.CenterVertically){
-                            Box(Modifier.width(112.dp).height(66.dp).clip(RoundedCornerShape(9.dp)).background(Color(0xFF252D3A)),
+                            Box(Modifier.width(108.dp).height(61.dp).clip(RoundedCornerShape(9.dp)).background(Color(0xFF252D3A)),
                                 contentAlignment=Alignment.Center){
                                 if(path!=null)AsyncImage(model=File(path),contentDescription="Lecture thumbnail",
                                     modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
@@ -159,29 +180,27 @@ internal fun TelegramLectureWorkspace(
                                 Box(Modifier.align(Alignment.BottomEnd).padding(4.dp).background(Color(0xCC080B12),RoundedCornerShape(4.dp)).padding(horizontal=5.dp,vertical=2.dp)){
                                     Text(formatWorkspaceDuration(item.durationSeconds),color=Color.White,fontSize=9.sp)
                                 }
-                                if(current)Box(Modifier.align(Alignment.TopStart).padding(4.dp).background(Color(0xFF9DB8FF),RoundedCornerShape(4.dp)).padding(horizontal=5.dp,vertical=2.dp)){
-                                    Text("PLAYING",color=Color(0xFF101722),fontSize=8.sp,fontWeight=FontWeight.Bold)
-                                }
                             }
                             Spacer(Modifier.width(11.dp))
                             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)){
                                 Text(item.title.replace(Regex("(?i)\\.(mp4|mkv|webm|mov|m4v|avi|3gp)$"),""),
                                     color=Color.White,fontSize=13.sp,fontWeight=if(current)FontWeight.SemiBold else FontWeight.Medium,
-                                    maxLines=2,overflow=TextOverflow.Ellipsis)
+                                    maxLines=2,overflow=TextOverflow.Ellipsis,lineHeight=17.sp)
                                 Row(verticalAlignment=Alignment.CenterVertically) {
                                     Text(lectureNumber(item.title)?.let{"LECTURE $it"}?: "LECTURE ${index+1}", color=if(current)Color(0xFF9DB8FF)else Color(0xFF8792A3),fontSize=9.sp,letterSpacing=0.8.sp)
-                                    if (current) { Spacer(Modifier.width(7.dp)); Text("NOW PLAYING", color=Color(0xFF9DB8FF), fontSize=8.sp, fontWeight=FontWeight.Bold) }
+                                    if (current) { Spacer(Modifier.width(7.dp)); Text("Playing", Modifier.clip(RoundedCornerShape(5.dp)).background(Color(0x223F83D8)).padding(horizontal=6.dp,vertical=2.dp), color=Color(0xFF9DB8FF), fontSize=8.sp, fontWeight=FontWeight.SemiBold) }
                                     else if (completed) { Spacer(Modifier.width(7.dp)); Text("✓ COMPLETED", color=Color(0xFF6ADBCB), fontSize=8.sp, fontWeight=FontWeight.Bold) }
                                 }
                                 if (!completed && progress > 0f) { Spacer(Modifier.height(2.dp)); LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(3.dp), color = Color(0xFF78AFFF), trackColor = Color.White.copy(alpha = 0.10f)) }
                             }
-                            if(!current)Icon(Icons.Default.PlayArrow,null,tint=Color(0xFF9DA7B7))
+                            Icon(Icons.Default.ChevronRight,null,tint=Color(0xFF647084),modifier=Modifier.size(18.dp))
                         }
                     }
                 }
             }
         }
-        Spacer(Modifier.height(26.dp))
+        }
+        Spacer(Modifier.height(22.dp))
     }
     if(showDialog)AlertDialog(onDismissRequest={showDialog=false},containerColor=Color(0xFF1A202C),
         title={Text("Name this timestamp",color=Color.White)},

@@ -3926,356 +3926,43 @@ private fun VideoScreen(
             }
 
             PlayerControlsVisibility(visible = controlsVisible) {
-                BoxWithConstraints(
-                    Modifier.fillMaxSize().then(
-                        if (fullscreen) Modifier.windowInsetsPadding(WindowInsets.displayCutout)
-                        else Modifier
-                    )
-                ) {
-                    val screenWidth = maxWidth
-                    val screenHeight = maxHeight
-
-                    if (fullscreen) {
-                        // iOS-inspired floating controls: independent glass elements,
-                        // measured in dp and inset from the physical display edges.
-                        val safeInset = 24.dp
-                        val compact = screenWidth < 600.dp
-                        val clusterGap = 20.dp
-                        val centerButton = 64.dp
-                        val skipButton = 44.dp
-                        val centerClusterWidth = centerButton + skipButton * 2 + clusterGap * 2
-
-                        // Top-left: dismiss plus a compact functional PiP capsule.
-                        Row(
-                            modifier = Modifier.align(Alignment.TopStart)
-                                .padding(start = safeInset, top = safeInset),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            PlayerGlassCircleButton(
-                                icon = Icons.Default.Close,
-                                description = "Close player",
-                                diameter = 40.dp,
-                                iconSize = 21.dp,
-                                onClick = onClose
-                            )
-                            PlayerGlassCapsule(
-                                modifier = Modifier.width(48.dp).height(40.dp)
-                            ) {
-                                GlassPlayerButton(Icons.Default.PictureInPictureAlt, "Picture in picture", onPip)
-                            }
+                BoxWithConstraints(Modifier.fillMaxSize().then(if (fullscreen) Modifier.windowInsetsPadding(WindowInsets.displayCutout) else Modifier)) {
+                    val safe = if (fullscreen) 22.dp else 12.dp
+                    Column(Modifier.fillMaxSize()) {
+                        Box(Modifier.fillMaxWidth().height(if(fullscreen)112.dp else 78.dp).background(Brush.verticalGradient(listOf(Color(0x99000000),Color.Transparent))))
+                        Spacer(Modifier.weight(1f))
+                        Box(Modifier.fillMaxWidth().height(if(fullscreen)150.dp else 104.dp).background(Brush.verticalGradient(listOf(Color.Transparent,Color(0xCC000000)))))
+                    }
+                    Surface(Modifier.align(Alignment.TopStart).padding(start=safe,top=safe).size(38.dp).clickable(onClick=onClose),
+                        shape=CircleShape,color=Color.White.copy(alpha=0.12f),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=0.16f))) {
+                        Box(contentAlignment=Alignment.Center){Icon(Icons.Default.ArrowBack,"Back",tint=Color.White,modifier=Modifier.size(19.dp))}
+                    }
+                    Row(Modifier.align(Alignment.Center),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(if(fullscreen)30.dp else 22.dp)){
+                        PlayerMinimalTransport(Icons.Default.Replay10,"Back 10 seconds",if(fullscreen)48.dp else 42.dp){
+                            player.seekTo((player.currentPosition-10_000L).coerceAtLeast(0L));controlsVisible=true
                         }
-
-                        // Three independent circles. No oversized shared transport capsule.
-                        Row(
-                            modifier = Modifier.align(Alignment.Center).width(centerClusterWidth),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(clusterGap)
-                        ) {
-                            PlayerGlassCircleButton(
-                                icon = Icons.Default.Replay10,
-                                description = "Back 10 seconds",
-                                diameter = skipButton,
-                                iconSize = 25.dp
-                            ) {
-                                player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
-                                MedVaultHaptics.perform(hapticView, MedVaultHaptics.Kind.LIGHT)
-                                controlsVisible = true
-                            }
-                            PlayerGlassCircleButton(
-                                icon = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                description = if (playing) "Pause" else "Play",
-                                diameter = centerButton,
-                                iconSize = 31.dp,
-                                stronger = true
-                            ) {
-                                if (player.isPlaying) player.pause() else player.play()
-                                MedVaultHaptics.perform(hapticView, MedVaultHaptics.Kind.LIGHT)
-                            }
-                            PlayerGlassCircleButton(
-                                icon = Icons.Default.Forward10,
-                                description = "Forward 10 seconds",
-                                diameter = skipButton,
-                                iconSize = 25.dp
-                            ) {
-                                val target = player.currentPosition + 10_000L
-                                player.seekTo(if (duration > 0L) target.coerceAtMost(duration) else target)
-                                MedVaultHaptics.perform(hapticView, MedVaultHaptics.Kind.LIGHT)
-                                controlsVisible = true
-                            }
+                        PlayerMinimalTransport(if(playing)Icons.Default.Pause else Icons.Default.PlayArrow,if(playing)"Pause" else "Play",if(fullscreen)60.dp else 52.dp){
+                            if(player.isPlaying)player.pause() else player.play();controlsVisible=true
                         }
-
-                        Box(
-                            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(154.dp)
-                                .background(Brush.verticalGradient(
-                                    listOf(Color.Transparent, Color(0x66000000), Color(0xD9000000))
-                                ))
-                        )
-
-                        // Lower-left title and custom 4 dp timeline.
-                        Column(
-                            modifier = Modifier.align(Alignment.BottomStart)
-                                .padding(start = safeInset, end = safeInset, bottom = safeInset)
-                                .fillMaxWidth()
-                        ) {
-                            Text(
-                                "MEDVAULT  •  NOW PLAYING",
-                                color = Color.White.copy(alpha = 0.76f),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 1.15.sp,
-                                maxLines = 1
-                            )
-                            Spacer(Modifier.height(3.dp))
-                            Text(
-                                file.name,
-                                color = Color.White,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(formatTime(position), color = Color.White, fontSize = 12.sp)
-                                PlayerTimeline(
-                                    position = position,
-                                    duration = duration,
-                                    onSeekChange = {
-                                        isSeeking = true
-                                        position = it
-                                    },
-                                    onSeekFinished = {
-                                        player.seekTo(it.coerceIn(0L, duration.coerceAtLeast(0L)))
-                                        position = it
-                                        isSeeking = false
-                                        MedVaultHaptics.perform(hapticView, MedVaultHaptics.Kind.LIGHT)
-                                    },
-                                    modifier = Modifier.weight(1f).padding(horizontal = 12.dp)
-                                )
-                                Text(formatTime(duration), color = Color.White, fontSize = 12.sp)
-                            }
+                        PlayerMinimalTransport(Icons.Default.Forward10,"Forward 10 seconds",if(fullscreen)48.dp else 42.dp){
+                            val target=player.currentPosition+10_000L;player.seekTo(if(duration>0L)target.coerceAtMost(duration)else target);controlsVisible=true
                         }
-
-                        // Bottom-right control cluster: speed, PiP and fullscreen.
-                        PlayerGlassCapsule(
-                            modifier = Modifier.align(Alignment.BottomEnd)
-                                .padding(end = safeInset, bottom = screenHeight * 0.205f)
-                                .height(40.dp)
-                        ) {
-                            Box {
-                                PlayerGlassAction(label = "${speed}×", onClick = {
-                                    settingsExpanded = !settingsExpanded
-                                    MedVaultHaptics.perform(hapticView, MedVaultHaptics.Kind.LIGHT)
-                                })
+                    }
+                    Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start=safe,end=safe,bottom=if(fullscreen)safe else 7.dp)){
+                        PlayerTimeline(position,duration,{isSeeking=true;position=it},{player.seekTo(it.coerceIn(0L,duration.coerceAtLeast(0L)));position=it;isSeeking=false;MedVaultHaptics.perform(hapticView,MedVaultHaptics.Kind.LIGHT)},Modifier.fillMaxWidth().height(25.dp))
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                            Text("${formatTime(position)} / ${formatTime(duration)}",color=Color.White.copy(alpha=0.94f),fontSize=11.sp,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
+                            Surface(Modifier.height(29.dp).clickable{settingsExpanded=!settingsExpanded},shape=RoundedCornerShape(9.dp),color=Color.White.copy(alpha=0.12f),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=0.12f))){
+                                Box(Modifier.padding(horizontal=9.dp),contentAlignment=Alignment.Center){Text(String.format(java.util.Locale.US,"%.1fx",speed),color=Color.White,fontSize=11.sp,fontWeight=FontWeight.SemiBold)}
                             }
-                            GlassPlayerButton(Icons.Default.FullscreenExit, "Exit fullscreen", onFullscreen)
+                            IconButton(onClick=onPip,modifier=Modifier.size(34.dp)){Icon(Icons.Default.PictureInPictureAlt,"Picture in picture",tint=Color.White,modifier=Modifier.size(18.dp))}
+                            IconButton(onClick=onFullscreen,modifier=Modifier.size(34.dp)){Icon(if(fullscreen)Icons.Default.FullscreenExit else Icons.Default.Fullscreen,if(fullscreen)"Exit fullscreen" else "Fullscreen",tint=Color.White,modifier=Modifier.size(19.dp))}
                         }
-
-                        // Render the anchored speed menu only while open. Avoid the
-                        // ColumnScope AnimatedVisibility overload, which is incompatible
-                        // with this BoxWithConstraints receiver in the release compiler.
-                        if (settingsExpanded) {
-                            Column(
-                                Modifier.align(Alignment.BottomEnd)
-                                    .padding(end = safeInset, bottom = screenHeight * 0.205f + 48.dp)
-                                    .width(136.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(
-                                        Brush.verticalGradient(
-                                            listOf(Color(0xE83A4050), Color(0xED202635), Color(0xF5151A25))
-                                        )
-                                    )
-                                    .border(
-                                        1.dp,
-                                        Brush.verticalGradient(listOf(Color(0x66FFFFFF), Color(0x22FFFFFF))),
-                                        RoundedCornerShape(14.dp)
-                                    )
-                                    .padding(5.dp)
-                            ) {
-                                listOf(0.5f, 1f, 1.5f, 2f).forEach { rate ->
-                                    val selected = speed == rate
-                                    Row(
-                                        Modifier.fillMaxWidth().height(34.dp)
-                                            .clip(RoundedCornerShape(9.dp))
-                                            .background(if (selected) Color(0x22FFFFFF) else Color.Transparent)
-                                            .medVaultClickable {
-                                                speed = rate
-                                                player.setPlaybackSpeed(rate)
-                                                settingsExpanded = false
-                                                MedVaultHaptics.perform(hapticView, MedVaultHaptics.Kind.LIGHT)
-                                            }
-                                            .padding(horizontal = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            when (rate) {
-                                                0.5f -> "0.5×"
-                                                1f -> "1.0×"
-                                                1.5f -> "1.5×"
-                                                else -> "2.0×"
-                                            },
-                                            color = Color.White,
-                                            fontSize = 13.sp,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        if (selected) {
-                                            Icon(
-                                                Icons.Default.Check,
-                                                contentDescription = "Selected",
-                                                tint = Color(0xFFB49AFF),
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                        }
-                    } else {
-                        // Portrait title is presented as a floating glass pill;
-                        // the old text-heavy app bar and its gear/fullscreen buttons are removed.
-                        PlayerGlassCapsule(
-                            modifier = Modifier.align(Alignment.TopStart)
-                                .padding(start = 12.dp, top = 10.dp)
-                                .widthIn(max = screenWidth * 0.82f)
-                                .height(44.dp)
-                        ) {
-                            GlassPlayerButton(Icons.Default.ArrowBack, "Back", onClose)
-                            Spacer(Modifier.weight(1f))
-                            Spacer(Modifier.width(14.dp))
-                        }
-
-                        // Compact central transport controls.
-                        PlayerGlassCapsule(
-                            modifier = Modifier.align(Alignment.Center)
-                                .width(174.dp).height(50.dp),
-                            stronger = true
-                        ) {
-                            IconButton(
-                                onClick = {
-                                    player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
-                                    controlsVisible = true
-                                },
-                                modifier = Modifier.size(42.dp)
-                            ) {
-                                Icon(Icons.Default.Replay10, "Back 10 seconds",
-                                    tint = Color.White, modifier = Modifier.size(21.dp))
-                            }
-                            IconButton(
-                                onClick = { if (player.isPlaying) player.pause() else player.play() },
-                                modifier = Modifier.size(46.dp)
-                            ) {
-                                Icon(
-                                    if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    if (playing) "Pause" else "Play",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(31.dp)
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    val target = player.currentPosition + 10_000L
-                                    player.seekTo(if (duration > 0L) target.coerceAtMost(duration) else target)
-                                    controlsVisible = true
-                                },
-                                modifier = Modifier.size(42.dp)
-                            ) {
-                                Icon(Icons.Default.Forward10, "Forward 10 seconds",
-                                    tint = Color.White, modifier = Modifier.size(21.dp))
-                            }
-                        }
-                        Column(
-                            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                                .background(Brush.verticalGradient(
-                                    listOf(Color.Transparent, Color(0xB9000000), Color(0xE6000000))
-                                ))
-                                .padding(horizontal = 12.dp, vertical = 5.dp)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(formatTime(position), color = Color.White, fontSize = 10.sp)
-                                PlayerTimeline(
-                                    position = position,
-                                    duration = duration,
-                                    onSeekChange = {
-                                        isSeeking = true
-                                        position = it
-                                    },
-                                    onSeekFinished = {
-                                        player.seekTo(it.coerceIn(0L, duration.coerceAtLeast(0L)))
-                                        position = it
-                                        isSeeking = false
-                                        MedVaultHaptics.perform(hapticView, MedVaultHaptics.Kind.LIGHT)
-                                    },
-                                    modifier = Modifier.weight(1f).padding(horizontal = 5.dp)
-                                )
-                                Text(formatTime(duration), color = Color.White, fontSize = 10.sp)
-                            }
-                            Row(
-                                Modifier.fillMaxWidth().padding(top = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(9.dp)
-                            ) {
-                                PlayerGlassAction("${speed}×") {
-                                    settingsExpanded = !settingsExpanded
-                                    MedVaultHaptics.perform(hapticView, MedVaultHaptics.Kind.LIGHT)
-                                }
-                                PlayerGlassIconAction(Icons.Default.PictureInPictureAlt, "Picture in picture", onPip)
-                                PlayerGlassIconAction(Icons.Default.Fullscreen, "Enter fullscreen", onFullscreen)
-                            }
-                        }
-
-                        // Same compact glass speed selector in portrait and landscape.
-                        if (settingsExpanded) {
-                            Column(
-                                Modifier.align(Alignment.BottomStart)
-                                    .padding(start = 12.dp, bottom = 52.dp)
-                                    .width(136.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(Brush.verticalGradient(
-                                        listOf(Color(0xE83A4050), Color(0xED202635), Color(0xF5151A25))
-                                    ))
-                                    .border(
-                                        1.dp,
-                                        Brush.verticalGradient(listOf(Color(0x66FFFFFF), Color(0x22FFFFFF))),
-                                        RoundedCornerShape(14.dp)
-                                    )
-                                    .padding(5.dp)
-                            ) {
-                                listOf(0.5f, 1f, 1.5f, 2f).forEach { rate ->
-                                    val selected = speed == rate
-                                    Row(
-                                        Modifier.fillMaxWidth().height(34.dp)
-                                            .clip(RoundedCornerShape(9.dp))
-                                            .background(if (selected) Color(0x22FFFFFF) else Color.Transparent)
-                                            .medVaultClickable {
-                                                speed = rate
-                                                player.setPlaybackSpeed(rate)
-                                                settingsExpanded = false
-                                                MedVaultHaptics.perform(hapticView, MedVaultHaptics.Kind.LIGHT)
-                                            }
-                                            .padding(horizontal = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            when (rate) {
-                                                0.5f -> "0.5×"
-                                                1f -> "1.0×"
-                                                1.5f -> "1.5×"
-                                                else -> "2.0×"
-                                            },
-                                            color = Color.White,
-                                            fontSize = 13.sp,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        if (selected) Icon(
-                                            Icons.Default.Check, "Selected",
-                                            tint = Color(0xFFB49AFF), modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
+                    }
+                    if(settingsExpanded) Column(Modifier.align(Alignment.BottomEnd).padding(end=safe,bottom=if(fullscreen)82.dp else 66.dp).width(112.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xF21B202A)).border(1.dp,Color.White.copy(alpha=0.12f),RoundedCornerShape(12.dp)).padding(5.dp)){
+                        listOf(0.5f,1f,1.5f,2f).forEach{rate->
+                            Row(Modifier.fillMaxWidth().height(32.dp).clip(RoundedCornerShape(8.dp)).background(if(speed==rate)Color.White.copy(alpha=0.10f)else Color.Transparent).clickable{speed=rate;player.setPlaybackSpeed(rate);settingsExpanded=false}.padding(horizontal=9.dp),verticalAlignment=Alignment.CenterVertically){
+                                Text(String.format(java.util.Locale.US,"%.1fx",rate),color=Color.White,fontSize=12.sp);Spacer(Modifier.weight(1f));if(speed==rate)Icon(Icons.Default.Check,null,tint=Color(0xFF8EBBFF),modifier=Modifier.size(14.dp))
                             }
                         }
                     }
@@ -4292,6 +3979,13 @@ private fun VideoScreen(
                 watchRecords = watchRecords
             )
         }
+    }
+}
+
+@Composable
+private fun PlayerMinimalTransport(icon: androidx.compose.ui.graphics.vector.ImageVector, description: String, size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
+    Surface(Modifier.size(size).clickable(onClick=onClick),shape=CircleShape,color=Color.Black.copy(alpha=0.28f),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=0.10f))) {
+        Box(contentAlignment=Alignment.Center){Icon(icon,description,tint=Color.White,modifier=Modifier.size(if(size>50.dp)29.dp else 24.dp))}
     }
 }
 
