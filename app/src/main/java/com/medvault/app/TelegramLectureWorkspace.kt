@@ -38,7 +38,8 @@ internal fun TelegramLectureWorkspace(
     lecture: TelegramLecture,
     player: ExoPlayer,
     scrollState: androidx.compose.foundation.ScrollState,
-    onSelectLecture: (TelegramLecture) -> Unit
+    onSelectLecture: (TelegramLecture) -> Unit,
+    watchRecords: List<WatchRecord>
 ) {
     val context=LocalContext.current
     val prefs=remember(lecture.stableId){context.getSharedPreferences("lecture_workspace",Context.MODE_PRIVATE)}
@@ -141,8 +142,12 @@ internal fun TelegramLectureWorkspace(
                     itemsIndexed(playlist,key={_,item->item.stableId}){index,item->
                         val current=item.stableId==lecture.stableId
                         val path=item.thumbnailFileId?.let{thumbs[it]}
+                        val record = watchRecords.firstOrNull { it.accountId == "telegram-local" && it.fileId == item.stableId }
+                        val completed = record?.completed == true
+                        val progress = if (record != null && record.durationMs > 0L) (record.positionMs.toFloat() / record.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
                         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp))
                             .background(if(current)Color(0xFF202B3D)else Color(0xFF151A23))
+                            .border(if(current) 1.4.dp else 0.6.dp, if(current) Color(0xFF86B8FF) else Color.White.copy(alpha = 0.045f), RoundedCornerShape(15.dp))
                             .clickable(enabled=!current){onSelectLecture(item)}.padding(10.dp),
                             verticalAlignment=Alignment.CenterVertically){
                             Box(Modifier.width(112.dp).height(66.dp).clip(RoundedCornerShape(9.dp)).background(Color(0xFF252D3A)),
@@ -162,8 +167,12 @@ internal fun TelegramLectureWorkspace(
                                 Text(item.title.replace(Regex("(?i)\\.(mp4|mkv|webm|mov|m4v|avi|3gp)$"),""),
                                     color=Color.White,fontSize=13.sp,fontWeight=if(current)FontWeight.SemiBold else FontWeight.Medium,
                                     maxLines=2,overflow=TextOverflow.Ellipsis)
-                                Text(lectureNumber(item.title)?.let{"LECTURE $it"}?: "LECTURE ${index+1}",
-                                    color=if(current)Color(0xFF9DB8FF)else Color(0xFF8792A3),fontSize=9.sp,letterSpacing=0.8.sp)
+                                Row(verticalAlignment=Alignment.CenterVertically) {
+                                    Text(lectureNumber(item.title)?.let{"LECTURE $it"}?: "LECTURE ${index+1}", color=if(current)Color(0xFF9DB8FF)else Color(0xFF8792A3),fontSize=9.sp,letterSpacing=0.8.sp)
+                                    if (current) { Spacer(Modifier.width(7.dp)); Text("NOW PLAYING", color=Color(0xFF9DB8FF), fontSize=8.sp, fontWeight=FontWeight.Bold) }
+                                    else if (completed) { Spacer(Modifier.width(7.dp)); Text("✓ COMPLETED", color=Color(0xFF6ADBCB), fontSize=8.sp, fontWeight=FontWeight.Bold) }
+                                }
+                                if (!completed && progress > 0f) { Spacer(Modifier.height(2.dp)); LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(3.dp), color = Color(0xFF78AFFF), trackColor = Color.White.copy(alpha = 0.10f)) }
                             }
                             if(!current)Icon(Icons.Default.PlayArrow,null,tint=Color(0xFF9DA7B7))
                         }
@@ -195,4 +204,4 @@ private fun saveTimestamps(prefs:android.content.SharedPreferences,id:String,ite
 private fun lectureNumber(title:String):Int?=
     Regex("(?i)(?:^|\\D)(\\d{1,3})(?=\\s*[.)\\-:]|\\s+[A-Za-z]|$)").find(title.trim())?.groupValues?.getOrNull(1)?.toIntOrNull()
 private fun formatWorkspaceTime(ms:Long):String{val s=ms/1000L;return "%d:%02d".format(s/60L,s%60L)}
-private fun formatWorkspaceDuration(seconds:Int):String=if(seconds<=0)"Video" else "%d:%02d".format(seconds/60,seconds%60)
+private fun formatWorkspaceDuration(seconds:Int):String=if(seconds<=0)"Video" else formatDurationSeconds(seconds.toLong())

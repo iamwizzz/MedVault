@@ -597,8 +597,8 @@ fun MedVaultBottomBarHost(
                     if (blurEnabled) {
                         window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
                         window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                        window.setBackgroundBlurRadius(48)
-                        window.setDimAmount(0.06f)
+                        window.setBackgroundBlurRadius(72)
+                        window.setDimAmount(0.10f)
                     } else {
                         window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
                         window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
@@ -610,7 +610,7 @@ fun MedVaultBottomBarHost(
                         gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
                         width = WindowManager.LayoutParams.MATCH_PARENT
                         height = windowHeightPx
-                        dimAmount = if (blurEnabled) 0.06f else 0f
+                        dimAmount = if (blurEnabled) 0.10f else 0f
                     }
                 }
             }
@@ -858,7 +858,7 @@ fun MedVaultBottomBar(
                     .fillMaxSize()
                     .shadow(16.dp, dockShape, clip = false)
                     .clip(dockShape)
-                    .background(Color(0xFF141418).copy(alpha = 0.54f))
+                    .background(Color(0xFF101722).copy(alpha = 0.88f))
                     .border(
                         androidx.compose.foundation.BorderStroke(
                             1.25.dp,

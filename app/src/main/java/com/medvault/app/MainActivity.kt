@@ -1936,7 +1936,7 @@ private fun MedVaultRoot(
     Column(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF0B1428), Color(0xFF080B12), Color(0xFF100B1B))))) {
         AnimatedContent(
             targetState = screen,
-            modifier = Modifier.weight(1f).fillMaxWidth().nestedScroll(dockScrollConnection),
+            modifier = Modifier.weight(1f).fillMaxWidth().padding(bottom = if (screen in mainTabs) 112.dp else 0.dp).nestedScroll(dockScrollConnection),
             transitionSpec = {
                 if (initialState == "player" || targetState == "player") EnterTransition.None togetherWith ExitTransition.None
                 else (fadeIn(animationSpec = LiquidMotion.FadeIn) +
@@ -1980,7 +1980,7 @@ private fun MedVaultRoot(
                     "updates" -> MedicalUpdatesScreen(onBack = onHome)
                     "player" -> {
                         if (selectedVideo != null && player != null) VideoScreen(selectedVideo, player, fullscreen, pipMode,
-                            onPlayerBack, onFullscreen, onPip, onProgress, selectedTelegramLecture, onPlayTelegramLecture)
+                            onPlayerBack, onFullscreen, onPip, onProgress, selectedTelegramLecture, onPlayTelegramLecture, history)
                         else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No video selected.", color = Color.White) }
                     }
                     "telegram_settings" -> TelegramSettingsScreen(onBack = onSettings, onConnect = onOpenTelegram, onManageGroups = onManageTelegramGroups)
@@ -2834,12 +2834,8 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 if (lecture.durationSeconds > 0) {
-                                    val hours = lecture.durationSeconds / 3600
-                                    val minutes = (lecture.durationSeconds % 3600) / 60
-                                    val seconds = lecture.durationSeconds % 60
-                                    val durationLabel = if (hours > 0) "${hours}h ${minutes}m" else if (minutes > 0) "${minutes}m ${seconds.toString().padStart(2, '0')}s" else "${seconds}s"
                                     Text(
-                                        durationLabel,
+                                        formatDurationSeconds(lecture.durationSeconds.toLong()),
                                         color = Color(0xFF9299AA),
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium
@@ -3783,7 +3779,8 @@ private fun VideoScreen(
     onPip: () -> Unit,
     onProgress: (Long, Long) -> Unit,
     lecture: TelegramLecture? = null,
-    onSelectLecture: (TelegramLecture) -> Unit = {}
+    onSelectLecture: (TelegramLecture) -> Unit = {},
+    watchRecords: List<WatchRecord> = emptyList()
 ) {
     val workspaceScroll = rememberScrollState()
     var playing by remember(player) { mutableStateOf(player.isPlaying) }
@@ -4291,7 +4288,8 @@ private fun VideoScreen(
                 lecture = lecture,
                 player = player,
                 scrollState = workspaceScroll,
-                onSelectLecture = onSelectLecture
+                onSelectLecture = onSelectLecture,
+                watchRecords = watchRecords
             )
         }
     }
@@ -4620,25 +4618,15 @@ private fun GlassPlayerButton(
 // HELPERS
 // =============================================================
 
-private fun formatTime(ms: Long): String {
-    val seconds = ms.coerceAtLeast(0L) / 1000L
+private fun formatTime(ms: Long): String = formatDurationSeconds(ms.coerceAtLeast(0L) / 1000L)
 
-    val hours = seconds / 3600
-    val minutes = (seconds % 3600) / 60
-    val remainder = seconds % 60
-
-    return if (hours > 0) {
-        "%d:%02d:%02d".format(
-            hours,
-            minutes,
-            remainder
-        )
-    } else {
-        "%02d:%02d".format(
-            minutes,
-            remainder
-        )
-    }
+internal fun formatDurationSeconds(totalSeconds: Long): String {
+    val safe = totalSeconds.coerceAtLeast(0L)
+    val hours = safe / 3600L
+    val minutes = (safe % 3600L) / 60L
+    val seconds = safe % 60L
+    return if (hours > 0L) "%d:%02d:%02d".format(hours, minutes, seconds)
+    else "%02d:%02d".format(minutes, seconds)
 }
 
 
