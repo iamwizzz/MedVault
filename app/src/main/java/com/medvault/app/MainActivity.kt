@@ -4288,14 +4288,6 @@ private fun VideoScreen(
             }
         }
 
-        if (!fullscreen) {
-            Text(
-                "Playback position saves automatically",
-                color = AppMuted,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)
-            )
-        }
     }
 }
 
