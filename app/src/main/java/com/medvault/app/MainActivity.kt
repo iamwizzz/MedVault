@@ -1624,7 +1624,7 @@ class MainActivity : ComponentActivity() {
 
         player = newPlayer
         selectedVideo = item
-        playerReturnScreen = screen
+        if (screen != "player") playerReturnScreen = screen
         screen = "player"
 
         var resumeApplied = false
@@ -4146,15 +4146,8 @@ private fun VideoScreen(
                                 .height(44.dp)
                         ) {
                             GlassPlayerButton(Icons.Default.ArrowBack, "Back", onClose)
-                            Text(
-                                file.name,
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f).padding(end = 14.dp)
-                            )
+                            Spacer(Modifier.weight(1f))
+                            Spacer(Modifier.width(14.dp))
                         }
 
                         // Compact central transport controls.
