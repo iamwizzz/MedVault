@@ -470,21 +470,73 @@ class MainActivity : ComponentActivity() {
 
                     onHistoryFile = { record ->
                         if (record.accountId == "telegram-local") {
-                            val parts = record.fileId.split(":")
-                            val chatId = parts.getOrNull(1)?.toLongOrNull()
-                            val topicId = parts.getOrNull(2)?.toIntOrNull()
-                            val messageId = parts.getOrNull(3)?.toLongOrNull()
-                            if (chatId != null && topicId != null && messageId != null) {
-                                val manager = TelegramAuthManager.getInstance(this@MainActivity) { }
-                                manager.sendRequest(TdApi.GetMessage(chatId, messageId)) { result ->
-                                    if (result is TdApi.Message) {
-                                        TelegramLecture.fromMessage(chatId, topicId, result)?.let { lecture ->
-                                            runOnUiThread { startTelegramVideo(lecture) }
+                            // Telegram history stores the stable ID as chatId:topicId:messageId.
+                            // A cold app launch may leave TDLib uninitialised, so never issue
+                            // GetMessage until the process-wide client reaches AuthorizationStateReady.
+                            val parts = record.fileId.split(":", limit = 3)
+                            val chatId = parts.getOrNull(0)?.toLongOrNull()
+                            val topicId = parts.getOrNull(1)?.toIntOrNull()
+                            val messageId = parts.getOrNull(2)?.toLongOrNull()
+
+                            if (chatId == null || topicId == null || messageId == null) {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "This lecture's saved Telegram reference is invalid.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            } else {
+                                lateinit var manager: TelegramAuthManager
+                                val requestStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+
+                                manager = TelegramAuthManager.getInstance(this@MainActivity) { state ->
+                                    when (state) {
+                                        is TelegramAuthManager.State.Ready -> {
+                                            if (requestStarted.compareAndSet(false, true)) {
+                                                manager.sendRequest(TdApi.GetMessage(chatId, messageId)) { result ->
+                                                    when (result) {
+                                                        is TdApi.Message -> {
+                                                            val lecture = TelegramLecture.fromMessage(chatId, topicId, result)
+                                                            runOnUiThread {
+                                                                if (lecture != null) {
+                                                                    startTelegramVideo(lecture)
+                                                                } else {
+                                                                    Toast.makeText(
+                                                                        this@MainActivity,
+                                                                        "The saved Telegram message no longer contains a playable lecture.",
+                                                                        Toast.LENGTH_LONG
+                                                                    ).show()
+                                                                }
+                                                            }
+                                                        }
+                                                        is TdApi.Error -> runOnUiThread {
+                                                            Toast.makeText(
+                                                                this@MainActivity,
+                                                                "Could not reopen lecture: ${result.message}",
+                                                                Toast.LENGTH_LONG
+                                                            ).show()
+                                                        }
+                                                        else -> runOnUiThread {
+                                                            Toast.makeText(
+                                                                this@MainActivity,
+                                                                "Could not reopen this lecture.",
+                                                                Toast.LENGTH_LONG
+                                                            ).show()
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
-                                    } else if (result is TdApi.Error) {
-                                        runOnUiThread { Toast.makeText(this@MainActivity, "Could not reopen lecture: ${result.message}", Toast.LENGTH_LONG).show() }
+                                        is TelegramAuthManager.State.Failed -> runOnUiThread {
+                                            Toast.makeText(
+                                                this@MainActivity,
+                                                "Telegram is unavailable: ${state.message}",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                        else -> Unit
                                     }
                                 }
+                                manager.start()
                             }
                         } else {
                             openFile(DriveItem(record.fileId, record.name, "video/mp4", accountId = record.accountId))
