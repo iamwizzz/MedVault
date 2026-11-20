@@ -93,6 +93,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -116,17 +117,17 @@ import androidx.compose.ui.unit.sp
 import java.io.File
 
 // MedVault's iOS-inspired dark surface system: quiet graphite layers and a cool periwinkle accent.
-private val ShellBackground = Color(0xFF080B12)
-private val ShellInk = Color(0xFFF5F6FA)
-private val ShellMuted = Color(0xFF9299AA)
-private val ShellBlue = Color(0xFF78AFFF)
-private val HomeBackground = Color(0xFF080B12)
-private val HomeInk = Color(0xFFF5F6FA)
-private val HomeMuted = Color(0xFF9299AA)
-private val HomeBlue = Color(0xFF78AFFF)
-private val HomePanel = Color(0xFF171D30)
-private val HomePanelAlt = Color(0xFF202944)
-private val HomeBorder = Color(0xFF343D54)
+private val ShellBackground = MedVaultIOS.bgCanvas
+private val ShellInk = MedVaultIOS.textPrimary
+private val ShellMuted = MedVaultIOS.textSecondary
+private val ShellBlue = MedVaultIOS.accentPrimary
+private val HomeBackground = MedVaultIOS.bgCanvas
+private val HomeInk = MedVaultIOS.textPrimary
+private val HomeMuted = MedVaultIOS.textSecondary
+private val HomeBlue = MedVaultIOS.accentPrimary
+private val HomePanel = MedVaultIOS.bgSurfacePrimary
+private val HomePanelAlt = MedVaultIOS.bgSurfaceSecondary
+private val HomeBorder = MedVaultIOS.borderHairline
 
 private val LiquidViolet = Color(0xFFB18CFF)
 private val LiquidTeal = Color(0xFF62D7C8)
@@ -136,16 +137,16 @@ private val LiquidTeal = Color(0xFF62D7C8)
  * screen-specific so every surface and interaction shares the same material language.
  */
 internal object LiquidPalette {
-    val Background = Color(0xFF080B14)
-    val Surface = Color(0xCC111A2B)
-    val SurfaceRaised = Color(0xD91B2940)
-    val Primary = Color(0xFF86B8FF)
+    val Background = MedVaultIOS.bgCanvas
+    val Surface = MedVaultIOS.bgSurfacePrimary
+    val SurfaceRaised = MedVaultIOS.bgSurfaceSecondary
+    val Primary = MedVaultIOS.accentPrimary
     val Violet = Color(0xFFB69AFF)
     val Teal = Color(0xFF6ADBCB)
     val Amber = Color(0xFFF2C66D)
-    val Ink = Color(0xFFF4F6FC)
-    val Muted = Color(0xFFA0AABD)
-    val Hairline = Color.White.copy(alpha = 0.20f)
+    val Ink = MedVaultIOS.textPrimary
+    val Muted = MedVaultIOS.textSecondary
+    val Hairline = MedVaultIOS.borderHairline
 }
 
 /**
@@ -189,74 +190,15 @@ private fun Modifier.liquidPressFeedback(
  * a restrained cool highlight and a hairline edge. This is not backdrop blur;
  * API 31+ blur must be implemented at the parent/backdrop layer, not on this child.
  */
-internal fun Modifier.liquidGlassSurface(
-    accent: Color = LiquidPalette.Primary,
-    radius: androidx.compose.ui.unit.Dp = 28.dp
-): Modifier {
-    val shape = RoundedCornerShape(radius)
-    return this
-        .clip(shape)
-        .background(
-            Brush.linearGradient(
-                colors = listOf(
-                    Color(0xD9233552),
-                    Color(0xC9142034),
-                    accent.copy(alpha = 0.075f)
-                )
-            )
-        )
-        .border(
-            androidx.compose.foundation.BorderStroke(1.dp, LiquidPalette.Hairline),
-            shape
-        )
-        .drawWithCache {
-            val corner = CornerRadius(radius.toPx())
-            val sheen = Brush.radialGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = 0.15f),
-                    accent.copy(alpha = 0.055f),
-                    Color.Transparent
-                ),
-                center = Offset(size.width * 0.14f, size.height * 0.02f),
-                radius = size.maxDimension * 1.05f
-            )
-            val edge = Color.White.copy(alpha = 0.12f)
-            onDrawWithContent {
-                drawRoundRect(brush = sheen, cornerRadius = corner)
-                drawContent()
-                // A restrained specular rim, strongest along the upper edge.
-                drawLine(
-                    color = edge,
-                    start = Offset(radius.toPx(), 0.8.dp.toPx()),
-                    end = Offset(size.width - radius.toPx(), 0.8.dp.toPx()),
-                    strokeWidth = 0.8.dp.toPx()
-                )
-            }
-        }
-}
+internal fun Modifier.liquidGlassSurface(accent: Color = LiquidPalette.Primary, radius: androidx.compose.ui.unit.Dp = 18.dp): Modifier =
+    clip(RoundedCornerShape(radius)).background(MedVaultIOS.bgSurfacePrimary)
+        .border(androidx.compose.foundation.BorderStroke(0.75.dp, MedVaultIOS.borderHairline), RoundedCornerShape(radius))
 
 /** A low-cost glass-like surface: layered colour, a restrained highlight and a fine edge. */
-internal fun Modifier.liquidPanel(
-    accent: Color = HomeBlue,
-    radius: androidx.compose.ui.unit.Dp = 24.dp
-): Modifier {
-    val shape = RoundedCornerShape(radius)
-    return this
-        .clip(shape)
-        .background(
-            Brush.linearGradient(
-                listOf(
-                    Color(0xE6243048),
-                    Color(0xD9162032),
-                    accent.copy(alpha = 0.10f)
-                )
-            )
-        )
-        .border(
-            androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.105f)),
-            shape
-        )
-}
+internal fun Modifier.liquidPanel(accent: Color = HomeBlue, radius: androidx.compose.ui.unit.Dp = 18.dp): Modifier =
+    clip(RoundedCornerShape(radius)).background(MedVaultIOS.bgSurfacePrimary)
+        .border(androidx.compose.foundation.BorderStroke(0.75.dp, MedVaultIOS.borderHairline), RoundedCornerShape(radius))
+
 
 @Composable
 fun MedVaultHomeScreen(
@@ -268,31 +210,48 @@ fun MedVaultHomeScreen(
     val resume = history.firstOrNull { !it.completed && it.durationMs > 0L } ?: history.firstOrNull()
     val recent = history.distinctBy { it.fileId + "|" + it.accountId }.take(5)
     val progress = resume?.let { if (it.durationMs > 0L) (it.positionMs.toFloat() / it.durationMs).coerceIn(0f, 1f) else 0f } ?: 0f
-    Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF0B1428), Color(0xFF080B12), Color(0xFF100B1B))))) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 112.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+    val homeListState = rememberLazyListState()
+    var editionMenuExpanded by remember { mutableStateOf(false) }
+    val homeThreshold = with(androidx.compose.ui.platform.LocalDensity.current) { 44.dp.roundToPx() }
+    val homeCollapsed by remember {
+        derivedStateOf { homeListState.firstVisibleItemIndex > 0 || homeListState.firstVisibleItemScrollOffset > homeThreshold }
+    }
+    Box(Modifier.fillMaxSize().background(MedVaultIOS.bgCanvas)) {
+        LazyColumn(
+            state = homeListState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
+        ) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text("MEDVAULT", color = HomeBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.2.sp)
-                            Text("Your study space.", color = HomeInk, fontSize = 30.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.7).sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Your study space.", modifier = Modifier.weight(1f), style = MedVaultIOS.largeTitle)
+                    Box {
+                        Surface(modifier = Modifier.height(32.dp).medVaultClickable { editionMenuExpanded = true },
+                            color = MedVaultIOS.bgSurfaceSecondary, shape = CircleShape,
+                            border = androidx.compose.foundation.BorderStroke(0.5.dp, Color.White.copy(alpha = 0.10f))) {
+                            Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text("Edition ${activeEdition.name}", color = MedVaultIOS.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Icon(Icons.Default.ExpandMore, null, tint = MedVaultIOS.textSecondary, modifier = Modifier.size(15.dp))
+                            }
                         }
-                        Surface(onClick = onSettings, color = HomePanel, shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, HomeBorder)) {
-                            Box(Modifier.size(46.dp), contentAlignment = Alignment.Center) { Icon(Icons.Default.PersonOutline, "Profile and settings", tint = HomeInk, modifier = Modifier.size(23.dp)) }
+                        DropdownMenu(expanded = editionMenuExpanded, onDismissRequest = { editionMenuExpanded = false },
+                            containerColor = MedVaultIOS.bgSurfaceSecondary) {
+                            listOf(MedVaultEdition.M, MedVaultEdition.P, MedVaultEdition.U).forEach { edition ->
+                                DropdownMenuItem(
+                                    text = { Text("Edition ${edition.name}", color = MedVaultIOS.textPrimary) },
+                                    onClick = { editionMenuExpanded = false; onEditionChange(edition) },
+                                    leadingIcon = { if (activeEdition == edition) Icon(Icons.Default.Check, null, tint = MedVaultIOS.accentPrimary) }
+                                )
+                            }
                         }
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                        Text("YOUR LIBRARY", color = HomeMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(MedVaultEdition.M, MedVaultEdition.P, MedVaultEdition.U).forEach { edition ->
-                                val selected = activeEdition == edition
-                                Surface(Modifier.weight(1f).liquidPanel(if (selected) HomeBlue else HomeMuted, 18.dp).medVaultClickable { onEditionChange(edition) }, color = Color.Transparent, shape = RoundedCornerShape(18.dp), border = null) {
-                                    Column(Modifier.padding(vertical = 13.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                        Text("EDITION", color = if (selected) HomeBlue else HomeMuted, fontSize = 8.sp, fontWeight = FontWeight.Bold)
-                                        Text(edition.name, color = if (selected) HomeInk else HomeMuted, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                                    }
-                                }
-                            }
+                    Spacer(Modifier.width(8.dp))
+                    Surface(onClick = onSettings, color = MedVaultIOS.bgSurfacePrimary, shape = CircleShape,
+                        border = androidx.compose.foundation.BorderStroke(0.5.dp, MedVaultIOS.borderHairline)) {
+                        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.PersonOutline, "Profile and settings", tint = MedVaultIOS.textPrimary, modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -389,6 +348,7 @@ fun MedVaultHomeScreen(
                 }
             }
         }
+        IosLargeTitleHeader(title = "Your study space.", collapsed = homeCollapsed)
     }
 }
 
@@ -1170,18 +1130,22 @@ fun MedVaultOfflineScreen(
     val pdfBytes = pdfs.sumOf { it.length() }
     val totalBytes = videoBytes + pdfBytes
     val storageFraction = (totalBytes.toFloat() / totalDeviceBytes.toFloat()).coerceIn(0f, 1f)
-    Column(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF0B1428), Color(0xFF080B12), Color(0xFF100B1B))))) {
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = ShellInk) }
-            Column(Modifier.weight(1f)) {
-                Text("OFFLINE VAULT", color = Color(0xFFF4C34F), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
-                Text(if (selectionMode) "$selectedCount selected" else "Downloads", color = ShellInk, fontSize = 32.sp, fontWeight = FontWeight.Bold)
+    val offlineListState = rememberLazyListState()
+    val offlineThreshold = with(androidx.compose.ui.platform.LocalDensity.current) { 44.dp.roundToPx() }
+    val offlineCollapsed by remember {
+        derivedStateOf { offlineListState.firstVisibleItemIndex > 0 || offlineListState.firstVisibleItemScrollOffset > offlineThreshold }
+    }
+    Column(Modifier.fillMaxSize().background(MedVaultIOS.bgCanvas)) {
+        IosLargeTitleHeader(
+            title = if (selectionMode) "$selectedCount selected" else "Downloads",
+            collapsed = offlineCollapsed,
+            leading = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = ShellInk) } },
+            trailing = {
+                TextButton(onClick = { selectionMode = !selectionMode; selectedItems = emptySet() }) {
+                    Text(if (selectionMode) "Cancel" else "Select", color = ShellBlue)
+                }
             }
-            TextButton(onClick = {
-                selectionMode = !selectionMode
-                selectedItems = emptySet()
-            }) { Text(if (selectionMode) "Cancel" else "Select", color = ShellBlue) }
-        }
+        )
         if (selectionMode) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { selectedItems = if (selectedItems.size == allKeys.size) emptySet() else allKeys.toSet() }) {
@@ -1224,14 +1188,15 @@ fun MedVaultOfflineScreen(
             }
         }
         LazyColumn(
-            Modifier.weight(1f).fillMaxWidth(),
+            state = offlineListState,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 112.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item { Text("DOWNLOADED VIDEOS", color = ShellMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
             items(downloadedLectures, key = { it.fileId }) { lecture ->
-                Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xD91A263B)),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.07f))) {
+                Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MedVaultIOS.bgSurfacePrimary),
+                    border = androidx.compose.foundation.BorderStroke(0.75.dp, MedVaultIOS.borderHairline)) {
                     val key = "v:${lecture.fileId}:${lecture.accountId}"
                     Row(Modifier.fillMaxWidth().padding(start = 13.dp, end = 5.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.PlayCircle, null, tint = ShellBlue)
@@ -1251,7 +1216,7 @@ fun MedVaultOfflineScreen(
             }
             item { Spacer(Modifier.height(8.dp)); Text("DOWNLOADED PDFs", color = ShellMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
             items(pdfs, key = { it.absolutePath }) { file ->
-                Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = HomePanel)) {
+                Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MedVaultIOS.bgSurfacePrimary)) {
                     val key = "p:${file.absolutePath}"
                     Row(Modifier.fillMaxWidth().padding(start = 13.dp, end = 5.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.PictureAsPdf, null, tint = Color(0xFFE45E5E))

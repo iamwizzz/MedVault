@@ -63,6 +63,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
@@ -118,10 +119,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
 import java.util.concurrent.Executors
 
-private val AppBg = Color(0xFF080B12)
-private val AppPanel = Color(0xFF171D30)
-private val AppAccent = Color(0xFF78AFFF)
-private val AppMuted = Color(0xFF9299AA)
+private val AppBg = MedVaultIOS.bgCanvas
+private val AppPanel = MedVaultIOS.bgSurfacePrimary
+private val AppAccent = MedVaultIOS.accentPrimary
+private val AppMuted = MedVaultIOS.textSecondary
 
 private const val DRIVE_SCOPE =
     "https://www.googleapis.com/auth/drive.readonly"
@@ -2331,6 +2332,16 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
         topics.filter { it.name.contains(topicSearch.trim(), ignoreCase = true) }
             .sortedByDescending { subjectPinKey(it) in pinnedSubjectKeys }
     }
+    val libraryListState = rememberLazyListState()
+    val libraryCollapseThreshold = with(LocalDensity.current) { 44.dp.roundToPx() }
+    val libraryHeaderCollapsed by remember {
+        derivedStateOf {
+            libraryListState.firstVisibleItemIndex > 0 ||
+                libraryListState.firstVisibleItemScrollOffset > libraryCollapseThreshold
+        }
+    }
+    LaunchedEffect(topic) { libraryListState.scrollToItem(0) }
+
 
     LaunchedEffect(Unit) {
         val auth = TelegramAuthManager.getInstance(context) { authState = it }
@@ -2434,47 +2445,35 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                 scaleY = 1f - 0.035f * progress
                 alpha = 1f - 0.08f * progress
             }
-            .background(Brush.linearGradient(listOf(Color(0xFF0B1428), Color(0xFF080B12), Color(0xFF100B1B))))
-            .padding(horizontal = 18.dp, vertical = 22.dp),
+            .background(MedVaultIOS.bgCanvas)
+            .padding(horizontal = 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = {
-                state.cancelTopicRequest()
-                if (topic != null) {
-                    topic = null
-                    messages = emptyList()
-                    busy = false
-                    topicSearch = ""
-                } else onBack()
-            }) {
-                Icon(Icons.Default.ArrowBack, "Back", tint = Color.White)
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(topic?.name ?: "Video Library", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    if (topic == null) "HIGH-YIELD MEDIA" else "SUBJECT COLLECTION",
-                    color = Color(0xFFB18CFF),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.5.sp
-                )
-            }
-            if (topic == null) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color(0xFF78AFFF).copy(alpha = 0.13f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF78AFFF).copy(alpha = 0.30f))
-                ) {
-                    Text("EDITION ${activeEdition.name}", modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
-                        color = Color(0xFF78AFFF), fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+        IosLargeTitleHeader(
+            title = topic?.name ?: "Video Library",
+            collapsed = libraryHeaderCollapsed,
+            leading = {
+                IconButton(onClick = {
+                    state.cancelTopicRequest()
+                    if (topic != null) {
+                        topic = null
+                        messages = emptyList()
+                        busy = false
+                        topicSearch = ""
+                    } else onBack()
+                }) { Icon(Icons.Default.ArrowBack, "Back", tint = MedVaultIOS.textPrimary) }
+            },
+            trailing = {
+                if (topic == null) {
+                    Surface(shape = CircleShape, color = MedVaultIOS.bgSurfaceSecondary,
+                        border = androidx.compose.foundation.BorderStroke(0.5.dp, MedVaultIOS.borderHairline)) {
+                        Text("Edition ${activeEdition.name}", modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                            color = MedVaultIOS.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
+                if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = MedVaultIOS.accentPrimary)
             }
-            if (busy) {
-                Spacer(Modifier.width(10.dp))
-                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Color(0xFF78AFFF))
-            }
-        }
+        )
         if (authState is TelegramAuthManager.State.Ready) {
             OutlinedTextField(
                 value = topicSearch,
@@ -2550,7 +2549,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
             error?.let { Text(it, color = Color(0xFFFF8A80), fontSize = 12.sp) }
             if (groups.isNotEmpty()) {
                 Text("FORUM GROUPS", color = AppAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 112.dp)) {
+                LazyColumn(state = libraryListState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 112.dp)) {
                     items(groups, key = { it.chatId }) { group ->
                         Card(colors = CardDefaults.cardColors(containerColor = AppPanel)) {
                             Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2573,7 +2572,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                 }
             } else if (topics.isNotEmpty()) {
                 Text("SUBJECTS", color = AppAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 112.dp)) {
+                LazyColumn(state = libraryListState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 112.dp)) {
                     items(visibleTopics, key = { it.topicId }) { item ->
                         Card(Modifier.medVaultClickable {
                             openTopic(item)
@@ -2604,7 +2603,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                     Spacer(Modifier.weight(1f))
                     Text(if (editionSearchLoading) "Searching…" else "${results.size} results", color = Color(0xFF9299AA), fontSize = 11.sp)
                 }
-                LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp),
+                LazyColumn(state = libraryListState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 112.dp)) {
                     items(results, key = { it.second.stableId }) { (subjectName, lecture) ->
                         Card(
@@ -2658,7 +2657,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                 Spacer(Modifier.weight(1f))
                 Text("${visibleTopics.size} available", color = Color(0xFF9299AA), fontSize = 11.sp)
             }
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 112.dp)) {
+            LazyColumn(state = libraryListState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 112.dp)) {
                 items(visibleTopics, key = { it.topicId }) { item ->
                     val interactionSource = remember { MutableInteractionSource() }
                     val pressed by interactionSource.collectIsPressedAsState()
@@ -2675,14 +2674,10 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                                 openTopic(item)
                             },
                         colors = CardDefaults.cardColors(
-                            containerColor = if (isPinned) Color(0xC21D2B45) else Color(0xB51A263B)
+                            containerColor = MedVaultIOS.bgSurfacePrimary
                         ),
-                        shape = RoundedCornerShape(21.dp),
-                        border = androidx.compose.foundation.BorderStroke(
-                            1.dp,
-                            if (isPinned) Color(0xFF78AFFF).copy(alpha = 0.34f)
-                            else Color.White.copy(alpha = 0.085f)
-                        )
+                        shape = RoundedCornerShape(18.dp),
+                        border = androidx.compose.foundation.BorderStroke(0.75.dp, MedVaultIOS.borderHairline)
                     ) {
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 14.dp),
@@ -2690,8 +2685,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                             horizontalArrangement = Arrangement.spacedBy(13.dp)
                         ) {
                             Box(
-                                Modifier.size(43.dp).background(Color(0xFF78AFFF).copy(alpha = 0.12f), RoundedCornerShape(14.dp))
-                                    .border(1.dp, Color(0xFF78AFFF).copy(alpha = 0.20f), RoundedCornerShape(14.dp)),
+                                Modifier.size(43.dp).background(MedVaultIOS.bgSurfaceSecondary, RoundedCornerShape(12.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(Icons.Default.MenuBook, null, tint = Color(0xFF78AFFF), modifier = Modifier.size(21.dp))
@@ -2699,7 +2693,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(item.name, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
                                     maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text("OPEN SUBJECT", color = Color(0xFF9299AA), fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.1.sp)
+                                
                             }
                             IconButton(
                                 onClick = { toggleSubjectPin(item) },
@@ -2748,8 +2742,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                 Spacer(Modifier.weight(1f))
                 Text("${filteredLectures.size} loaded", color = Color(0xFF9299AA), fontSize = 11.sp)
             }
-            LazyColumn(
-                Modifier.weight(1f),
+            LazyColumn(state = libraryListState, modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(0.dp),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 112.dp)
             ) {

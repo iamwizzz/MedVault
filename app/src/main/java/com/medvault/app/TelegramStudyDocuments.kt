@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -41,10 +42,10 @@ import java.util.concurrent.Executors
 
 private val StudyIo = Executors.newSingleThreadExecutor()
 private val StudyMain = Handler(Looper.getMainLooper())
-private val StudyBg = Color(0xFF080B12)
-private val StudyPanel = Color(0xFF171D30)
-private val StudyAccent = Color(0xFF78AFFF)
-private val StudyMuted = Color(0xFF9299AA)
+private val StudyBg = MedVaultIOS.bgCanvas
+private val StudyPanel = MedVaultIOS.bgSurfacePrimary
+private val StudyAccent = MedVaultIOS.accentPrimary
+private val StudyMuted = MedVaultIOS.textSecondary
 
 data class TelegramPdfDocument(
     val stableId: String,
@@ -313,6 +314,16 @@ fun TelegramDocumentLibraryScreen(
         MedVaultEdition.NOTES -> MedVaultEdition.NOTES
         else -> activeEdition
     }
+    val documentListState = rememberLazyListState()
+    val documentCollapseThreshold = with(androidx.compose.ui.platform.LocalDensity.current) { 44.dp.roundToPx() }
+    val documentHeaderCollapsed by remember {
+        derivedStateOf {
+            documentListState.firstVisibleItemIndex > 0 ||
+                documentListState.firstVisibleItemScrollOffset > documentCollapseThreshold
+        }
+    }
+    LaunchedEffect(selectedTopic, documentSearch) { documentListState.scrollToItem(0) }
+
 
     LaunchedEffect(Unit) {
         val manager = TelegramAuthManager.getInstance(context) { authState = it }
@@ -379,23 +390,23 @@ fun TelegramDocumentLibraryScreen(
 
     BackHandler(enabled = selectedTopic != null) { selectedTopic = null; documents = emptyList(); documentSearch = "" }
 
-    Column(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF0B1428), Color(0xFF080B12), Color(0xFF100B1B)))).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { if (selectedTopic != null) { selectedTopic = null; documents = emptyList(); documentSearch = "" } else onBack() }) {
-                Icon(Icons.Default.ArrowBack, "Back", tint = Color.White)
+    Column(Modifier.fillMaxSize().background(MedVaultIOS.bgCanvas).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        IosLargeTitleHeader(
+            title = if (edition == MedVaultEdition.QBANK) "QBank Vault" else "Notes Vault",
+            collapsed = documentHeaderCollapsed,
+            leading = {
+                IconButton(onClick = { if (selectedTopic != null) { selectedTopic = null; documents = emptyList(); documentSearch = "" } else onBack() }) {
+                    Icon(Icons.Default.ArrowBack, "Back", tint = MedVaultIOS.textPrimary)
+                }
+            },
+            trailing = {
+                if (edition == MedVaultEdition.QBANK) {
+                    TextButton(onClick = onOpenPractice) { Text("Practice", color = MedVaultIOS.accentPrimary, fontWeight = FontWeight.SemiBold) }
+                }
+                if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = MedVaultIOS.accentPrimary)
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(if (edition == MedVaultEdition.QBANK) "QBank Vault" else "Notes Vault",
-                    fontSize = 29.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(selectedTopic?.name ?: selectedGroup ?: "STUDY DOCUMENTS",
-                    color = StudyAccent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.35.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            if (edition == MedVaultEdition.QBANK) {
-                TextButton(onClick = onOpenPractice) { Text("Practice", color = StudyAccent, fontWeight = FontWeight.SemiBold) }
-            }
-            if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = StudyAccent)
-        }
+        )
 
         if (authState is TelegramAuthManager.State.Ready && repo?.selectedChatId(sourceEdition) != null) {
             OutlinedTextField(
@@ -405,10 +416,12 @@ fun TelegramDocumentLibraryScreen(
                 singleLine = true,
                 placeholder = { Text("Search", color = StudyMuted) },
                 leadingIcon = { Icon(Icons.Default.Search, null, tint = StudyMuted) },
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(12.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = StudyAccent,
-                    unfocusedBorderColor = StudyPanel,
+                    unfocusedBorderColor = MedVaultIOS.borderHairline,
+                    focusedContainerColor = MedVaultIOS.bgSurfaceSecondary,
+                    unfocusedContainerColor = MedVaultIOS.bgSurfaceSecondary,
                     focusedTextColor = Color.White,
                     unfocusedTextColor = Color.White
                 )
@@ -420,9 +433,9 @@ fun TelegramDocumentLibraryScreen(
             Button(onClick = onConnectAccount) { Text("Connect account") }
         } else if (repo?.selectedChatId(sourceEdition) == null) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xE61C2940)),
-                shape = RoundedCornerShape(24.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.10f))
+                colors = CardDefaults.cardColors(containerColor = MedVaultIOS.bgSurfacePrimary),
+                shape = RoundedCornerShape(18.dp),
+                border = androidx.compose.foundation.BorderStroke(0.75.dp, MedVaultIOS.borderHairline)
             ) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                     Text("No source group configured for ${when (sourceEdition) {
@@ -435,7 +448,7 @@ fun TelegramDocumentLibraryScreen(
                 }
             }
         } else if (selectedTopic == null && documentSearch.isBlank()) {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
+            LazyColumn(state = documentListState, verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
                 items(topics, key = { it.topicId }) { topic ->
                     Card(
                         Modifier.fillMaxWidth().medVaultClickable {
@@ -454,9 +467,9 @@ fun TelegramDocumentLibraryScreen(
                                 }
                             }
                         },
-                        colors = CardDefaults.cardColors(containerColor = Color(0xD91B2940)),
-                        shape = RoundedCornerShape(22.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.09f))
+                        colors = CardDefaults.cardColors(containerColor = MedVaultIOS.bgSurfacePrimary),
+                        shape = RoundedCornerShape(18.dp),
+                        border = androidx.compose.foundation.BorderStroke(0.75.dp, MedVaultIOS.borderHairline)
                     ) {
                         Row(Modifier.fillMaxWidth().padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.FolderOpen, null, tint = StudyAccent, modifier = Modifier.size(23.dp))
@@ -484,14 +497,14 @@ fun TelegramDocumentLibraryScreen(
                 Spacer(Modifier.weight(1f))
                 Text(if (allDocumentsLoading) "Searching…" else "${visibleDocuments.size} files", color = StudyMuted, fontSize = 11.sp)
             }
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 112.dp)) {
+            LazyColumn(state = documentListState, verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 112.dp)) {
                 items(visibleDocuments, key = { it.stableId }) { document ->
                     val local = TelegramPdfStore.localFile(context, sourceEdition, document)
                     val isDownloaded = localFileRevision >= 0 && local.isFile
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = Color(0xB51A263B)),
-                        shape = RoundedCornerShape(21.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.085f))
+                        colors = CardDefaults.cardColors(containerColor = MedVaultIOS.bgSurfacePrimary),
+                        shape = RoundedCornerShape(18.dp),
+                        border = androidx.compose.foundation.BorderStroke(0.75.dp, MedVaultIOS.borderHairline)
                     ) {
                         Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
