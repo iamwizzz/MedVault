@@ -37,11 +37,30 @@ jobs:
 
       - name: Download pinned TDLib package
         if: github.ref == 'refs/heads/Telegram-integration'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           TD_LIB_RELEASE_TAG=tdlib-c8828d50f5eac2fc7089ce1089d7ce9095c61b5e
-          TD_LIB_BASE_URL="https://github.com/$GITHUB_REPOSITORY/releases/download/$TD_LIB_RELEASE_TAG"
-          curl --fail --location --retry 3 "$TD_LIB_BASE_URL/tdlib.zip" --output tdlib.zip
-          curl --fail --location --retry 3 "$TD_LIB_BASE_URL/tdlib.zip.sha256" --output tdlib.zip.sha256
+          API_BASE_URL="https://api.github.com/repos/$GITHUB_REPOSITORY"
+          RELEASE_JSON="$(curl --fail --silent --show-error --location \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "$API_BASE_URL/releases/tags/$TD_LIB_RELEASE_TAG")"
+
+          TD_LIB_ZIP_URL="$(printf '%s' "$RELEASE_JSON" | jq -r '.assets[] | select(.name == "tdlib.zip") | .url' | head -n 1)"
+          TD_LIB_SHA_URL="$(printf '%s' "$RELEASE_JSON" | jq -r '.assets[] | select(.name == "tdlib.zip.sha256") | .url' | head -n 1)"
+          test -n "$TD_LIB_ZIP_URL"
+          test -n "$TD_LIB_SHA_URL"
+
+          curl --fail --silent --show-error --location --retry 3 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/octet-stream" \
+            "$TD_LIB_ZIP_URL" --output tdlib.zip
+          curl --fail --silent --show-error --location --retry 3 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/octet-stream" \
+            "$TD_LIB_SHA_URL" --output tdlib.zip.sha256
           sha256sum --check tdlib.zip.sha256
           mkdir -p app/build/tdlib
           unzip -q tdlib.zip -d app/build/tdlib
