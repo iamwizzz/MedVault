@@ -2572,7 +2572,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                 }
             } else if (topics.isNotEmpty()) {
                 Text("SUBJECTS", color = AppAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                LazyColumn(state = libraryListState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 112.dp)) {
+                LazyColumn(state = libraryListState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 104.dp)) {
                     items(visibleTopics, key = { it.topicId }) { item ->
                         Card(Modifier.medVaultClickable {
                             openTopic(item)
@@ -2604,7 +2604,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                     Text(if (editionSearchLoading) "Searching…" else "${results.size} results", color = Color(0xFF9299AA), fontSize = 11.sp)
                 }
                 LazyColumn(state = libraryListState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 112.dp)) {
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 104.dp)) {
                     items(results, key = { it.second.stableId }) { (subjectName, lecture) ->
                         Card(
                             Modifier.fillMaxWidth().medVaultClickable { onPlayLecture(lecture) },
@@ -2657,7 +2657,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                 Spacer(Modifier.weight(1f))
                 Text("${visibleTopics.size} available", color = Color(0xFF9299AA), fontSize = 11.sp)
             }
-            LazyColumn(state = libraryListState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 112.dp)) {
+            LazyColumn(state = libraryListState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 104.dp)) {
                 items(visibleTopics, key = { it.topicId }) { item ->
                     val interactionSource = remember { MutableInteractionSource() }
                     val pressed by interactionSource.collectIsPressedAsState()
@@ -2744,7 +2744,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
             }
             LazyColumn(state = libraryListState, modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(0.dp),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 112.dp)
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 104.dp)
             ) {
                 items(filteredLectures, key = { it.stableId }, contentType = { "lecture" }) { lecture ->
                     val playedPositionMs = remember(lecture.stableId, progressRevision) {
