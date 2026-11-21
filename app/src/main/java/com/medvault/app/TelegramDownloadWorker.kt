@@ -40,6 +40,7 @@ class TelegramDownloadWorker(
         const val KEY_TOPIC_ID = "telegram_topic_id"
         const val KEY_DURATION = "telegram_duration"
         const val KEY_FILE_SIZE = "telegram_file_size"
+        const val KEY_SUBTITLE = "telegram_subtitle"
         private const val CHANNEL_ID = "medvault_telegram_downloads"
         private const val BUFFER_SIZE = 256 * 1024
     }
@@ -61,6 +62,7 @@ class TelegramDownloadWorker(
 
         createNotificationChannel()
         setForeground(createForegroundInfo("Preparing offline lecture", 0))
+        setProgressAsyncCompat(0, 0L, inputData.getLong(KEY_FILE_SIZE, 0L))
 
         val latestFile = AtomicReference<TdApi.File?>()
         val completion = CompletableDeferred<TdApi.File>()
@@ -156,7 +158,9 @@ class TelegramDownloadWorker(
 
     private fun setProgressAsyncCompat(progress: Int, downloaded: Long, total: Long) {
         setProgressAsync(Data.Builder()
-            .putString(DriveDownloadWorker.KEY_FILE_NAME, inputData.getString(KEY_TITLE) ?: "Telegram lecture")
+            .putString(KEY_TITLE, inputData.getString(KEY_TITLE) ?: "Telegram lecture")
+            .putString(KEY_SUBTITLE, inputData.getString(KEY_SUBTITLE) ?: "Video · Telegram")
+            .putString(DriveDownloadWorker.KEY_FILE_NAME, inputData.getString(KEY_FILE_NAME) ?: "lecture.mp4")
             .putInt("progress", progress)
             .putLong(DriveDownloadWorker.KEY_DOWNLOADED, downloaded)
             .putLong(DriveDownloadWorker.KEY_TOTAL, total)
