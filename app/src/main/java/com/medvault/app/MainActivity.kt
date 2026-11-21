@@ -4105,6 +4105,16 @@ private fun VideoScreen(
                         shape=CircleShape,color=Color.White.copy(alpha=0.12f),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=0.16f))) {
                         Box(contentAlignment=Alignment.Center){Icon(Icons.Default.ArrowBack,"Back to lecture list",tint=Color.White,modifier=Modifier.size(21.dp))}
                     }
+                    Surface(
+                        Modifier.align(Alignment.TopEnd).padding(end = safe, top = safe).size(36.dp)
+                            .iosPressable(scaleDown = 0.90f, onClick = onMinimize),
+                        shape = CircleShape, color = Color.White.copy(alpha = 0.12f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.KeyboardArrowDown, "Minimize to mini-player", tint = Color.White, modifier = Modifier.size(24.dp))
+                        }
+                    }
                     Row(Modifier.align(Alignment.Center),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(if(fullscreen)30.dp else 22.dp)){
                         PlayerMinimalTransport(Icons.Default.Replay10,"Back 10 seconds",if(fullscreen)48.dp else 42.dp){
                             player.seekTo((player.currentPosition-10_000L).coerceAtLeast(0L));controlsVisible=true
