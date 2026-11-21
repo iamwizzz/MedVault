@@ -2567,6 +2567,15 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
             busy = authState is TelegramAuthManager.State.Starting
         }
     }
+    LaunchedEffect(authState) {
+        if (authState is TelegramAuthManager.State.Starting) {
+            kotlinx.coroutines.delay(12_000L)
+            if (authState is TelegramAuthManager.State.Starting) {
+                error = "Content account connection timed out. Retry the connection."
+                busy = false
+            }
+        }
+    }
     LaunchedEffect(repo, activeEdition, authState, editionLoadGeneration) {
         val sourceRepo = repo
         if (authState !is TelegramAuthManager.State.Ready || sourceRepo == null) {
@@ -2934,7 +2943,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                         }
                     }
                 }
-                if (visibleTopics.isEmpty() && busy) {
+                if (visibleTopics.isEmpty() && busy && error == null) {
                     items(5) { SkeletonBox(Modifier.fillMaxWidth().height(76.dp), cornerRadius = 18.dp) }
                 }
                 if (visibleTopics.isEmpty() && !busy && error == null) {
