@@ -1999,7 +1999,20 @@ private fun MedVaultRoot(
             else -> onHome()
         }
     }
-    Box(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val tabletLayout = maxWidth >= 600.dp
+        Row(Modifier.fillMaxSize()) {
+            if (tabletLayout && screen in mainTabs && !pipMode && !showBrandSplash && !launchFlowActive) {
+                TabletNavigationRail(
+                    selected = if (screen == "settings") "home" else screen,
+                    onHome = onHome,
+                    onVideos = onOpenTelegramLibrary,
+                    onQBank = onOpenQBank,
+                    onOffline = onOpenOffline
+                )
+            }
+            Box(Modifier.weight(1f).fillMaxHeight()) {
+                Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().ambientObsidianCanvas()) {
         AnimatedContent(
             targetState = screen,
@@ -2130,6 +2143,73 @@ private fun MedVaultRoot(
                 1.0f to Color.Transparent
             )))
     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabletNavigationRail(
+    selected: String,
+    onHome: () -> Unit,
+    onVideos: () -> Unit,
+    onQBank: () -> Unit,
+    onOffline: () -> Unit
+) {
+    val entries = listOf(
+        Triple("home", "Home", Icons.Default.Home) to onHome,
+        Triple("videos", "Lectures", Icons.Default.PlayCircle) to onVideos,
+        Triple("qbank", "QBank", Icons.Default.MenuBook) to onQBank,
+        Triple("offline", "Offline", Icons.Default.Download) to onOffline
+    )
+    Surface(
+        modifier = Modifier
+            .width(88.dp)
+            .fillMaxHeight()
+            .padding(start = 12.dp, top = 14.dp, bottom = 14.dp)
+            .navigationBarsPadding()
+            .statusBarsPadding(),
+        shape = RoundedCornerShape(30.dp),
+        color = Color(0xD91C1C24),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.13f)),
+        shadowElevation = 12.dp
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            entries.forEach { (entry, action) ->
+                val (route, label, icon) = entry
+                val active = selected == route
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 5.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(if (active) Color.White.copy(alpha = 0.15f) else Color.Transparent)
+                        .clickable(onClick = action)
+                        .padding(vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        icon,
+                        contentDescription = label,
+                        tint = if (active) Color.White else Color.White.copy(alpha = 0.62f),
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Text(
+                        label,
+                        color = if (active) Color.White else Color.White.copy(alpha = 0.62f),
+                        fontSize = 10.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
     }
 }
 
