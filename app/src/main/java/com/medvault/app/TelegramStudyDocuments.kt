@@ -246,18 +246,18 @@ fun TelegramStudySourcesSettingsScreen(onBack: () -> Unit, onConnectAccount: () 
         auth.start()
         repo = TelegramLibraryRepository(context, auth)
     }
-    Column(Modifier.fillMaxSize().ambientObsidianCanvas().padding(horizontal = 16.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxSize().ambientObsidianCanvas().displayCutoutPadding().windowInsetsPadding(WindowInsets.statusBars).padding(horizontal = 16.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = Color.White) }
             Column(Modifier.weight(1f)) {
                 Text("Study library sources", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text("Independent Telegram groups for Video, QBank and Notes", color = StudyMuted, fontSize = 12.sp)
+                Text("Independent Telegram groups for Video, QBank and Notes", color = Color.White.copy(alpha = 0.62f), fontSize = 12.sp)
             }
             if (busy) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
         }
         if (authState !is TelegramAuthManager.State.Ready) {
-            Text("Connect your content account before selecting source groups.", color = StudyMuted)
-            Button(onClick = onConnectAccount) { Text("Connect account") }
+            Text("Connect your content account before selecting source groups.", color = Color.White.copy(alpha = 0.62f))
+            Button(onClick = onConnectAccount, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0A84FF), contentColor = Color.White)) { Text("Connect account", color = Color.White) }
         } else {
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 items(roles, key = { it.name }) { role ->
@@ -282,7 +282,7 @@ fun TelegramStudySourcesSettingsScreen(onBack: () -> Unit, onConnectAccount: () 
                         modifier = Modifier.fillMaxWidth().liquidPanel(StudyAccent, 24.dp)
                     ) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Configure " + label(target), color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Configure " + label(target), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                     Button(enabled = !busy, onClick = {
                         busy = true
                         repo?.discoverForumSources { result ->
