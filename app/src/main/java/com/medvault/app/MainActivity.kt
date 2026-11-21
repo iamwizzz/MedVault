@@ -652,7 +652,7 @@ class MainActivity : ComponentActivity() {
                             DownloadStore.getAll(this@MainActivity)
                     }
                 )
-                if (!showBrandSplash && launchFlowViewModel.phase == "welcome") {
+                if (!showBrandSplash && launchFlowViewModel.phase != "home") {
                     MedVaultLaunchFlowScreen(
                         phase = launchFlowViewModel.phase,
                         displayName = launchFlowViewModel.displayName,
@@ -4195,7 +4195,7 @@ private fun VideoScreen(
             }
 
             PlayerControlsVisibility(visible = controlsVisible) {
-                BoxWithConstraints(Modifier.fillMaxSize().then(if (fullscreen) Modifier.windowInsetsPadding(WindowInsets.displayCutout) else Modifier)) {
+                BoxWithConstraints(Modifier.fillMaxSize().then(if (fullscreen) Modifier.displayCutoutPadding() else Modifier)) {
                     val safe = if (fullscreen) 22.dp else 12.dp
                     Box(
                         Modifier.fillMaxSize().background(
