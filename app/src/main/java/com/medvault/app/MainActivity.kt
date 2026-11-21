@@ -2120,6 +2120,7 @@ private fun MedVaultRoot(
             )
         }
     }
+    Box(Modifier.fillMaxSize()) {
     AnimatedVisibility(
         visible = miniPlayerVisible && screen != "player" && player != null && selectedVideo != null,
         enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.96f, animationSpec = MedVaultMotion.FluidSpring),
@@ -2143,6 +2144,7 @@ private fun MedVaultRoot(
                 1.0f to Color.Transparent
             )))
     )
+    }
                 }
             }
         }
