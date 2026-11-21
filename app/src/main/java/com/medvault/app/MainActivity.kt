@@ -337,7 +337,7 @@ class MainActivity : ComponentActivity() {
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .background(Brush.linearGradient(listOf(Color(0xFF0B1428), Color(0xFF080B12), Color(0xFF100B1B))))
+                        .ambientObsidianCanvas()
                         // Keep backgrounds edge-to-edge, but keep controls and text
                         // outside physical display cutouts on every orientation.
                         .windowInsetsPadding(WindowInsets.displayCutout)
@@ -597,7 +597,7 @@ class MainActivity : ComponentActivity() {
                             DownloadStore.getAll(this@MainActivity)
                     }
                 )
-                if (!showBrandSplash && launchFlowViewModel.phase != "home") {
+                if (!showBrandSplash && launchFlowViewModel.phase == "welcome") {
                     MedVaultLaunchFlowScreen(
                         phase = launchFlowViewModel.phase,
                         displayName = launchFlowViewModel.displayName,
@@ -1957,7 +1957,7 @@ private fun MedVaultRoot(
             },
             label = "medvault_navigation"
         ) { targetScreen ->
-            Surface(Modifier.fillMaxSize(), color = AppBg) {
+            Surface(Modifier.fillMaxSize(), color = Color.Transparent) {
                 when (targetScreen) {
                     "home" -> MedVaultHomeScreen(onVideos = onOpenTelegramLibrary, onQBank = onOpenQBank,
                         onRapidRevision = onOpenRapidRevision, onNotes = onOpenNotes, onBookmarks = onOpenBookmarks, onPlanner = onOpenPlanner, onSettings = onSettings,
@@ -2014,7 +2014,7 @@ private fun MedVaultRoot(
         // The floating dock must leave the entire IME area to the keyboard.
         // WindowInsets.isImeVisible is shared here so every searchable screen gets
         // the same behaviour without per-field keyboard workarounds.
-        if (screen in mainTabs && !pipMode && !showBrandSplash && !launchFlowActive && !WindowInsets.isImeVisible) {
+        if (screen in mainTabs && !pipMode && !showBrandSplash && !WindowInsets.isImeVisible) {
             MedVaultBottomBarHost(
                 selected = if (screen == "settings") "home" else screen,
                 compact = dockCompact,
@@ -2487,13 +2487,14 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                 scaleY = 1f - 0.035f * progress
                 alpha = 1f - 0.08f * progress
             }
-            .background(MedVaultIOS.bgCanvas)
+            .ambientObsidianCanvas()
             .padding(horizontal = 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         IosLargeTitleHeader(
             title = topic?.name ?: "Video Library",
             collapsed = libraryHeaderCollapsed,
+            showExpanded = topic != null,
             leading = {
                 IconButton(onClick = {
                     state.cancelTopicRequest()
@@ -2516,6 +2517,9 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                 if (busy) SkeletonBox(Modifier.size(20.dp), cornerRadius = 6.dp)
             }
         )
+        if (topic == null && !libraryHeaderCollapsed) {
+            Text("Video Library", modifier = Modifier.fillMaxWidth(), style = MedVaultIOS.largeTitle, maxLines = 1)
+        }
         if (authState is TelegramAuthManager.State.Ready) {
             OutlinedTextField(
                 value = topicSearch,
@@ -4560,7 +4564,7 @@ class MedVaultLaunchFlowViewModel : ViewModel() {
             prefs.edit().putBoolean("onboarding_complete", true).apply()
         }
         displayName = savedName
-        phase = if (prefs.getBoolean("onboarding_complete", false)) "greeting" else "welcome"
+        phase = if (prefs.getBoolean("onboarding_complete", false)) "home" else "welcome"
     }
 
     fun saveProfile(prefs: android.content.SharedPreferences, name: String) {
