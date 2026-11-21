@@ -5,6 +5,13 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -27,7 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 
 /** Single source of truth for MedVault's Apple-inspired dark visual system. */
 internal object MedVaultIOS {
-    val bgCanvas = Color(0xFF000000)
+    val bgCanvas = Color(0xFF050508)
     val bgSurfacePrimary = Color(0xFF1C1C1E)
     val bgSurfaceSecondary = Color(0xFF2C2C2E)
     val bgGlass = Color(0xCC1C1C1E)
@@ -39,8 +46,8 @@ internal object MedVaultIOS {
     val accentPrimary = Color(0xFF0A84FF)
 
     val largeTitle = TextStyle(
-        color = textPrimary, fontSize = 34.sp, fontWeight = FontWeight.Bold,
-        letterSpacing = (-0.4).sp, lineHeight = 40.sp
+        color = textPrimary, fontSize = 32.sp, fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.5).sp, lineHeight = 38.sp
     )
     val navTitle = TextStyle(
         color = textPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
@@ -48,7 +55,7 @@ internal object MedVaultIOS {
     )
     val sectionHeader = TextStyle(
         color = textSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-        letterSpacing = 0.6.sp
+        letterSpacing = 0.8.sp
     )
     val cardTitle = TextStyle(
         color = textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
@@ -61,6 +68,46 @@ internal object MedVaultIOS {
     val chipText = TextStyle(
         color = textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium
     )
+}
+
+
+/** Non-interactive Apple TV-style ambient lighting, drawn behind screen content. */
+internal fun Modifier.ambientObsidianCanvas(): Modifier = this
+    .background(MedVaultIOS.bgCanvas)
+    .drawBehind {
+        val w = size.width
+        val h = size.height
+        drawRect(Brush.radialGradient(
+            colors = listOf(Color(0xFF0A84FF).copy(alpha = 0.20f), Color.Transparent),
+            center = Offset(w * 0.15f, h * 0.06f), radius = w * 0.85f
+        ))
+        drawRect(Brush.radialGradient(
+            colors = listOf(Color(0xFF5E5CE6).copy(alpha = 0.16f), Color.Transparent),
+            center = Offset(w * 0.88f, h * 0.14f), radius = w * 0.75f
+        ))
+        drawRect(Brush.radialGradient(
+            colors = listOf(Color(0xFFBF5AF2).copy(alpha = 0.06f), Color.Transparent),
+            center = Offset(w * 0.52f, h * 0.52f), radius = w * 0.55f
+        ))
+    }
+
+/** Layered translucent glass with a directional specular rim. */
+internal fun Modifier.liquidGlassCard(cornerRadius: Dp = 22.dp, tint: Color = Color.White): Modifier {
+    val shape = RoundedCornerShape(cornerRadius)
+    return this.clip(shape)
+        .background(Brush.verticalGradient(listOf(
+            Color(0xFF24242C).copy(alpha = 0.62f),
+            Color(0xFF14141A).copy(alpha = 0.72f)
+        )))
+        .border(1.dp, Brush.linearGradient(
+            colorStops = arrayOf(
+                0.0f to Color.White.copy(alpha = 0.24f),
+                0.35f to Color.White.copy(alpha = 0.09f),
+                1.0f to Color.White.copy(alpha = 0.03f)
+            ),
+            start = Offset.Zero,
+            end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)
+        ), shape)
 }
 
 /** iOS-style large title that collapses based on the owning screen's real scroll state. */
@@ -94,7 +141,7 @@ internal fun IosLargeTitleHeader(
     ) {
         androidx.compose.foundation.layout.Column(
             Modifier.fillMaxWidth()
-                .background(MedVaultIOS.headerGlass)
+                .background(Color(0xD10E0E14))
                 .windowInsetsPadding(WindowInsets.statusBars)
         ) {
             Row(
@@ -105,7 +152,7 @@ internal fun IosLargeTitleHeader(
                 Text(title, modifier = Modifier.weight(1f), style = MedVaultIOS.navTitle, maxLines = 1)
                 trailing()
             }
-            HorizontalDivider(color = MedVaultIOS.borderHairline, thickness = 0.5.dp)
+            HorizontalDivider(color = Color.White.copy(alpha = 0.10f), thickness = 0.5.dp)
         }
     }
 }
