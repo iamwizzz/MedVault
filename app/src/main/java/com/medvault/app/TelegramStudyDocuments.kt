@@ -391,7 +391,8 @@ fun TelegramDocumentLibraryScreen(
 
     BackHandler(enabled = selectedTopic != null) { selectedTopic = null; documents = emptyList(); documentSearch = "" }
 
-    var noteFilter by remember { mutableStateOf("All Notes") }
+    var noteFilter by remember { mutableStateOf(if (edition == MedVaultEdition.QBANK) "All Questions" else "All Notes") }
+    val motionHaptics = rememberMedVaultHaptics()
     Column(Modifier.fillMaxSize().ambientObsidianCanvas().padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         IosLargeTitleHeader(
@@ -434,9 +435,17 @@ fun TelegramDocumentLibraryScreen(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 (if (edition == MedVaultEdition.QBANK) listOf("All Questions", "Subject-wise", "Saved", "Downloaded") else listOf("All Notes", "Subject-wise", "Saved", "Downloaded")).forEach { filter ->
                     val selected = noteFilter == filter
-                    Surface(onClick = { noteFilter = filter }, shape = CircleShape,
-                        color = if (selected) Color(0xFF0A84FF) else Color.White.copy(alpha = 0.08f),
-                        border = if (selected) null else androidx.compose.foundation.BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f))) {
+                    val chipColor by androidx.compose.animation.animateColorAsState(
+                        targetValue = if (selected) Color(0xFF0A84FF) else Color.White.copy(alpha = 0.08f),
+                        animationSpec = androidx.compose.animation.core.tween(180),
+                        label = "study_filter_color"
+                    )
+                    Surface(
+                        modifier = Modifier.iosPressable(scaleDown = 0.94f) { noteFilter = filter; motionHaptics.tick() },
+                        shape = CircleShape,
+                        color = chipColor,
+                        border = if (selected) null else androidx.compose.foundation.BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f))
+                    ) {
                         Text(filter, Modifier.padding(horizontal = 10.dp, vertical = 8.dp), color = if (selected) Color.White else Color.White.copy(alpha = 0.78f),
                             fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
@@ -491,7 +500,7 @@ fun TelegramDocumentLibraryScreen(
             LazyColumn(state = documentListState, verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 104.dp)) {
                 items(topics, key = { it.topicId }) { topic ->
                     Card(
-                        Modifier.fillMaxWidth().liquidGlassCard(18.dp).medVaultClickable {
+                        Modifier.fillMaxWidth().liquidGlassCard(18.dp).iosPressable {
                             selectedTopic = topic
                             documentSearch = ""
                             documents = emptyList()
