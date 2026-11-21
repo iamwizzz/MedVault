@@ -4,6 +4,13 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -575,7 +582,13 @@ fun TelegramDocumentLibraryScreen(
                                     )
                                 }
                                 LiquidBookmarkButton(contentId = "pdf:${document.stableId}", title = document.title, contentType = "pdf", sourceEdition = sourceEdition)
-                                if (isDownloaded) Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF62D7C8), modifier = Modifier.size(19.dp))
+                                AnimatedVisibility(
+                                    visible = isDownloaded,
+                                    enter = fadeIn(tween(150)) + scaleIn(animationSpec = MedVaultMotion.SnappySpring),
+                                    exit = fadeOut(tween(100))
+                                ) {
+                                    Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF62D7C8), modifier = Modifier.size(19.dp))
+                                }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
                                 OutlinedButton(
@@ -610,13 +623,37 @@ fun TelegramDocumentLibraryScreen(
                                     shape = RoundedCornerShape(14.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = StudyAccent.copy(alpha = 0.16f), contentColor = StudyAccent)
                                 ) {
-                                    if (downloadingId == document.stableId) {
-                                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = StudyAccent)
-                                    } else {
-                                        Icon(if (local.isFile) Icons.Default.CheckCircle else Icons.Default.Download, null, modifier = Modifier.size(17.dp))
+                                    val downloadState = when {
+                                        downloadingId == document.stableId -> "saving"
+                                        local.isFile -> "downloaded"
+                                        else -> "download"
+                                    }
+                                    AnimatedContent(
+                                        targetState = downloadState,
+                                        transitionSpec = { fadeIn(tween(120)) togetherWith fadeOut(tween(90)) },
+                                        label = "pdf_download_action_icon"
+                                    ) { state ->
+                                        when (state) {
+                                            "saving" -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = StudyAccent)
+                                            "downloaded" -> Icon(Icons.Default.CheckCircle, null, modifier = Modifier.size(17.dp))
+                                            else -> Icon(Icons.Default.Download, null, modifier = Modifier.size(17.dp))
+                                        }
                                     }
                                     Spacer(Modifier.width(6.dp))
-                                    Text(if (downloadingId == document.stableId) "Saving…" else if (local.isFile) "Downloaded" else "Download", maxLines = 1)
+                                    AnimatedContent(
+                                        targetState = downloadState,
+                                        transitionSpec = { fadeIn(tween(120)) togetherWith fadeOut(tween(90)) },
+                                        label = "pdf_download_action_label"
+                                    ) { state ->
+                                        Text(
+                                            when (state) {
+                                                "saving" -> "Saving…"
+                                                "downloaded" -> "Downloaded"
+                                                else -> "Download"
+                                            },
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                         }
