@@ -244,7 +244,7 @@ class TelegramLibraryRepository(context: Context, private val auth: TelegramAuth
     }
 
     fun extractLectures(topic: TelegramForumTopic, messages: List<TdApi.Message>): List<TelegramLecture> =
-        messages.mapNotNull { TelegramLecture.fromMessage(topic.chatId, topic.topicId, it) }
+        messages.mapNotNull { TelegramLecture.fromMessage(topic.chatId, topic.topicId, it, topic.name) }
             .distinctBy { it.stableId }.sortedByDescending { it.messageId }
 
     private fun key(edition: MedVaultEdition) = "source_${edition.name}"
