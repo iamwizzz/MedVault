@@ -48,6 +48,9 @@ import org.drinkless.tdlib.TdApi
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 private val StudyIo = Executors.newSingleThreadExecutor()
 private val StudyMain = Handler(Looper.getMainLooper())
@@ -100,6 +103,24 @@ data class TelegramPdfDocument(
 }
 
 object TelegramPdfStore {
+    private val mutableActiveDownloads = MutableStateFlow<List<ActiveDownload>>(emptyList())
+    val activeDownloads: StateFlow<List<ActiveDownload>> = mutableActiveDownloads
+    private val cancelActions = ConcurrentHashMap<String, () -> Unit>()
+
+    fun cancel(stableId: String) {
+        cancelActions.remove(stableId)?.invoke()
+        mutableActiveDownloads.value = mutableActiveDownloads.value.filterNot { it.fileId == stableId }
+    }
+
+    private fun updateProgress(document: TelegramPdfDocument, file: TdApi.File) {
+        val total = file.size.takeIf { it > 0L } ?: document.fileSizeBytes
+        val downloaded = file.local.downloadedSize.coerceAtLeast(0L)
+        val progress = if (total > 0L) (downloaded.toFloat() / total).coerceIn(0f, 1f) else 0f
+        val item = ActiveDownload(document.stableId, document.title, "PDF · Study library",
+            DownloadMediaType.PDF, downloaded, total, progress, DownloadStatus.DOWNLOADING, null)
+        mutableActiveDownloads.value = mutableActiveDownloads.value.filterNot { it.fileId == document.stableId } + item
+    }
+
     private fun directory(context: Context, edition: MedVaultEdition, topicId: Int): File =
         File(context.filesDir, "study-pdfs/${edition.name.lowercase()}/$topicId").apply { mkdirs() }
 
@@ -128,6 +149,8 @@ object TelegramPdfStore {
         fun finish(result: Result<File>) {
             if (!completed.compareAndSet(false, true)) return
             auth.removeUpdateListener(updateListener)
+            cancelActions.remove(document.stableId)
+            mutableActiveDownloads.value = mutableActiveDownloads.value.filterNot { it.fileId == document.stableId }
             StudyMain.post { callback(result) }
         }
         fun copyCompletedFile(file: TdApi.File) {
@@ -148,12 +171,23 @@ object TelegramPdfStore {
         }
         updateListener = listener@{ update ->
             val fileUpdate = update as? TdApi.UpdateFile ?: return@listener
-            if (fileUpdate.file.id == document.fileId && fileUpdate.file.local.isDownloadingCompleted) copyCompletedFile(fileUpdate.file)
+            if (fileUpdate.file.id == document.fileId) {
+                updateProgress(document, fileUpdate.file)
+                if (fileUpdate.file.local.isDownloadingCompleted) copyCompletedFile(fileUpdate.file)
+            }
+        }
+        mutableActiveDownloads.value = mutableActiveDownloads.value + ActiveDownload(
+            document.stableId, document.title, "PDF · Study library", DownloadMediaType.PDF,
+            0L, document.fileSizeBytes, 0f, DownloadStatus.DOWNLOADING, null
+        )
+        cancelActions[document.stableId] = {
+            runCatching { auth.sendRequest(TdApi.CancelDownloadFile(document.fileId, false)) { } }
+            auth.removeUpdateListener(updateListener)
         }
         auth.addUpdateListener(updateListener)
         auth.sendRequest(TdApi.DownloadFile(document.fileId, 32, 0L, 0L, true)) { result ->
             when (result) {
-                is TdApi.File -> copyCompletedFile(result)
+                is TdApi.File -> { updateProgress(document, result); copyCompletedFile(result) }
                 is TdApi.Error -> finish(Result.failure(IllegalStateException(result.message)))
                 else -> finish(Result.failure(IllegalStateException("Telegram returned an unexpected download response.")))
             }
