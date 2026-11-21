@@ -22,7 +22,7 @@ internal object MedVaultMotion {
     val GentleSpring = spring<Float>(dampingRatio = 0.90f, stiffness = 240f)
 }
 
-internal class MedVaultHaptics internal constructor(private val view: android.view.View) {
+internal class MedVaultSemanticHaptics internal constructor(private val view: android.view.View) {
     fun tick() {
         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     }
@@ -49,8 +49,8 @@ internal class MedVaultHaptics internal constructor(private val view: android.vi
 }
 
 @Composable
-internal fun rememberMedVaultHaptics(): MedVaultHaptics =
-    remember(LocalView.current) { MedVaultHaptics(LocalView.current) }
+internal fun rememberMedVaultHaptics(): MedVaultSemanticHaptics =
+    remember(LocalView.current) { MedVaultSemanticHaptics(LocalView.current) }
 
 /**
  * Draw-phase press feedback. The clickable owns the interaction source, so callers
