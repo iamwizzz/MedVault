@@ -2122,6 +2122,7 @@ private fun MedVaultRoot(
             }
         }
         }
+        }
     Box(Modifier.fillMaxSize()) {
     AnimatedVisibility(
         visible = miniPlayerVisible && screen != "player" && player != null && selectedVideo != null,
