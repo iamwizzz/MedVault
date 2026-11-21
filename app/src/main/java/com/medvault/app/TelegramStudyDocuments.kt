@@ -579,6 +579,9 @@ fun TelegramDocumentLibraryScreen(
                         }
                     }
                 }
+                if (visibleDocuments.isEmpty() && busy) {
+                    items(4) { SkeletonBox(Modifier.fillMaxWidth().height(112.dp), cornerRadius = 18.dp) }
+                }
                 if (visibleDocuments.isEmpty() && !busy && !allDocumentsLoading) item {
                     Text(if (selectedTopic == null) "No PDFs match this search." else "No PDF documents found in this topic.",
                         color = StudyMuted, fontSize = 13.sp,
