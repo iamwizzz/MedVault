@@ -40,9 +40,17 @@ class DownloadRepository(context: Context) {
     private val downloadObserver = Observer<List<WorkInfo>> { workItems ->
         mutableActiveDownloads.value = workItems.orEmpty().mapNotNull { work ->
             val isTelegram = "medvault_source_telegram" in work.tags
-            val stableId = work.tags.firstOrNull { it.startsWith("medvault_telegram_id_") }
-                ?.removePrefix("medvault_telegram_id_") ?: work.id.toString()
-            val isPaused = isTelegram && stableId in telegramPausedIds()
+            val telegramId = work.tags.firstOrNull { it.startsWith("medvault_telegram_id_") }
+                ?.removePrefix("medvault_telegram_id_")
+            val driveFileId = if (isTelegram) null else work.tags.firstOrNull {
+                it.startsWith(UNIQUE_WORK_PREFIX) && it != UNIQUE_WORK_PREFIX
+            }?.removePrefix(UNIQUE_WORK_PREFIX)
+            val stableId = telegramId ?: driveFileId ?: work.id.toString()
+            val driveAccountKey = work.tags.firstOrNull { it.startsWith(ACCOUNT_TAG_PREFIX) }
+                ?.removePrefix(ACCOUNT_TAG_PREFIX)
+            val drivePaused = !isTelegram && !driveFileId.isNullOrBlank() && !driveAccountKey.isNullOrBlank() &&
+                "$driveAccountKey:$driveFileId" in pausedIds(appContext)
+            val isPaused = if (isTelegram) stableId in telegramPausedIds() else drivePaused
             if (work.state == WorkInfo.State.CANCELLED && !isPaused) return@mapNotNull null
             if (work.state == WorkInfo.State.SUCCEEDED || work.state == WorkInfo.State.FAILED) return@mapNotNull null
             val source = if (isTelegram) "Telegram" else "Google Drive"
