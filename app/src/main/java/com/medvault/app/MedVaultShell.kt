@@ -805,6 +805,7 @@ fun MedVaultOfflineScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
     var pendingDelete by remember { mutableStateOf(false) }
     var pdfs by remember { mutableStateOf(TelegramPdfStore.downloaded(context)) }
+    LaunchedEffect(activeDownloads) { pdfs = TelegramPdfStore.downloaded(context) }
     var selectionMode by remember { mutableStateOf(false) }
     var selectedItems by remember { mutableStateOf<Set<String>>(emptySet()) }
     val allKeys = remember(downloadedLectures, pdfs) {
