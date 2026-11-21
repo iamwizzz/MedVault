@@ -611,8 +611,14 @@ class MainActivity : ComponentActivity() {
                             if (download.status == DownloadStatus.PAUSED) downloadRepository.resumeTelegram(download.fileId)
                             else downloadRepository.pauseTelegram(work, download.fileId)
                         } else {
-                            if (download.status == DownloadStatus.PAUSED) onResumeDownload(work)
-                            else onPauseDownload(work)
+                            if (download.status == DownloadStatus.PAUSED) {
+                                retryDownload(work)
+                            } else {
+                                val fileId = work.tags.firstOrNull { it.startsWith(DOWNLOAD_TAG_PREFIX) }
+                                    ?.removePrefix(DOWNLOAD_TAG_PREFIX)
+                                if (!fileId.isNullOrBlank()) downloadRepository.pause(work.id, fileId, accountIdForWork(work))
+                            }
+                            pausedDownloadIds = DownloadRepository.pausedIds(this@MainActivity)
                         }
                     },
 
