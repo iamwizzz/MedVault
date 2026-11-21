@@ -223,7 +223,8 @@ fun MedVaultHomeScreen(
         ) {
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Your study space.", modifier = Modifier.weight(1f), style = MedVaultIOS.largeTitle)
+                    Text("MedVault", modifier = Modifier.weight(1f), color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    
                     Box {
                         Surface(modifier = Modifier.height(32.dp).medVaultClickable { editionMenuExpanded = true },
                             color = MedVaultIOS.bgSurfaceSecondary, shape = CircleShape,
@@ -325,16 +326,16 @@ fun MedVaultHomeScreen(
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                    Text("QUICK ACCESS", color = HomeMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            HomeActionTile("Rapid Revision", "High-yield videos", Icons.Default.Bolt, onRapidRevision, Modifier.weight(1f))
-                            HomeActionTile("Notes", "PDFs and documents", Icons.Default.MenuBook, onNotes, Modifier.weight(1f))
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            HomeActionTile("Bookmarks", "Your saved content", Icons.Default.Bookmark, onBookmarks, Modifier.weight(1f))
-                            HomeActionTile("Study Planner", "Plan your study", Icons.Default.CalendarMonth, onPlanner, Modifier.weight(1f))
-                        }
+                    Text("QUICK ACCESS", color = Color.White.copy(alpha = 0.68f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        HomeSquareActionTile("Video Library", Icons.Default.PlayCircle, Color(0xFF0A84FF), onVideos, Modifier.weight(1f))
+                        HomeSquareActionTile("Notes Vault", Icons.Default.MenuBook, Color(0xFF38BDF8), onNotes, Modifier.weight(1f))
+                        HomeSquareActionTile("QBank Practice", Icons.Default.Quiz, Color(0xFF30D158), onQBank, Modifier.weight(1f))
+                        HomeSquareActionTile("Study Planner", Icons.Default.CalendarMonth, Color(0xFFFF9F0A), onPlanner, Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        HomePillActionTile("Bookmarks", Icons.Default.Bookmark, Color(0xFFBF5AF2), onBookmarks, Modifier.weight(1f))
+                        HomePillActionTile("Rapid Revision", Icons.Default.Bolt, Color(0xFF0A84FF), onRapidRevision, Modifier.weight(1f))
                     }
                 }
             }
@@ -468,6 +469,51 @@ private fun HomeSectionHeading(title: String, subtitle: String) {
 private fun HomeTag(text: String, tint: Color) {
     Surface(color = tint.copy(alpha = 0.13f), shape = RoundedCornerShape(6.dp)) {
         Text(text, modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp), color = tint, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
+    }
+}
+
+@Composable
+private fun HomeSquareActionTile(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(onClick = onClick, modifier = modifier.height(96.dp).tintedGlassTile(accent, 18.dp),
+        shape = RoundedCornerShape(18.dp), color = Color.Transparent) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 3.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Icon(icon, null, tint = accent, modifier = Modifier.size(26.dp))
+            Spacer(Modifier.height(7.dp))
+            Text(title, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Medium,
+                maxLines = 2, lineHeight = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun HomePillActionTile(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(onClick = onClick, modifier = modifier.height(56.dp).tintedGlassTile(accent, 16.dp),
+        shape = RoundedCornerShape(16.dp), color = Color.Transparent) {
+        Row(Modifier.fillMaxSize().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.size(36.dp).clip(RoundedCornerShape(12.dp))
+                .background(accent.copy(alpha = 0.18f))
+                .border(0.8.dp, accent.copy(alpha = 0.38f), RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = accent, modifier = Modifier.size(19.dp))
+            }
+            Text(title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
