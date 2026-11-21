@@ -69,10 +69,11 @@ data class TelegramPdfDocument(
     val caption: String,
     val fileId: Int,
     val fileSizeBytes: Long,
-    val messageDate: Int
+    val messageDate: Int,
+    val subjectName: String = ""
 ) {
     companion object {
-        fun fromMessage(chatId: Long, topicId: Int, message: TdApi.Message): TelegramPdfDocument? {
+        fun fromMessage(chatId: Long, topicId: Int, message: TdApi.Message, subjectName: String = ""): TelegramPdfDocument? {
             val content = message.content as? TdApi.MessageDocument ?: return null
             val document = content.document
             val fileName = document.fileName.orEmpty().ifBlank { "document_${message.id}.pdf" }
@@ -96,7 +97,8 @@ data class TelegramPdfDocument(
                 caption = caption,
                 fileId = document.document.id,
                 fileSizeBytes = document.document.size.coerceAtLeast(0L),
-                messageDate = message.date
+                messageDate = message.date,
+                subjectName = subjectName
             )
         }
     }
@@ -122,7 +124,7 @@ object TelegramPdfStore {
         val downloaded = file.local.downloadedSize.coerceAtLeast(0L)
         val progress = if (total > 0L) (downloaded.toFloat() / total).coerceIn(0f, 1f) else 0f
         val previous = mutableActiveDownloads.value.firstOrNull { it.fileId == document.stableId }
-        val item = ActiveDownload(document.stableId, document.title, "PDF · Study library",
+        val item = ActiveDownload(document.stableId, document.title, "${document.subjectName.ifBlank { "Study library" }} · PDF",
             DownloadMediaType.PDF, downloaded, total, progress,
             if (previous?.status == DownloadStatus.PAUSED) DownloadStatus.PAUSED else DownloadStatus.DOWNLOADING, null)
         mutableActiveDownloads.value = mutableActiveDownloads.value.filterNot { it.fileId == document.stableId } + item
@@ -186,7 +188,7 @@ object TelegramPdfStore {
             }
         }
         mutableActiveDownloads.value = mutableActiveDownloads.value + ActiveDownload(
-            document.stableId, document.title, "PDF · Study library", DownloadMediaType.PDF,
+            document.stableId, document.title, "${document.subjectName.ifBlank { "Study library" }} · PDF", DownloadMediaType.PDF,
             0L, document.fileSizeBytes, 0f, DownloadStatus.DOWNLOADING, null
         )
         fun requestDownload() {
@@ -474,7 +476,7 @@ fun TelegramDocumentLibraryScreen(
                     }
                 } else {
                     val topicDocuments = result.getOrNull().orEmpty()
-                        .mapNotNull { TelegramPdfDocument.fromMessage(currentTopic.chatId, currentTopic.topicId, it) }
+                        .mapNotNull { TelegramPdfDocument.fromMessage(currentTopic.chatId, currentTopic.topicId, it, currentTopic.name) }
                         .distinctBy { it.stableId }.map { currentTopic.name to it }
                     StudyMain.post {
                         collected.removeAll { it.first == currentTopic.name }
@@ -607,7 +609,7 @@ fun TelegramDocumentLibraryScreen(
                                 StudyMain.post {
                                     busy = false
                                     result.onSuccess { messages ->
-                                        val freshDocuments = messages.mapNotNull { TelegramPdfDocument.fromMessage(topic.chatId, topic.topicId, it) }
+                                        val freshDocuments = messages.mapNotNull { TelegramPdfDocument.fromMessage(topic.chatId, topic.topicId, it, topic.name) }
                                             .distinctBy { it.stableId }
                                         documents = freshDocuments
                                         state.documentsCache[cacheKey] = freshDocuments
