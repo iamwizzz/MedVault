@@ -64,6 +64,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
@@ -2231,6 +2232,7 @@ private fun TelegramLoginScreen(onBack: () -> Unit) {
 
 
 private class TelegramLibraryScreenState {
+    val listState = LazyListState()
     val authState = mutableStateOf<TelegramAuthManager.State>(TelegramAuthManager.State.Starting)
     val repo = mutableStateOf<TelegramLibraryRepository?>(null)
     val groups = mutableStateOf<List<TelegramSourceCandidate>>(emptyList())
@@ -2320,7 +2322,6 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
     var status by state.status
     var error by state.error
     var topicSearch by state.topicSearch
-    var subjectFilter by remember { mutableStateOf("All Subjects") }
     var editionSearchResults by state.editionSearchResults
     var editionSearchLoading by state.editionSearchLoading
     var editionSearchLoaded by state.editionSearchLoaded
@@ -2386,27 +2387,10 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
     }
 
     val visibleTopics = remember(topics, topicSearch, pinnedSubjectKeys, activeEdition) {
-        topics.filter { subject ->
-            val matchesQuery = subject.name.contains(topicSearch.trim(), ignoreCase = true)
-            val name = subject.name.lowercase()
-            val matchesFilter = when (subjectFilter) {
-                "Pre-Clinical" -> listOf("anatomy", "physiology", "biochemistry").any { it in name }
-                "Para-Clinical" -> listOf("pathology", "pharmacology", "microbiology", "forensic", "community").any { it in name }
-                "Clinical" -> listOf("medicine", "surgery", "obstetric", "paediatric", "pediatrics", "ent", "ophthalm").any { it in name }
-                else -> true
-            }
-            matchesQuery && matchesFilter
-        }.sortedByDescending { subjectPinKey(it) in pinnedSubjectKeys }
+        topics.filter { it.name.contains(topicSearch.trim(), ignoreCase = true) }
+            .sortedByDescending { subjectPinKey(it) in pinnedSubjectKeys }
     }
-    val libraryListState = rememberLazyListState()
-    val libraryCollapseThreshold = with(LocalDensity.current) { 44.dp.roundToPx() }
-    val libraryHeaderCollapsed by remember {
-        derivedStateOf {
-            libraryListState.firstVisibleItemIndex > 0 ||
-                libraryListState.firstVisibleItemScrollOffset > libraryCollapseThreshold
-        }
-    }
-    LaunchedEffect(topic) { libraryListState.scrollToItem(0) }
+    val libraryListState = state.listState
 
 
     LaunchedEffect(Unit) {
@@ -2472,9 +2456,9 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
         MedVaultEdition.P -> titleP
         else -> titleU
     }
-    var editionLoadGeneration by remember { mutableStateOf(0) }
-    LaunchedEffect(repo, activeEdition, authState) {
-        val generation = ++editionLoadGeneration
+    var editionLoadGeneration by remember { mutableIntStateOf(0) }
+    LaunchedEffect(repo, activeEdition) {
+        editionLoadGeneration++
         state.cancelTopicRequest()
         topic = null
         messages = emptyList()
@@ -2484,21 +2468,25 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
         editionSearchLoaded = null
         topics = emptyList()
         error = null
+        busy = authState is TelegramAuthManager.State.Starting
+    }
+    LaunchedEffect(repo, activeEdition, authState, editionLoadGeneration) {
         val sourceRepo = repo
-        if (sourceRepo == null || authState !is TelegramAuthManager.State.Ready) {
-            busy = false
+        if (authState !is TelegramAuthManager.State.Ready || sourceRepo == null) {
+            busy = authState is TelegramAuthManager.State.Starting
             return@LaunchedEffect
         }
         if (sourceRepo.selectedChatId(activeEdition) == null) {
             busy = false
             return@LaunchedEffect
         }
+        val generation = editionLoadGeneration
         busy = true
-        val editionToLoad = activeEdition
-        sourceRepo.loadTopics(editionToLoad) { result ->
+        error = null
+        sourceRepo.loadTopics(activeEdition) { result ->
             if (editionLoadGeneration == generation) {
                 busy = false
-                result.onSuccess { topics = it }.onFailure { error = it.message }
+                result.onSuccess { topics = it }.onFailure { error = it.message ?: "Could not load subjects." }
             }
         }
     }
@@ -2515,34 +2503,35 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
             .padding(horizontal = 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        IosLargeTitleHeader(
-            title = topic?.name ?: "Video Library",
-            collapsed = libraryHeaderCollapsed,
-            showExpanded = topic != null,
-            leading = {
-                IconButton(onClick = {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = {
+                if (topic != null) {
                     state.cancelTopicRequest()
-                    if (topic != null) {
-                        topic = null
-                        messages = emptyList()
-                        busy = false
-                        topicSearch = ""
-                    } else onBack()
-                }) { Icon(Icons.Default.ArrowBack, "Back", tint = MedVaultIOS.textPrimary) }
-            },
-            trailing = {
-                if (topic == null) {
-                    Surface(shape = CircleShape, color = MedVaultIOS.bgSurfaceSecondary,
-                        border = androidx.compose.foundation.BorderStroke(0.5.dp, MedVaultIOS.borderHairline)) {
-                        Text("Edition ${activeEdition.name}", modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                            color = MedVaultIOS.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    topic = null
+                    messages = emptyList()
+                    busy = false
+                    topicSearch = ""
+                } else onBack()
+            }) { Icon(Icons.Default.ArrowBack, "Back", tint = MedVaultIOS.textPrimary) }
+            Text(topic?.name ?: "Video Library", Modifier.weight(1f), color = Color.White,
+                fontSize = 25.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (topic == null) {
+                Surface(shape = CircleShape, color = Color(0xF2181A28),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))) {
+                    Text("Edition ${activeEdition.name}", modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(Modifier.width(7.dp))
+                Surface(
+                    modifier = Modifier.size(34.dp).iosPressable(scaleDown = 0.92f, onClick = onManageSources),
+                    shape = CircleShape, color = Color(0xF2181A28),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
+                ) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.PersonOutline, "Profile and library settings", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
                 }
-                if (busy) SkeletonBox(Modifier.size(20.dp), cornerRadius = 6.dp)
             }
-        )
-        if (topic == null && !libraryHeaderCollapsed) {
-            Text("Video Library", modifier = Modifier.fillMaxWidth(), style = MedVaultIOS.largeTitle, maxLines = 1)
         }
         if (authState is TelegramAuthManager.State.Ready) {
             OutlinedTextField(
@@ -2572,25 +2561,6 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                     cursorColor = Color(0xFF78AFFF)
                 )
             )
-        }
-        if (topic == null && !setupMode) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("All Subjects", "Pre-Clinical", "Para-Clinical", "Clinical").forEach { filter ->
-                    val selected = subjectFilter == filter
-                    val chipColor by androidx.compose.animation.animateColorAsState(
-                        targetValue = if (selected) Color(0xFF0A84FF) else Color.White.copy(alpha = 0.08f),
-                        animationSpec = tween(180), label = "video_filter_color"
-                    )
-                    Surface(
-                        modifier = Modifier.iosPressable(scaleDown = 0.94f, hapticTick = true) { subjectFilter = filter },
-                        shape = CircleShape, color = chipColor,
-                        border = if (selected) null else androidx.compose.foundation.BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f))
-                    ) {
-                        Text(filter, Modifier.padding(horizontal = 11.dp, vertical = 8.dp), color = if (selected) Color.White else Color.White.copy(alpha = 0.78f),
-                            fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    }
-                }
-            }
         }
         AnimatedContent(
             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -2756,7 +2726,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("SUBJECTS", color = Color(0xFF9299AA), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
                 Spacer(Modifier.weight(1f))
-                Text("${visibleTopics.size} available", color = Color(0xFF9299AA), fontSize = 11.sp)
+                if (!busy) Text("${visibleTopics.size} subjects", color = Color(0xFF9299AA), fontSize = 11.sp)
             }
             LazyColumn(state = libraryListState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 104.dp)) {
                 items(visibleTopics, key = { it.topicId }) { item ->
@@ -2789,7 +2759,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                                 Modifier.size(43.dp).background(MedVaultIOS.bgSurfaceSecondary, RoundedCornerShape(12.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Default.MenuBook, null, tint = Color(0xFF78AFFF), modifier = Modifier.size(21.dp))
+                                Icon(Icons.Default.MenuBook, null, tint = listOf(Color(0xFF0A84FF), Color(0xFFFF375F), Color(0xFF38BDF8), Color(0xFFBF5AF2), Color(0xFF30D158), Color(0xFFFF9F0A))[(item.name.hashCode().ushr(1)) % 6], modifier = Modifier.size(21.dp))
                             }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(item.name, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
