@@ -139,6 +139,7 @@ class DownloadRepository(context: Context) {
         .putString(TelegramDownloadWorker.KEY_TITLE, json.getString("title"))
         .putString(TelegramDownloadWorker.KEY_FILE_NAME, json.getString("fileName"))
         .putString(TelegramDownloadWorker.KEY_MIME_TYPE, json.getString("mimeType"))
+        .putString(TelegramDownloadWorker.KEY_SUBTITLE, "Video · Telegram")
         .putInt(TelegramDownloadWorker.KEY_FILE_ID, json.getInt("fileId"))
         .putLong(TelegramDownloadWorker.KEY_CHAT_ID, json.getLong("chatId"))
         .putLong(TelegramDownloadWorker.KEY_MESSAGE_ID, json.getLong("messageId"))
