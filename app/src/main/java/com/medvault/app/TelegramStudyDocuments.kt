@@ -182,7 +182,7 @@ object TelegramPdfStore {
         )
         cancelActions[document.stableId] = {
             runCatching { auth.sendRequest(TdApi.CancelDownloadFile(document.fileId, false)) { } }
-            auth.removeUpdateListener(updateListener)
+            finish(Result.failure(IllegalStateException("Download cancelled.")))
         }
         auth.addUpdateListener(updateListener)
         auth.sendRequest(TdApi.DownloadFile(document.fileId, 32, 0L, 0L, true)) { result ->
