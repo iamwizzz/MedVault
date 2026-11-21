@@ -261,27 +261,55 @@ fun MedVaultHomeScreen(
                         Text("Continue watching", color = HomeInk, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
                     }
                     if (resume != null) {
-                        Surface(Modifier.fillMaxWidth().liquidGlassSurface(HomeBlue, 26.dp).medVaultClickable { onResumeLecture(resume) }, color = Color.Transparent, shape = RoundedCornerShape(26.dp), border = null) {
-                            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("RESUME LEARNING", color = HomeBlue, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
-                                    Spacer(Modifier.weight(1f))
-                                    Text("${(progress * 100).toInt()}% watched", color = HomeMuted, fontSize = 10.sp)
+                        Box(
+                            Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                                .liquidGlassCard(22.dp, HomeBlue)
+                                .clip(RoundedCornerShape(22.dp))
+                                .medVaultClickable { onResumeLecture(resume) }
+                        ) {
+                            // Watch history stores no thumbnail URL; use a cinematic poster fallback
+                            // until a thumbnail is persisted with the history record.
+                            Box(Modifier.fillMaxSize().background(Brush.linearGradient(
+                                listOf(Color(0xFF172B55), Color(0xFF101522), Color(0xFF261B3B)),
+                                start = Offset.Zero, end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)
+                            )))
+                            Canvas(Modifier.fillMaxSize()) {
+                                drawCircle(Color(0xFF0A84FF).copy(alpha = 0.22f), size.width * 0.34f, Offset(size.width * 0.76f, size.height * 0.30f))
+                                drawCircle(Color(0xFFBF5AF2).copy(alpha = 0.15f), size.width * 0.25f, Offset(size.width * 0.22f, size.height * 0.12f))
+                            }
+                            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
+                                0.0f to Color.Transparent,
+                                0.35f to Color.Transparent,
+                                1.0f to Color(0xFF050508).copy(alpha = 0.92f)
+                            )))
+                            Surface(
+                                Modifier.align(Alignment.TopStart).padding(12.dp).height(26.dp),
+                                color = Color.Black.copy(alpha = 0.45f), shape = CircleShape,
+                                border = androidx.compose.foundation.BorderStroke(0.5.dp, Color.White.copy(alpha = 0.22f))
+                            ) {
+                                Box(Modifier.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+                                    Text("LECTURE • RESUME", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.35.sp)
                                 }
-                                Text(resume.name, color = HomeInk, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.12f))) {
-                                    Box(Modifier.fillMaxWidth(progress).fillMaxHeight().clip(RoundedCornerShape(50)).background(HomeBlue))
+                            }
+                            Row(
+                                Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(resume.name, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                                        maxLines = 2, lineHeight = 21.sp, overflow = TextOverflow.Ellipsis)
+                                    Text("Continue from ${formatWatchPosition(resume.positionMs)}",
+                                        color = Color(0xFFEBEBF5).copy(alpha = 0.72f), fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                 }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("CONTINUE FROM ${formatWatchPosition(resume.positionMs)}", color = HomeBlue, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                    Spacer(Modifier.weight(1f))
-                                    Surface(color = HomeBlue, shape = RoundedCornerShape(50)) {
-                                        Row(Modifier.padding(horizontal = 15.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                            Text("Resume", color = Color(0xFF111522), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                            Icon(Icons.Default.ArrowForward, null, tint = Color(0xFF111522), modifier = Modifier.size(15.dp))
-                                        }
+                                Surface(Modifier.size(40.dp), color = Color.White, shape = CircleShape) {
+                                    Box(Modifier.fillMaxSize().medVaultClickable { onResumeLecture(resume) }, contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Default.PlayArrow, "Resume lecture", tint = Color(0xFF050508), modifier = Modifier.size(22.dp))
                                     }
                                 }
+                            }
+                            Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(Color.White.copy(alpha = 0.18f))) {
+                                Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(Color(0xFF0A84FF)))
                             }
                         }
                     } else {
@@ -346,7 +374,31 @@ fun MedVaultHomeScreen(
                 }
             }
         }
-        IosLargeTitleHeader(title = "Your study space.", collapsed = homeCollapsed, showExpanded = false)
+        IosLargeTitleHeader(
+            title = "Your study space.",
+            collapsed = homeCollapsed,
+            showExpanded = false,
+            trailing = {
+                Surface(
+                    modifier = Modifier.height(32.dp).medVaultClickable { editionMenuExpanded = true },
+                    color = Color(0xCC1C1C22), shape = CircleShape,
+                    border = androidx.compose.foundation.BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f))
+                ) {
+                    Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                        Text("Edition ${activeEdition.name}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Surface(
+                    modifier = Modifier.size(34.dp).medVaultClickable(onClick = onSettings),
+                    color = Color(0xCC1C1C22), shape = CircleShape,
+                    border = androidx.compose.foundation.BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f))
+                ) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.PersonOutline, "Profile and settings", tint = Color.White, modifier = Modifier.size(19.dp))
+                    }
+                }
+            }
+        )
     }
 }
 
