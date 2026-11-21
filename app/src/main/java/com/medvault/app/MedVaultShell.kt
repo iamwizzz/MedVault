@@ -233,12 +233,21 @@ fun MedVaultHomeScreen(
         }
     }
     val homeListState = rememberLazyListState()
+    val tabletLayout = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
     var editionMenuExpanded by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().ambientObsidianCanvas()) {
         LazyColumn(
             state = homeListState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = WindowInsets.statusBars.union(WindowInsets.displayCutout).asPaddingValues().calculateTopPadding() + 16.dp, bottom = 104.dp),
+            modifier = Modifier
+                .widthIn(max = if (tabletLayout) 1180.dp else Dp.Unspecified)
+                .fillMaxSize()
+                .align(Alignment.TopCenter),
+            contentPadding = PaddingValues(
+                start = if (tabletLayout) 28.dp else 16.dp,
+                end = if (tabletLayout) 28.dp else 16.dp,
+                top = WindowInsets.statusBars.union(WindowInsets.displayCutout).asPaddingValues().calculateTopPadding() + if (tabletLayout) 24.dp else 16.dp,
+                bottom = if (tabletLayout) 40.dp else 104.dp
+            ),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
             item {
@@ -291,7 +300,8 @@ fun MedVaultHomeScreen(
                     }
                     if (resume != null) {
                         Box(
-                            Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                            Modifier.fillMaxWidth()
+                                .then(if (tabletLayout) Modifier.height(300.dp) else Modifier.aspectRatio(16f / 9f))
                                 .liquidGlassCard(22.dp, HomeBlue)
                                 .clip(RoundedCornerShape(22.dp))
                                 .iosPressable(scaleDown = 0.985f) { onResumeLecture(resume) }
