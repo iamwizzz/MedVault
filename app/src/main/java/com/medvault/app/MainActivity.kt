@@ -2033,7 +2033,7 @@ private fun MedVaultRoot(
                         if (selectedVideo != null && player != null) VideoScreen(selectedVideo, player, fullscreen, pipMode,
                             onPlayerBack, onMinimizePlayer, onFullscreen, onPip, onProgress, selectedTelegramLecture, onPlayTelegramLecture, history,
                             activeEdition = activeEdition, onDownloadLecture = onDownloadTelegramLecture,
-                            activeDownloads = allActiveDownloads, downloadedLectures = downloadedLectures)
+                            activeDownloads = activeDownloads, downloadedLectures = downloadedLectures)
                         else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No video selected.", color = Color.White) }
                     }
                     "telegram_settings" -> TelegramSettingsScreen(onBack = onSettings, onConnect = onOpenTelegram, onManageGroups = onManageTelegramGroups)
