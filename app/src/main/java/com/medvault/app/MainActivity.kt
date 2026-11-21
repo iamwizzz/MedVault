@@ -4233,19 +4233,12 @@ private fun PlayerGlassCircleButton(
 
     Box(
         Modifier.size(diameter)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(CircleShape)
+             .clip(CircleShape)
             .background(fill, CircleShape)
             .border(1.dp, Brush.verticalGradient(
                 listOf(Color(0xAFFFFFFF), Color(0x44FFFFFF), Color(0x22FFFFFF))
             ), CircleShape)
-            .clickable(
-                interactionSource = interaction,
-                indication = null
-            ) {
-                MedVaultHaptics.perform(hapticView, MedVaultHaptics.Kind.LIGHT)
-                onClick()
-            },
+            .iosPressable(scaleDown = 0.94f, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(icon, contentDescription = description, tint = Color.White, modifier = Modifier.size(iconSize))
@@ -4314,14 +4307,10 @@ private fun PlayerGlassAction(
     val hapticView = LocalView.current
     Row(
         Modifier
-            .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(shape)
             .background(Brush.verticalGradient(listOf(Color(0x66FFFFFF), Color(0x421B2433), Color(0x88151D2B))))
             .border(1.dp, Brush.verticalGradient(listOf(Color(0x88FFFFFF), Color(0x33FFFFFF))), shape)
-            .clickable(interactionSource = interaction, indication = null) {
-                MedVaultHaptics.perform(hapticView, MedVaultHaptics.Kind.LIGHT)
-                onClick()
-            }
+             .iosPressable(scaleDown = 0.94f, onClick = onClick)
             .height(34.dp)
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -4346,7 +4335,7 @@ private fun PlayerGlassIconAction(
                 shape
             )
             .border(1.dp, Color(0x55FFFFFF), shape)
-            .medVaultClickable(onClick = onClick),
+            .iosPressable(scaleDown = 0.94f, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(icon, contentDescription = description, tint = Color.White, modifier = Modifier.size(20.dp))
