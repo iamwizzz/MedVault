@@ -2370,8 +2370,14 @@ internal class TelegramLibraryScreenState {
     val editionSearchLoaded = mutableStateOf<MedVaultEdition?>(null)
 
     private val topicRequestGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+    private val editionSearchGeneration = java.util.concurrent.atomic.AtomicLong(0L)
 
     fun beginTopicRequest(): Long = topicRequestGeneration.incrementAndGet()
+
+    fun beginEditionSearch(): Long = editionSearchGeneration.incrementAndGet()
+
+    fun isCurrentEditionSearch(requestId: Long): Boolean =
+        requestId == editionSearchGeneration.get()
 
     fun isCurrentTopicRequest(requestId: Long): Boolean =
         requestId == topicRequestGeneration.get()
@@ -2532,35 +2538,59 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
         }
     }
     LaunchedEffect(topicSearch, topic, repo, activeEdition, authState, topics, searchRetryGeneration) {
-        if (topic != null || topicSearch.isBlank() || authState !is TelegramAuthManager.State.Ready ||
-            repo == null || repo?.selectedChatId(activeEdition) == null ||
-            editionSearchLoaded == activeEdition || editionSearchLoading || topics.isEmpty()
-        ) return@LaunchedEffect
+        // Invalidate callbacks from an older query immediately. TDLib requests are
+        // callback-based and can outlive a cancelled Compose effect.
+        val searchId = state.beginEditionSearch()
+        val query = topicSearch.trim()
+        val sourceRepo = repo
+        if (topic != null || query.isBlank() || authState !is TelegramAuthManager.State.Ready ||
+            sourceRepo == null || sourceRepo.selectedChatId(activeEdition) == null ||
+            editionSearchLoaded == activeEdition || topics.isEmpty()
+        ) {
+            editionSearchLoading = false
+            return@LaunchedEffect
+        }
+
+        // Debounce typing so a multi-character query does not launch one full
+        // Telegram history scan per keystroke.
+        kotlinx.coroutines.delay(350L)
+        if (!state.isCurrentEditionSearch(searchId)) return@LaunchedEffect
+
         editionSearchLoading = true
-        val sourceRepo = repo ?: return@LaunchedEffect
+        error = null
         val collected = mutableListOf<Pair<String, TelegramLecture>>()
-        var searchFailure: String? = null
+
+        fun finishSearch(failure: String? = null) {
+            if (!state.isCurrentEditionSearch(searchId)) return
+            editionSearchLoading = false
+            if (failure == null) {
+                editionSearchResults = editionSearchResults + (activeEdition to collected.toList())
+                editionSearchLoaded = activeEdition
+                error = null
+            } else {
+                editionSearchLoaded = null
+                error = failure
+            }
+        }
+
         fun loadTopicAt(index: Int) {
+            if (!state.isCurrentEditionSearch(searchId)) return
             if (index >= topics.size) {
-                editionSearchLoading = false
-                if (searchFailure == null) {
-                    editionSearchResults = editionSearchResults + (activeEdition to collected.toList())
-                    editionSearchLoaded = activeEdition
-                    error = null
-                } else {
-                    editionSearchLoaded = null
-                    error = searchFailure
-                }
+                finishSearch()
                 return
             }
             val currentTopic = topics[index]
             sourceRepo.loadAllTopicMessages(currentTopic) { result ->
+                if (!state.isCurrentEditionSearch(searchId)) return@loadAllTopicMessages
                 result.onSuccess { page ->
-                    collected += sourceRepo.extractLectures(currentTopic, page).map { currentTopic.name to it }
+                    collected += sourceRepo.extractLectures(currentTopic, page)
+                        .map { currentTopic.name to it }
+                    loadTopicAt(index + 1)
                 }.onFailure {
-                    searchFailure = it.message ?: "Could not search this edition. Retry."
+                    // Stop at the first failed topic. Continuing would turn one
+                    // timeout into a long chain of additional timeouts.
+                    finishSearch(it.message ?: "Could not search this edition. Retry.")
                 }
-                loadTopicAt(index + 1)
             }
         }
         loadTopicAt(0)
