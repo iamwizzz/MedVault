@@ -112,6 +112,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import coil.compose.AsyncImage
+import org.drinkless.tdlib.TdApi
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
@@ -208,6 +210,27 @@ fun MedVaultHomeScreen(
     val resume = history.firstOrNull { !it.completed && it.durationMs > 0L } ?: history.firstOrNull()
     val recent = history.distinctBy { it.fileId + "|" + it.accountId }.take(5)
     val progress = resume?.let { if (it.durationMs > 0L) (it.positionMs.toFloat() / it.durationMs).coerceIn(0f, 1f) else 0f } ?: 0f
+    var resumeThumbnailPath by remember(resume?.fileId) { mutableStateOf<String?>(null) }
+    val homeContext = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(resume?.fileId) {
+        val recordId = resume?.fileId ?: return@LaunchedEffect
+        val parts = recordId.split(":")
+        val chatId = parts.getOrNull(0)?.toLongOrNull() ?: return@LaunchedEffect
+        val messageId = parts.getOrNull(2)?.toLongOrNull() ?: return@LaunchedEffect
+        val auth = TelegramAuthManager.getInstance(homeContext) { }
+        auth.start()
+        auth.sendRequest(TdApi.GetMessage(chatId, messageId)) { result ->
+            val message = result as? TdApi.Message ?: return@sendRequest
+            val lecture = TelegramLecture.fromMessage(chatId, parts.getOrNull(1)?.toIntOrNull() ?: 0, message) ?: return@sendRequest
+            val thumbnailId = lecture.thumbnailFileId ?: return@sendRequest
+            auth.sendRequest(TdApi.DownloadFile(thumbnailId, 16, 0L, 0L, true)) { fileResult ->
+                val path = (fileResult as? TdApi.File)?.local?.path
+                if (!path.isNullOrBlank() && java.io.File(path).isFile) {
+                    android.os.Handler(android.os.Looper.getMainLooper()).post { resumeThumbnailPath = path }
+                }
+            }
+        }
+    }
     val homeListState = rememberLazyListState()
     var editionMenuExpanded by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().ambientObsidianCanvas()) {
@@ -278,6 +301,14 @@ fun MedVaultHomeScreen(
                                 listOf(Color(0xFF172B55), Color(0xFF101522), Color(0xFF261B3B)),
                                 start = Offset.Zero, end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)
                             )))
+                            if (resumeThumbnailPath != null) {
+                                AsyncImage(
+                                    model = java.io.File(resumeThumbnailPath!!),
+                                    contentDescription = "Continue watching lecture thumbnail",
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Crop
+                                )
+                            }
                             Canvas(Modifier.fillMaxSize()) {
                                 drawCircle(Color(0xFF0A84FF).copy(alpha = 0.22f), size.width * 0.34f, Offset(size.width * 0.76f, size.height * 0.30f))
                                 drawCircle(Color(0xFFBF5AF2).copy(alpha = 0.15f), size.width * 0.25f, Offset(size.width * 0.22f, size.height * 0.12f))
