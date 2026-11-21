@@ -239,7 +239,7 @@ fun MedVaultHomeScreen(
         LazyColumn(
             state = homeListState,
             modifier = Modifier
-                .widthIn(max = if (tabletLayout) 1180.dp else Dp.Unspecified)
+                .widthIn(max = if (tabletLayout) 1180.dp else androidx.compose.ui.unit.Dp.Unspecified)
                 .fillMaxSize()
                 .align(Alignment.TopCenter),
             contentPadding = PaddingValues(
