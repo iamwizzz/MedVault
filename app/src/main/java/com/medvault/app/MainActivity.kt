@@ -278,6 +278,7 @@ class MainActivity : ComponentActivity() {
             val downloadWorkItems by
                 downloadRepository.observeAll()
                     .observeAsState(initial = emptyList())
+            val activeDownloads by downloadRepository.activeDownloads.collectAsState()
 
             var downloadedLectures by remember {
                 mutableStateOf(DownloadStore.getAll(this@MainActivity))
@@ -408,6 +409,7 @@ class MainActivity : ComponentActivity() {
                     onCloseMiniPlayer = { saveCurrentProgress(); leavePlayer(); miniPlayerVisible = false },
                     history = (watchRecords.values + telegramWatchRecords.values).sortedByDescending { it.updatedAt },
                     downloadWorkItems = downloadWorkItems,
+                    activeDownloads = activeDownloads,
                     downloadedLectures = downloadedLectures,
                     pausedDownloadIds = pausedDownloadIds,
 
@@ -1893,6 +1895,7 @@ private fun MedVaultRoot(
     accountMenu: Boolean, pipMode: Boolean, fullscreen: Boolean, player: ExoPlayer?,
     miniPlayerVisible: Boolean, onMinimizePlayer: () -> Unit, onExpandMiniPlayer: () -> Unit, onCloseMiniPlayer: () -> Unit,
     history: List<WatchRecord>, downloadWorkItems: List<WorkInfo>,
+    activeDownloads: List<ActiveDownload>,
     downloadedLectures: List<DownloadedLecture>, pausedDownloadIds: Set<String>,
     onAccountMenu: (Boolean) -> Unit, onConnect: () -> Unit, onDisconnect: () -> Unit,
     onBrowse: () -> Unit, onRawDrive: () -> Unit, onHome: () -> Unit,
@@ -2001,7 +2004,9 @@ private fun MedVaultRoot(
                         onDeleteOffline = onDeleteOffline)
                     "bookmarks" -> MedVaultBookmarksScreen(onBack = onHome, onPlayLecture = onPlayTelegramLecture, onOpenPdf = onOpenPdf)
                     "planner" -> MedVaultStudyPlannerScreen(onBack = onHome)
-                    "offline" -> MedVaultOfflineScreen(downloadedLectures, onOpenPdf, onPlayOffline, onHome, onDeleteOffline)
+                    "offline" -> MedVaultOfflineScreen(downloadedLectures, activeDownloads,
+                        onCancelDownload = onCancelDownload, onOpenPdf = onOpenPdf, onPlayOffline = onPlayOffline,
+                        onBack = onHome, onDeleteOffline = onDeleteOffline)
                     "study_sources" -> TelegramStudySourcesSettingsScreen(onBack = onLibraryLockBack, onConnectAccount = onOpenTelegram)
                     "library_lock" -> MedVaultLibraryAccessLockScreen(onBack = onLibraryLockBack, onUnlock = onUnlockLibrarySources)
                     "settings" -> MedVaultSettingsScreen(onBack = onHome, onStudySources = onOpenStudySources, onConnectAccount = onOpenTelegram)
@@ -2011,7 +2016,8 @@ private fun MedVaultRoot(
                     "player" -> {
                         if (selectedVideo != null && player != null) VideoScreen(selectedVideo, player, fullscreen, pipMode,
                             onPlayerBack, onMinimizePlayer, onFullscreen, onPip, onProgress, selectedTelegramLecture, onPlayTelegramLecture, history,
-                            activeEdition = activeEdition, onDownloadLecture = onDownloadTelegramLecture)
+                            activeEdition = activeEdition, onDownloadLecture = onDownloadTelegramLecture,
+                            activeDownloads = activeDownloads, downloadedLectures = downloadedLectures)
                         else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No video selected.", color = Color.White) }
                     }
                     "telegram_settings" -> TelegramSettingsScreen(onBack = onSettings, onConnect = onOpenTelegram, onManageGroups = onManageTelegramGroups)
@@ -3951,7 +3957,9 @@ private fun VideoScreen(
     onSelectLecture: (TelegramLecture) -> Unit = {},
     watchRecords: List<WatchRecord> = emptyList(),
     activeEdition: MedVaultEdition = MedVaultEdition.M,
-    onDownloadLecture: (TelegramLecture) -> Unit = {}
+    onDownloadLecture: (TelegramLecture) -> Unit = {},
+    activeDownloads: List<ActiveDownload> = emptyList(),
+    downloadedLectures: List<DownloadedLecture> = emptyList()
 ) {
     val workspaceScroll = rememberScrollState()
     var playing by remember(player) { mutableStateOf(player.isPlaying) }
@@ -4164,7 +4172,9 @@ private fun VideoScreen(
                 onSelectLecture = onSelectLecture,
                 watchRecords = watchRecords,
                 activeEdition = activeEdition,
-                onDownloadLecture = onDownloadLecture
+                onDownloadLecture = onDownloadLecture,
+                activeDownloads = activeDownloads,
+                downloadedLectures = downloadedLectures
             )
         }
     }
