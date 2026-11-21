@@ -237,7 +237,7 @@ fun MedVaultHomeScreen(
         LazyColumn(
             state = homeListState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 104.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = WindowInsets.statusBars.union(WindowInsets.displayCutout).asPaddingValues().calculateTopPadding() + 16.dp, bottom = 104.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
             item {
@@ -834,7 +834,7 @@ fun MedVaultOfflineScreen(
     val offlineCollapsed by remember {
         derivedStateOf { offlineListState.firstVisibleItemIndex > 0 || offlineListState.firstVisibleItemScrollOffset > offlineThreshold }
     }
-    Column(Modifier.fillMaxSize().ambientObsidianCanvas()) {
+    Column(Modifier.fillMaxSize().ambientObsidianCanvas().windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))) {
         IosLargeTitleHeader(
             title = if (selectionMode) "$selectedCount selected" else "Downloads",
             collapsed = offlineCollapsed,
