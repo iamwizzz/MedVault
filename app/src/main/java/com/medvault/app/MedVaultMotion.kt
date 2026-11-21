@@ -49,8 +49,10 @@ internal class MedVaultSemanticHaptics internal constructor(private val view: an
 }
 
 @Composable
-internal fun rememberMedVaultSemanticHaptics(): MedVaultSemanticHaptics =
-    remember(LocalView.current) { MedVaultSemanticHaptics(LocalView.current) }
+internal fun rememberMedVaultSemanticHaptics(): MedVaultSemanticHaptics {
+    val view = LocalView.current
+    return remember(view) { MedVaultSemanticHaptics(view) }
+}
 
 /**
  * Draw-phase press feedback. The clickable owns the interaction source, so callers
