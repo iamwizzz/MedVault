@@ -4268,6 +4268,15 @@ private fun VideoScreen(
                         PlayerTimeline(position,duration,{isSeeking=true;position=it},{player.seekTo(it.coerceIn(0L,duration.coerceAtLeast(0L)));position=it;isSeeking=false;MedVaultHaptics.perform(hapticView,MedVaultHaptics.Kind.LIGHT)},Modifier.fillMaxWidth().height(25.dp))
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                             Text("${formatTime(position)} / ${formatTime(duration)}",color=Color.White.copy(alpha=0.94f),fontSize=11.sp,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
+                            if (fullscreen && lecture != null) {
+                                LiquidBookmarkButton(
+                                    contentId = "video:" + lecture.stableId,
+                                    title = lecture.title,
+                                    contentType = "video",
+                                    sourceEdition = activeEdition,
+                                    workspaceStyle = true
+                                )
+                            }
                             Surface(Modifier.height(29.dp).iosPressable(scaleDown = 0.94f) { settingsExpanded = !settingsExpanded },shape=RoundedCornerShape(9.dp),color=Color.White.copy(alpha=0.12f),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=0.12f))){
                                 Box(Modifier.padding(horizontal=9.dp),contentAlignment=Alignment.Center){Text(String.format(java.util.Locale.US,"%.1fx",speed),color=Color.White,fontSize=11.sp,fontWeight=FontWeight.SemiBold)}
                             }
