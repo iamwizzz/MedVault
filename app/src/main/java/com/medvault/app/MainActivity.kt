@@ -1942,7 +1942,7 @@ private fun MedVaultRoot(
         }
     }
     Box(Modifier.fillMaxSize()) {
-    Column(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF0B1428), Color(0xFF080B12), Color(0xFF100B1B))))) {
+    Column(Modifier.fillMaxSize().ambientObsidianCanvas()) {
         AnimatedContent(
             targetState = screen,
             modifier = Modifier.weight(1f).fillMaxWidth().padding(bottom = if (miniPlayerVisible && screen != "player") 68.dp else 0.dp).nestedScroll(dockScrollConnection),
