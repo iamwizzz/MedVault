@@ -1977,12 +1977,14 @@ private fun MedVaultRoot(
                             telegramLibraryState.topicsLoadedFor = null
                             telegramLibraryState.topic.value = null
                             telegramLibraryState.messages.value = emptyList()
+                            telegramLibraryState.topics.value = emptyList()
                             onOpenStudySources()
                         },
                         onProfile = {
                             telegramLibraryState.topicsLoadedFor = null
                             telegramLibraryState.topic.value = null
                             telegramLibraryState.messages.value = emptyList()
+                            telegramLibraryState.topics.value = emptyList()
                             onSettings()
                         },
                         activeEdition = activeEdition, onEditionChange = onEditionChange,
