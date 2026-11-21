@@ -316,7 +316,7 @@ fun MedVaultHomeScreen(
                             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
                                 0.0f to Color.Transparent,
                                 0.35f to Color.Transparent,
-                                1.0f to Color(0xFF050508).copy(alpha = 0.92f)
+                                1.0f to Color(0xFF070812).copy(alpha = 0.92f)
                             )))
                             Surface(
                                 Modifier.align(Alignment.TopStart).padding(12.dp).height(26.dp),
