@@ -59,6 +59,7 @@ internal fun rememberMedVaultSemanticHaptics(): MedVaultSemanticHaptics =
 @Composable
 internal fun Modifier.iosPressable(
     scaleDown: Float = 0.965f,
+    hapticTick: Boolean = false,
     onClick: () -> Unit
 ): Modifier {
     val interaction = remember { MutableInteractionSource() }
@@ -81,7 +82,7 @@ internal fun Modifier.iosPressable(
             this.alpha = alpha
         }
         .clickable(interactionSource = interaction, indication = null) {
-            haptics.lightTap()
+            if (hapticTick) haptics.tick() else haptics.lightTap()
             onClick()
         }
 }
