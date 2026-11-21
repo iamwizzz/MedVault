@@ -544,8 +544,27 @@ fun TelegramDocumentLibraryScreen(
                 items(visibleDocuments, key = { it.stableId }) { document ->
                     val local = TelegramPdfStore.localFile(context, sourceEdition, document)
                     val isDownloaded = localFileRevision >= 0 && local.isFile
+                    fun downloadDocument(openWhenDone: Boolean) {
+                        val manager = auth
+                        if (manager == null || downloadingId == document.stableId) return
+                        downloadingId = document.stableId
+                        error = null
+                        TelegramPdfStore.download(context, manager, sourceEdition, document) { result ->
+                            StudyMain.post {
+                                downloadingId = null
+                                result.onSuccess { file ->
+                                    localFileRevision++
+                                    status = "Saved for offline use."
+                                    if (openWhenDone) onOpenPdf(file, document.title)
+                                }.onFailure { error = it.message ?: "PDF download failed. Retry." }
+                            }
+                        }
+                    }
                     Card(
-                        modifier = Modifier.animateItem().fillMaxWidth().liquidGlassCard(18.dp),
+                        modifier = Modifier.animateItem().fillMaxWidth().liquidGlassCard(18.dp)
+                            .iosPressable(scaleDown = 0.99f) {
+                                if (local.isFile) onOpenPdf(local, document.title) else downloadDocument(true)
+                            },
                         colors = CardDefaults.cardColors(containerColor = Color.Transparent),
                         shape = RoundedCornerShape(18.dp), border = null
                     ) {
@@ -567,80 +586,21 @@ fun TelegramDocumentLibraryScreen(
                                     )
                                 }
                                 LiquidBookmarkButton(contentId = "pdf:${document.stableId}", title = document.title, contentType = "pdf", sourceEdition = sourceEdition)
-                                AnimatedVisibility(
-                                    visible = isDownloaded,
-                                    enter = fadeIn(tween(150)) + scaleIn(animationSpec = MedVaultMotion.SnappySpring),
-                                    exit = fadeOut(tween(100))
+                                Box(
+                                    Modifier.size(36.dp).clip(CircleShape)
+                                        .background(StudyAccent.copy(alpha = 0.15f))
+                                        .border(1.dp, StudyAccent.copy(alpha = 0.28f), CircleShape)
+                                        .iosPressable(scaleDown = 0.9f) { if (!isDownloaded) downloadDocument(false) },
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF62D7C8), modifier = Modifier.size(19.dp))
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedButton(
-                                    enabled = isDownloaded && downloadingId != document.stableId,
-                                    onClick = { onOpenPdf(local, document.title) },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = StudyAccent)
-                                ) {
-                                    Icon(Icons.Default.Visibility, null, modifier = Modifier.size(17.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Open", maxLines = 1)
-                                }
-                                if (isDownloaded) {
-                                    IconButton(onClick = { pendingDeletePdf = local }) {
-                                        Icon(Icons.Default.Delete, "Delete offline PDF", tint = Color(0xFFFF8A80))
-                                    }
-                                }
-                                Button(
-                                    enabled = downloadingId != document.stableId,
-                                    onClick = {
-                                        val manager = auth ?: return@Button
-                                        downloadingId = document.stableId
-                                        error = null
-                                        TelegramPdfStore.download(context, manager, sourceEdition, document) { result ->
-                                            downloadingId = null
-                                            result.onSuccess { file -> status = "Saved for offline use."; onOpenPdf(file, document.title) }
-                                                .onFailure { error = it.message }
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = StudyAccent.copy(alpha = 0.16f), contentColor = StudyAccent)
-                                ) {
-                                    val downloadState = when {
-                                        downloadingId == document.stableId -> "saving"
-                                        local.isFile -> "downloaded"
-                                        else -> "download"
-                                    }
-                                    AnimatedContent(
-                                        targetState = downloadState,
-                                        transitionSpec = { fadeIn(tween(120)) togetherWith fadeOut(tween(90)) },
-                                        label = "pdf_download_action_icon"
-                                    ) { state ->
-                                        when (state) {
-                                            "saving" -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = StudyAccent)
-                                            "downloaded" -> Icon(Icons.Default.CheckCircle, null, modifier = Modifier.size(17.dp))
-                                            else -> Icon(Icons.Default.Download, null, modifier = Modifier.size(17.dp))
-                                        }
-                                    }
-                                    Spacer(Modifier.width(6.dp))
-                                    AnimatedContent(
-                                        targetState = downloadState,
-                                        transitionSpec = { fadeIn(tween(120)) togetherWith fadeOut(tween(90)) },
-                                        label = "pdf_download_action_label"
-                                    ) { state ->
-                                        Text(
-                                            when (state) {
-                                                "saving" -> "Saving…"
-                                                "downloaded" -> "Downloaded"
-                                                else -> "Download"
-                                            },
-                                            maxLines = 1
-                                        )
+                                    when {
+                                        downloadingId == document.stableId -> CircularProgressIndicator(Modifier.size(19.dp), strokeWidth = 2.dp, color = StudyAccent)
+                                        isDownloaded -> Icon(Icons.Default.CheckCircle, "Downloaded", tint = Color(0xFF62D7C8), modifier = Modifier.size(19.dp))
+                                        else -> Icon(Icons.Default.Download, "Download PDF", tint = StudyAccent, modifier = Modifier.size(19.dp))
                                     }
                                 }
                             }
+
                         }
                     }
                 }
