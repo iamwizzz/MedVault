@@ -797,6 +797,7 @@ fun MedVaultOfflineScreen(
     downloadedLectures: List<DownloadedLecture>,
     activeDownloads: List<ActiveDownload> = emptyList(),
     onCancelActiveDownload: (ActiveDownload) -> Unit = {},
+    onPauseResumeActiveDownload: (ActiveDownload) -> Unit = {},
     onOpenPdf: (File, String) -> Unit,
     onPlayOffline: (DownloadedLecture) -> Unit,
     onBack: () -> Unit,
@@ -891,7 +892,7 @@ fun MedVaultOfflineScreen(
             contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 104.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val liveDownloads = activeDownloads.filter { it.status == DownloadStatus.DOWNLOADING }
+            val liveDownloads = activeDownloads.filter { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.PAUSED }
             if (liveDownloads.isNotEmpty()) {
                 item { Text("ACTIVE DOWNLOADS", color = ShellBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
                 items(liveDownloads, key = { it.fileId }) { download ->
@@ -902,8 +903,16 @@ fun MedVaultOfflineScreen(
                             Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.12f))) {
                                 Box(Modifier.fillMaxWidth(download.progress.coerceIn(0f, 1f)).fillMaxHeight().background(Color(0xFF0A84FF), CircleShape))
                             }
-                            Text("${(download.progress * 100).toInt()}% • ${sizeLabel(download.downloadedBytes)} / ${sizeLabel(download.totalBytes)}",
-                                color = Color(0xFF38BDF8), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            val percentText = (download.progress * 100).toInt()
+                            Text("${if (download.status == DownloadStatus.PAUSED) "Paused • " else ""}$percentText% • ${sizeLabel(download.downloadedBytes)} / ${sizeLabel(download.totalBytes)}",
+                                color = if (download.status == DownloadStatus.PAUSED) Color(0xFFFFC66D) else Color(0xFF38BDF8), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Surface(Modifier.size(32.dp).clickable { onPauseResumeActiveDownload(download) }, color = Color.White.copy(alpha = 0.10f), shape = CircleShape) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(if (download.status == DownloadStatus.PAUSED) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                    if (download.status == DownloadStatus.PAUSED) "Resume download" else "Pause download", tint = Color.White, modifier = Modifier.size(17.dp))
+                            }
                         }
                         Spacer(Modifier.width(8.dp))
                         Surface(Modifier.size(32.dp).clickable { onCancelActiveDownload(download) }, color = Color.White.copy(alpha = 0.10f), shape = CircleShape) {
