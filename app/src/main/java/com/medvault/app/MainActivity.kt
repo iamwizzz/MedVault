@@ -268,7 +268,10 @@ class MainActivity : ComponentActivity() {
         }
         downloadRepository = DownloadRepository(this)
         launchFlowViewModel = ViewModelProvider(this)[MedVaultLaunchFlowViewModel::class.java]
-        launchFlowViewModel.initialize(getSharedPreferences("medvault_profile", MODE_PRIVATE))
+        launchFlowViewModel.initialize(
+            getSharedPreferences("medvault_profile", MODE_PRIVATE),
+            DriveTokenVault.accounts(this).isNotEmpty()
+        )
         ContentFeedScheduler.schedule(this)
 
         io.execute {
@@ -4787,11 +4790,10 @@ class MedVaultLaunchFlowViewModel : ViewModel() {
     var displayName by mutableStateOf("")
     private var initialized = false
 
-    fun initialize(prefs: android.content.SharedPreferences) {
+    fun initialize(prefs: android.content.SharedPreferences, hasExistingAccount: Boolean = false) {
         if (initialized) return
         initialized = true
         val savedName = prefs.getString("display_name", null)?.trim().orEmpty()
-        val hasExistingAccount = DriveTokenVault.accounts(context = null).isNotEmpty()
         val completed = prefs.getBoolean("has_completed_onboarding", false) ||
             prefs.getBoolean("onboarding_complete", false) || savedName.isNotBlank() || hasExistingAccount
         if (completed) {
