@@ -200,6 +200,7 @@ internal fun Modifier.liquidPanel(accent: Color = HomeBlue, radius: androidx.com
     liquidGlassCard(radius, accent)
 
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun MedVaultHomeScreen(
     onVideos: () -> Unit, onQBank: () -> Unit,
@@ -792,6 +793,7 @@ fun MedVaultBottomBar(
         }
     }
 }
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun MedVaultOfflineScreen(
     downloadedLectures: List<DownloadedLecture>,
