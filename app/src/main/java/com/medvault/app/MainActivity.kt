@@ -2437,28 +2437,34 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
             messages = emptyList()
             busy = true
             hasMoreMessages = false
-            val sourceRepo = repo
-            if (sourceRepo == null) {
-                busy = false
-                error = "Video library is not ready yet. Try again."
-            } else {
-                sourceRepo.loadTopicMessagesProgressively(
-                    selected,
-                    shouldContinue = { state.isCurrentTopicRequest(requestId) },
-                    onPage = { page ->
-                        if (state.isCurrentTopicRequest(requestId)) messages = page
-                    },
-                    onComplete = { result ->
-                        if (state.isCurrentTopicRequest(requestId)) {
-                            busy = false
-                            result.onSuccess {
-                                messages = it
-                                state.cacheTopicMessages(cacheKey, it)
-                            }.onFailure { error = it.message }
+        }
+        val sourceRepo = repo
+        if (sourceRepo == null) {
+            busy = false
+            if (cachedMessages == null) error = "Video library is not ready yet. Try again."
+        } else {
+            // Render cached history immediately, then refresh quietly in the background.
+            sourceRepo.loadTopicMessagesProgressively(
+                selected,
+                shouldContinue = { state.isCurrentTopicRequest(requestId) },
+                onPage = { page ->
+                    if (state.isCurrentTopicRequest(requestId)) {
+                        messages = page
+                        if (page.isNotEmpty()) state.cacheTopicMessages(cacheKey, page)
+                    }
+                },
+                onComplete = { result ->
+                    if (state.isCurrentTopicRequest(requestId)) {
+                        busy = false
+                        result.onSuccess {
+                            messages = it
+                            state.cacheTopicMessages(cacheKey, it)
+                        }.onFailure {
+                            if (cachedMessages == null) error = it.message
                         }
                     }
-                )
-            }
+                }
+            )
         }
     }
 
