@@ -264,8 +264,11 @@ private fun PlayerWorkspaceAction(
     }
 }
 
-private fun saveTimestamps(prefs:android.content.SharedPreferences,id:String,items:List<Pair<Long,String>>){
-    prefs.edit().putString("timestamps:$id",items.joinToString("|"){"${it.first}::${it.second.replace("|"," ").replace("::",":")}"}).apply()
+private fun saveTimestamps(prefs: android.content.SharedPreferences, id: String, items: List<Pair<Long, String>>) {
+    val serialized = items.joinToString(separator = "|") { item ->
+        item.first.toString() + "::" + item.second.replace("|", " ").replace("::", ":")
+    }
+    prefs.edit().putString("timestamps:$id", serialized).apply()
 }
 private fun lectureNumber(title:String):Int?=
     Regex("(?i)(?:^|\\D)(\\d{1,3})(?=\\s*[.)\\-:]|\\s+[A-Za-z]|$)").find(title.trim())?.groupValues?.getOrNull(1)?.toIntOrNull()
