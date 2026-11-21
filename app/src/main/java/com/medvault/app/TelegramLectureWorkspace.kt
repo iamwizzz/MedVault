@@ -101,7 +101,7 @@ internal fun TelegramLectureWorkspace(
             Text("LECTURE ${lectureNumber(lecture.title)?.toString() ?: (currentIndex+1).toString()} OF ${playlist.size.coerceAtLeast(1)}  •  ${formatWorkspaceDuration(lecture.durationSeconds)}",color=Color(0xFF8993A4),fontSize=11.sp,letterSpacing=0.35.sp)
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(Color(0xFF171C26)).padding(3.dp),horizontalArrangement=Arrangement.spacedBy(3.dp)){
             listOf("Up Next (${playlist.size})","Timestamps (${timestamps.size})").forEachIndexed{index,label->
-                Surface(Modifier.weight(1f).height(36.dp).clickable{selectedTab=index},shape=RoundedCornerShape(10.dp),color=if(selectedTab==index)Color(0xFF303A4C)else Color.Transparent){
+                Surface(Modifier.weight(1f).height(36.dp).iosPressable(scaleDown = 0.94f, hapticTick = true){selectedTab=index},shape=RoundedCornerShape(10.dp),color=if(selectedTab==index)Color(0xFF303A4C)else Color.Transparent){
                     Box(contentAlignment=Alignment.Center){Text(label,color=if(selectedTab==index)Color.White else Color(0xFF929CAE),fontSize=12.sp,fontWeight=if(selectedTab==index)FontWeight.SemiBold else FontWeight.Medium)}
                 }
             }
@@ -109,7 +109,7 @@ internal fun TelegramLectureWorkspace(
         }
         if(selectedTab==1){
             Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
-                Surface(Modifier.align(Alignment.Start).clickable{pendingTime=player.currentPosition.coerceAtLeast(0L);timestampTitle="";showDialog=true;context.findActivity()?.window?.decorView?.let{MedVaultHaptics.perform(it,MedVaultHaptics.Kind.LIGHT)}},shape=RoundedCornerShape(10.dp),color=Color(0xFF1D2A3D),border=androidx.compose.foundation.BorderStroke(1.dp,Color(0xFF344A69))){
+                Surface(Modifier.align(Alignment.Start).iosPressable(scaleDown = 0.94f){pendingTime=player.currentPosition.coerceAtLeast(0L);timestampTitle="";showDialog=true},shape=RoundedCornerShape(10.dp),color=Color(0xFF1D2A3D),border=androidx.compose.foundation.BorderStroke(1.dp,Color(0xFF344A69))){
                     Text("+ Add at current time",Modifier.padding(horizontal=12.dp,vertical=9.dp),color=Color(0xFF9DBEFF),fontSize=12.sp,fontWeight=FontWeight.SemiBold)
                 }
                 if(timestamps.isEmpty())Text("No timestamps yet",color=Color(0xFF7F8999),fontSize=12.sp,modifier=Modifier.padding(vertical=14.dp))
@@ -138,7 +138,7 @@ internal fun TelegramLectureWorkspace(
                         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp))
                             .background(if(current)Color(0xFF1C2737)else Color(0xFF141922))
                             .border(if(current) 1.4.dp else 0.6.dp, if(current) Color(0xFF86B8FF) else Color.White.copy(alpha = 0.045f), RoundedCornerShape(15.dp))
-                            .clickable(enabled=!current){onSelectLecture(item)}.padding(8.dp),
+                            .iosPressable(scaleDown = 0.985f){if(!current)onSelectLecture(item)}.padding(8.dp),
                             verticalAlignment=Alignment.CenterVertically){
                             Box(Modifier.width(108.dp).height(61.dp).clip(RoundedCornerShape(9.dp)).background(Color(0xFF252D3A)),
                                 contentAlignment=Alignment.Center){
