@@ -346,6 +346,7 @@ class TelegramDocumentLibraryState {
     val allDocumentsCache = mutableMapOf<MedVaultEdition, List<Pair<String, TelegramPdfDocument>>>()
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun TelegramDocumentLibraryScreen(
     edition: MedVaultEdition,
@@ -491,7 +492,7 @@ fun TelegramDocumentLibraryScreen(
 
     BackHandler(enabled = selectedTopic != null) { selectedTopic = null; documents = emptyList(); documentSearch = "" }
 
-    Column(Modifier.fillMaxSize().ambientObsidianCanvas().padding(horizontal = 16.dp, vertical = 12.dp),
+    Column(Modifier.fillMaxSize().ambientObsidianCanvas().windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout)).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { if (selectedTopic != null) { selectedTopic = null; documents = emptyList(); documentSearch = "" } else onBack() }) {
