@@ -60,16 +60,16 @@ class TelegramLibraryRepository(context: Context, private val auth: TelegramAuth
         requestWithTimeout(TdApi.GetChats(TdApi.ChatListMain(), 200)) { result ->
             if (result is TdApi.Error) {
                 callback(Result.failure(IllegalStateException(result.message)))
-                return@sendRequest
+                return@requestWithTimeout
             }
             if (result !is TdApi.Chats) {
                 callback(Result.failure(IllegalStateException("TDLib did not return the chat list.")))
-                return@sendRequest
+                return@requestWithTimeout
             }
             val chatIds = result.chatIds.distinct()
             if (chatIds.isEmpty()) {
                 callback(Result.success(emptyList()))
-                return@sendRequest
+                return@requestWithTimeout
             }
             val candidates = Collections.synchronizedList(mutableListOf<TelegramSourceCandidate>())
             val remaining = AtomicInteger(chatIds.size)
@@ -127,11 +127,11 @@ class TelegramLibraryRepository(context: Context, private val auth: TelegramAuth
             requestWithTimeout(TdApi.GetForumTopics(chatId, "", offsetDate, offsetMessageId, offsetThreadId, 100)) { result ->
                 if (result is TdApi.Error) {
                     callback(Result.failure(IllegalStateException(result.message)))
-                    return@sendRequest
+                    return@requestWithTimeout
                 }
                 if (result !is TdApi.ForumTopics) {
                     callback(Result.failure(IllegalStateException("TDLib did not return forum topics.")))
-                    return@sendRequest
+                    return@requestWithTimeout
                 }
                 val topicPage = result.topics
                 topicPage.forEach { item ->
