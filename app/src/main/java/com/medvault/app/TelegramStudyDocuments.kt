@@ -488,6 +488,12 @@ fun TelegramDocumentLibraryScreen(
                 }
             }
         } else if (selectedTopic == null && documentSearch.isBlank()) {
+            if (error != null) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(error.orEmpty(), Modifier.weight(1f), color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                    TextButton(onClick = { retryGeneration++ }) { Text("Retry") }
+                }
+            }
             LazyColumn(state = documentListState, verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 104.dp)) {
                 items(topics, key = { it.topicId }) { topic ->
                     Card(
