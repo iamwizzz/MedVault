@@ -12,6 +12,7 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ConcurrentLinkedQueue
 
 /**
  * Owns one TDLib client and the Telegram authorization lifecycle.
@@ -59,6 +60,15 @@ class TelegramAuthManager private constructor(
     private val filesDirectory = appContext.getDir("telegram-files", Context.MODE_PRIVATE).absolutePath
     @Volatile private var client: Client? = null
     private val updateListeners = CopyOnWriteArrayList<(TdApi.Object) -> Unit>()
+    private val pendingRequests = ConcurrentLinkedQueue<Pair<TdApi.Function<*>, (TdApi.Object) -> Unit>>()
+
+    private fun drainPendingRequests() {
+        val active = client ?: return
+        while (currentState is State.Ready) {
+            val pending = pendingRequests.poll() ?: break
+            active.send(pending.first) { result -> pending.second(result) }
+        }
+    }
 
     fun addUpdateListener(listener: (TdApi.Object) -> Unit) { updateListeners.add(listener) }
     fun removeUpdateListener(listener: (TdApi.Object) -> Unit) { updateListeners.remove(listener) }
@@ -70,11 +80,18 @@ class TelegramAuthManager private constructor(
      */
     fun sendRequest(request: TdApi.Function<*>, callback: (TdApi.Object) -> Unit) {
         val active = client
-        if (active == null) {
-            callback(TdApi.Error(500, "Telegram client is not running."))
+        if (active != null && currentState is State.Ready) {
+            active.send(request) { result -> callback(result) }
             return
         }
-        active.send(request) { result -> callback(result) }
+        when (currentState) {
+            State.Starting, State.WaitingForPhone, State.WaitingForCode, State.WaitingForPassword -> {
+                pendingRequests.add(request to callback)
+            }
+            is State.Failed -> callback(TdApi.Error(503, (currentState as State.Failed).message))
+            State.Closed -> callback(TdApi.Error(503, "Telegram client is closed. Reconnect and retry."))
+            is State.Ready -> callback(TdApi.Error(503, "Telegram client is not ready. Retry this request."))
+        }
     }
 
     @Synchronized
@@ -178,7 +195,10 @@ class TelegramAuthManager private constructor(
             is TdApi.AuthorizationStateWaitPassword -> publish(State.WaitingForPassword)
             is TdApi.AuthorizationStateReady -> {
                 send(TdApi.GetMe()) { result ->
-                    if (result is TdApi.User) publish(State.Ready(result.id))
+                    if (result is TdApi.User) {
+                        publish(State.Ready(result.id))
+                        drainPendingRequests()
+                    }
                 }
             }
             is TdApi.AuthorizationStateLoggingOut -> publish(State.Starting)
