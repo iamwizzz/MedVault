@@ -1995,7 +1995,8 @@ private fun MedVaultRoot(
                     "updates" -> MedicalUpdatesScreen(onBack = onHome)
                     "player" -> {
                         if (selectedVideo != null && player != null) VideoScreen(selectedVideo, player, fullscreen, pipMode,
-                            onPlayerBack, onMinimizePlayer, onFullscreen, onPip, onProgress, selectedTelegramLecture, onPlayTelegramLecture, history)
+                            onPlayerBack, onMinimizePlayer, onFullscreen, onPip, onProgress, selectedTelegramLecture, onPlayTelegramLecture, history,
+                            activeEdition = activeEdition, onDownloadLecture = onDownloadTelegramLecture)
                         else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No video selected.", color = Color.White) }
                     }
                     "telegram_settings" -> TelegramSettingsScreen(onBack = onSettings, onConnect = onOpenTelegram, onManageGroups = onManageTelegramGroups)
@@ -3844,7 +3845,9 @@ private fun VideoScreen(
     onProgress: (Long, Long) -> Unit,
     lecture: TelegramLecture? = null,
     onSelectLecture: (TelegramLecture) -> Unit = {},
-    watchRecords: List<WatchRecord> = emptyList()
+    watchRecords: List<WatchRecord> = emptyList(),
+    activeEdition: MedVaultEdition = MedVaultEdition.M,
+    onDownloadLecture: (TelegramLecture) -> Unit = {}
 ) {
     val workspaceScroll = rememberScrollState()
     var playing by remember(player) { mutableStateOf(player.isPlaying) }
@@ -4040,7 +4043,9 @@ private fun VideoScreen(
                 player = player,
                 scrollState = workspaceScroll,
                 onSelectLecture = onSelectLecture,
-                watchRecords = watchRecords
+                watchRecords = watchRecords,
+                activeEdition = activeEdition,
+                onDownloadLecture = onDownloadLecture
             )
         }
     }
