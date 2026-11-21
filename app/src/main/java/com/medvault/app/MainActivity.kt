@@ -1972,8 +1972,9 @@ private fun MedVaultRoot(
                     "videos", "telegram_library" -> TelegramLibraryScreen(onBack = onHome, onConnect = onOpenTelegram,
                         onPlayLecture = onPlayTelegramLecture, onDownloadLecture = onDownloadTelegramLecture,
                         downloadedLectures = downloadedLectures, downloadWorkItems = downloadWorkItems,
-                        setupMode = false, onManageSources = onOpenStudySources,
-                        activeEdition = activeEdition, state = telegramLibraryState, progressRevision = telegramProgressRevision,
+                        setupMode = false, onManageSources = onOpenStudySources, onProfile = onSettings,
+                        activeEdition = activeEdition, onEditionChange = onEditionChange,
+                        state = telegramLibraryState, progressRevision = telegramProgressRevision,
                         onDeleteOffline = onDeleteOffline)
                     "telegram_setup" -> TelegramStudySourcesSettingsScreen(onBack = onHome, onConnectAccount = onOpenTelegram)
                     "qbank" -> TelegramDocumentLibraryScreen(MedVaultEdition.QBANK, onHome, onOpenPdf, onOpenStudySources, onOpenTelegram, activeEdition = activeEdition, onOpenPractice = onOpenPractice, state = qbankLibraryState)
@@ -2331,7 +2332,7 @@ private class TelegramLibraryScreenState {
 }
 
 @Composable
-private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onPlayLecture: (TelegramLecture) -> Unit, onDownloadLecture: (TelegramLecture) -> Unit, downloadedLectures: List<DownloadedLecture>, downloadWorkItems: List<WorkInfo>, setupMode: Boolean, onManageSources: () -> Unit = {}, activeEdition: MedVaultEdition, state: TelegramLibraryScreenState, progressRevision: Int, onDeleteOffline: (DownloadedLecture) -> Unit) {
+private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onPlayLecture: (TelegramLecture) -> Unit, onDownloadLecture: (TelegramLecture) -> Unit, downloadedLectures: List<DownloadedLecture>, downloadWorkItems: List<WorkInfo>, setupMode: Boolean, onManageSources: () -> Unit = {}, onProfile: () -> Unit = onManageSources, activeEdition: MedVaultEdition, onEditionChange: (MedVaultEdition) -> Unit, state: TelegramLibraryScreenState, progressRevision: Int, onDeleteOffline: (DownloadedLecture) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     DisposableEffect(state) {
         onDispose { state.cancelTopicRequest() }
