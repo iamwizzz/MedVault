@@ -179,7 +179,7 @@ fun TelegramStudySourcesSettingsScreen(onBack: () -> Unit, onConnectAccount: () 
         auth.start()
         repo = TelegramLibraryRepository(context, auth)
     }
-    Column(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF0B1428), Color(0xFF080B12), Color(0xFF100B1B)))).padding(horizontal = 18.dp, vertical = 22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxSize().ambientObsidianCanvas().padding(horizontal = 16.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back") }
             Column(Modifier.weight(1f)) {
@@ -198,7 +198,7 @@ fun TelegramStudySourcesSettingsScreen(onBack: () -> Unit, onConnectAccount: () 
                         colors = CardDefaults.cardColors(containerColor = Color.Transparent),
                         shape = RoundedCornerShape(18.dp),
                         border = null,
-                        modifier = Modifier.fillMaxWidth().liquidPanel(if (target == role) StudyAccent else StudyMuted, 18.dp)
+                        modifier = Modifier.fillMaxWidth().liquidGlassCard(18.dp, if (target == role) StudyAccent else StudyMuted)
                             .medVaultClickable { target = role }
                     ) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -239,7 +239,7 @@ fun TelegramStudySourcesSettingsScreen(onBack: () -> Unit, onConnectAccount: () 
                             colors = CardDefaults.cardColors(containerColor = Color.Transparent),
                             shape = RoundedCornerShape(18.dp),
                             border = null,
-                            modifier = Modifier.fillMaxWidth().liquidPanel(StudyAccent, 18.dp)
+                            modifier = Modifier.fillMaxWidth().liquidGlassCard(22.dp, StudyAccent)
                         ) {
                             Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(group.title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
@@ -390,7 +390,7 @@ fun TelegramDocumentLibraryScreen(
 
     BackHandler(enabled = selectedTopic != null) { selectedTopic = null; documents = emptyList(); documentSearch = "" }
 
-    Column(Modifier.fillMaxSize().background(MedVaultIOS.bgCanvas).padding(horizontal = 16.dp, vertical = 12.dp),
+    Column(Modifier.fillMaxSize().ambientObsidianCanvas().padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         IosLargeTitleHeader(
             title = if (edition == MedVaultEdition.QBANK) "QBank Vault" else "Notes Vault",
@@ -438,9 +438,9 @@ fun TelegramDocumentLibraryScreen(
             Button(onClick = onConnectAccount) { Text("Connect account") }
         } else if (repo?.selectedChatId(sourceEdition) == null) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = MedVaultIOS.bgSurfacePrimary),
-                shape = RoundedCornerShape(18.dp),
-                border = androidx.compose.foundation.BorderStroke(0.75.dp, MedVaultIOS.borderHairline)
+                modifier = Modifier.fillMaxWidth().liquidGlassCard(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                shape = RoundedCornerShape(18.dp), border = null
             ) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                     Text("No source group configured for ${when (sourceEdition) {
@@ -456,7 +456,7 @@ fun TelegramDocumentLibraryScreen(
             LazyColumn(state = documentListState, verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 104.dp)) {
                 items(topics, key = { it.topicId }) { topic ->
                     Card(
-                        Modifier.fillMaxWidth().medVaultClickable {
+                        Modifier.fillMaxWidth().liquidGlassCard(18.dp).medVaultClickable {
                             selectedTopic = topic
                             documentSearch = ""
                             documents = emptyList()
@@ -510,9 +510,9 @@ fun TelegramDocumentLibraryScreen(
                     val local = TelegramPdfStore.localFile(context, sourceEdition, document)
                     val isDownloaded = localFileRevision >= 0 && local.isFile
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = MedVaultIOS.bgSurfacePrimary),
-                        shape = RoundedCornerShape(18.dp),
-                        border = androidx.compose.foundation.BorderStroke(0.75.dp, MedVaultIOS.borderHairline)
+                        modifier = Modifier.fillMaxWidth().liquidGlassCard(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                        shape = RoundedCornerShape(18.dp), border = null
                     ) {
                         Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
