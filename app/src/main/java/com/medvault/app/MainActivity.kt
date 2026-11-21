@@ -2904,7 +2904,12 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                 targetTopic?.let { selected -> messages.mapNotNull { TelegramLecture.fromMessage(selected.chatId, selected.topicId, it) } }
                     .orEmpty().distinctBy { it.stableId }.sortedBy { it.messageId }
             }
-            error?.let { Text(it, color = Color(0xFFFF8A80)) }
+            error?.let { message ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(message, Modifier.weight(1f), color = Color(0xFFFF8A80), fontSize = 12.sp)
+                    TextButton(onClick = { topic?.let(openTopic) }) { Text("Retry") }
+                }
+            }
             val filteredLectures = remember(lectures, topicSearch) {
                 val query = topicSearch.trim()
                 if (query.isEmpty()) lectures
@@ -2917,7 +2922,8 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                 Text("LECTURES", color = Color(0xFF9299AA), fontSize = 11.sp,
                     fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                 Spacer(Modifier.weight(1f))
-                Text("${filteredLectures.size} loaded", color = Color(0xFF9299AA), fontSize = 11.sp)
+                if (!busy && error == null) Text("${filteredLectures.size} lectures", color = Color(0xFF9299AA), fontSize = 11.sp)
+                else if (busy) Text("Loading…", color = Color(0xFF9299AA), fontSize = 11.sp)
             }
             LazyColumn(state = libraryListState, modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(0.dp),
@@ -3054,7 +3060,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                         thickness = 0.7.dp
                     )
                 }
-                if (filteredLectures.isEmpty() && !busy) {
+                if (filteredLectures.isEmpty() && !busy && error == null) {
                     item {
                         Text(
                             if (topicSearch.isNotBlank()) "No lectures match this search."
