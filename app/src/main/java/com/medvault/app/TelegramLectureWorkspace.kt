@@ -242,6 +242,7 @@ internal fun TelegramLectureWorkspace(
         dismissButton={TextButton(onClick={showDialog=false}){Text("Cancel")}}
     )
 }
+}
 @Composable
 private fun PlayerWorkspaceAction(
     label: String,
