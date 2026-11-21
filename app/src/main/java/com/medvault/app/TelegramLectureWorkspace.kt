@@ -152,7 +152,22 @@ internal fun TelegramLectureWorkspace(
                 }
             }
         } else {
-        Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                .background(Color(0xFF141922))
+                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
+                .padding(13.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("UP NEXT", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text("${playlist.size} lectures in this subject", color = Color(0xFF8993A4), fontSize = 10.sp)
+                }
+                Text("Auto-play", color = Color(0xFFB8C2D4), fontSize = 11.sp)
+                Switch(checked = autoPlay, onCheckedChange = { autoPlay = it })
+            }
+            Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
             when{
                 loading->Column(verticalArrangement=Arrangement.spacedBy(10.dp)){ repeat(4) { SkeletonBox(Modifier.fillMaxWidth().height(78.dp), cornerRadius = 18.dp) } }
                 error!=null->Text("Unable to load this playlist. Check Telegram connection and retry.",color=Color(0xFF8E8E93),fontSize=13.sp)
@@ -216,6 +231,28 @@ internal fun TelegramLectureWorkspace(
         dismissButton={TextButton(onClick={showDialog=false}){Text("Cancel")}}
     )
 }
+@Composable
+private fun PlayerWorkspaceAction(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = modifier.height(68.dp).liquidGlassCard(14.dp, accent)
+            .iosPressable(scaleDown = 0.94f, onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFF171C26)
+    ) {
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Icon(icon, null, tint = accent, modifier = Modifier.size(20.dp))
+            Text(label, color = Color.White, fontSize = 10.sp, maxLines = 1)
+        }
+    }
+}
+
 private fun saveTimestamps(prefs:android.content.SharedPreferences,id:String,items:List<Pair<Long,String>>){
     prefs.edit().putString("timestamps:$id",items.joinToString("|"){"${it.first}::${it.second.replace("|"," ").replace("::",":")}"}).apply()
 }
