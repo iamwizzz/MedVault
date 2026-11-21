@@ -246,7 +246,7 @@ private fun PlayerWorkspaceAction(
         color = Color(0xFF171C26)
     ) {
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Icon(icon, null, tint = accent, modifier = Modifier.size(20.dp))
             Text(label, color = Color.White, fontSize = 10.sp, maxLines = 1)
         }
