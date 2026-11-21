@@ -4,6 +4,12 @@ import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -72,8 +78,16 @@ fun Modifier.medVaultClickable(
     onClick: () -> Unit
 ): Modifier = composed {
     val view = LocalView.current
-    clickable(enabled = enabled) {
-        MedVaultHaptics.perform(view, kind)
-        onClick()
-    }
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.97f else 1f,
+        animationSpec = if (pressed) tween(100) else spring(dampingRatio = 0.85f, stiffness = 350f),
+        label = "medvault_press_scale"
+    )
+    graphicsLayer { scaleX = scale; scaleY = scale }
+        .clickable(interactionSource = source, indication = null, enabled = enabled) {
+            MedVaultHaptics.perform(view, kind)
+            onClick()
+        }
 }

@@ -448,7 +448,7 @@ fun TelegramDocumentLibraryScreen(
                 }
             }
         } else if (selectedTopic == null && documentSearch.isBlank()) {
-            LazyColumn(state = documentListState, verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
+            LazyColumn(state = documentListState, verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 104.dp)) {
                 items(topics, key = { it.topicId }) { topic ->
                     Card(
                         Modifier.fillMaxWidth().medVaultClickable {
@@ -478,6 +478,9 @@ fun TelegramDocumentLibraryScreen(
                         }
                     }
                 }
+                if (topics.isEmpty() && busy) {
+                    items(5) { SkeletonBox(Modifier.fillMaxWidth().height(64.dp), cornerRadius = 18.dp) }
+                }
                 if (topics.isEmpty() && !busy) item { Text("No topics found in this source group.", color = StudyMuted) }
             }
         } else {
@@ -497,7 +500,7 @@ fun TelegramDocumentLibraryScreen(
                 Spacer(Modifier.weight(1f))
                 Text(if (allDocumentsLoading) "Searching…" else "${visibleDocuments.size} files", color = StudyMuted, fontSize = 11.sp)
             }
-            LazyColumn(state = documentListState, verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 112.dp)) {
+            LazyColumn(state = documentListState, verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 104.dp)) {
                 items(visibleDocuments, key = { it.stableId }) { document ->
                     val local = TelegramPdfStore.localFile(context, sourceEdition, document)
                     val isDownloaded = localFileRevision >= 0 && local.isFile
@@ -576,13 +579,8 @@ fun TelegramDocumentLibraryScreen(
                         color = StudyMuted, fontSize = 13.sp,
                         modifier = Modifier.fillMaxWidth().padding(vertical = 22.dp))
                 }
-                if (visibleDocuments.isEmpty() && allDocumentsLoading) item {
-                    Row(Modifier.fillMaxWidth().padding(vertical = 22.dp), horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = StudyAccent)
-                        Spacer(Modifier.width(9.dp))
-                        Text("Searching this library…", color = StudyMuted, fontSize = 12.sp)
-                    }
+                if (visibleDocuments.isEmpty() && allDocumentsLoading) {
+                    items(4) { SkeletonBox(Modifier.fillMaxWidth().height(112.dp), cornerRadius = 18.dp) }
                 }
             }
         }

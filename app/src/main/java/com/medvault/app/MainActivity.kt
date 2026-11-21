@@ -1937,7 +1937,7 @@ private fun MedVaultRoot(
     Column(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF0B1428), Color(0xFF080B12), Color(0xFF100B1B))))) {
         AnimatedContent(
             targetState = screen,
-            modifier = Modifier.weight(1f).fillMaxWidth().padding(bottom = if (screen in mainTabs) 112.dp else 0.dp).nestedScroll(dockScrollConnection),
+            modifier = Modifier.weight(1f).fillMaxWidth().padding(bottom = 0.dp).nestedScroll(dockScrollConnection),
             transitionSpec = {
                 if (initialState == "player" || targetState == "player") EnterTransition.None togetherWith ExitTransition.None
                 else (fadeIn(animationSpec = LiquidMotion.FadeIn) +
@@ -2549,7 +2549,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
             error?.let { Text(it, color = Color(0xFFFF8A80), fontSize = 12.sp) }
             if (groups.isNotEmpty()) {
                 Text("FORUM GROUPS", color = AppAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                LazyColumn(state = libraryListState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 112.dp)) {
+                LazyColumn(state = libraryListState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 104.dp)) {
                     items(groups, key = { it.chatId }) { group ->
                         Card(colors = CardDefaults.cardColors(containerColor = AppPanel)) {
                             Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2889,17 +2889,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                     }
                 }
                 if (filteredLectures.isEmpty() && busy) {
-                    item {
-                        Row(
-                            Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color(0xFFB18CFF))
-                            Spacer(Modifier.width(10.dp))
-                            Text("Loading lectures…", color = Color(0xFF9299AA), fontSize = 13.sp)
-                        }
-                    }
+                    items(5) { SkeletonBox(Modifier.fillMaxWidth().height(92.dp), cornerRadius = 18.dp) }
                 }
             }
 
@@ -3954,7 +3944,7 @@ private fun VideoScreen(
                     }
                     if(settingsExpanded) Column(Modifier.align(Alignment.BottomEnd).padding(end=safe,bottom=if(fullscreen)82.dp else 66.dp).width(112.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xF21B202A)).border(1.dp,Color.White.copy(alpha=0.12f),RoundedCornerShape(12.dp)).padding(5.dp)){
                         listOf(0.5f,1f,1.5f,2f).forEach{rate->
-                            Row(Modifier.fillMaxWidth().height(32.dp).clip(RoundedCornerShape(8.dp)).background(if(speed==rate)Color.White.copy(alpha=0.10f)else Color.Transparent).clickable{speed=rate;player.setPlaybackSpeed(rate);settingsExpanded=false}.padding(horizontal=9.dp),verticalAlignment=Alignment.CenterVertically){
+                            Row(Modifier.fillMaxWidth().height(32.dp).clip(RoundedCornerShape(8.dp)).background(if(speed==rate)Color.White.copy(alpha=0.10f)else Color.Transparent).clickable{speed=rate;player.setPlaybackSpeed(rate);MedVaultHaptics.perform(hapticView, MedVaultHaptics.Kind.SELECTION);settingsExpanded=false}.padding(horizontal=9.dp),verticalAlignment=Alignment.CenterVertically){
                                 Text(String.format(java.util.Locale.US,"%.1fx",rate),color=Color.White,fontSize=12.sp);Spacer(Modifier.weight(1f));if(speed==rate)Icon(Icons.Default.Check,null,tint=Color(0xFF8EBBFF),modifier=Modifier.size(14.dp))
                             }
                         }

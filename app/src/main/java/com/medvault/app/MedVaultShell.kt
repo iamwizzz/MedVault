@@ -220,7 +220,7 @@ fun MedVaultHomeScreen(
         LazyColumn(
             state = homeListState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 104.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
             item {
@@ -529,9 +529,9 @@ fun MedVaultBottomBarHost(
 ) {
     val context = LocalContext.current
     val density = androidx.compose.ui.platform.LocalDensity.current
-    val dockHeight = if (compact) 50.dp else 62.dp
+    val dockHeight = 64.dp
     val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val windowHeightPx = with(density) { (dockHeight + 24.dp + bottomInset).roundToPx() }
+    val windowHeightPx = with(density) { (dockHeight + 12.dp + bottomInset).roundToPx() }
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         Dialog(
@@ -557,7 +557,7 @@ fun MedVaultBottomBarHost(
                     if (blurEnabled) {
                         window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
                         window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                        window.setBackgroundBlurRadius(72)
+                        window.setBackgroundBlurRadius(with(density) { 24.dp.roundToPx() })
                         window.setDimAmount(0.10f)
                     } else {
                         window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
@@ -576,7 +576,7 @@ fun MedVaultBottomBarHost(
             }
 
             Box(
-                Modifier.fillMaxWidth().height(dockHeight + 24.dp + bottomInset),
+                Modifier.fillMaxWidth().height(dockHeight + 12.dp + bottomInset),
                 contentAlignment = Alignment.BottomCenter
             ) {
                 MedVaultBottomBar(
@@ -618,479 +618,60 @@ fun MedVaultBottomBar(
     )
     val actions = listOf(onHome, onVideos, onQBank, onOffline)
     val selectedIndex = items.indexOfFirst { it.first == selected }.coerceAtLeast(0)
-    val latestActions by rememberUpdatedState(actions)
-
-    val hapticView = LocalView.current
     val context = LocalContext.current
     val density = androidx.compose.ui.platform.LocalDensity.current
-    val activity = remember(context) { context.findActivity() }
-    var backdropBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var backdropRect by remember { mutableStateOf<Rect?>(null) }
-    var backdropOffset by remember { mutableStateOf(Offset.Zero) }
-    val backdropCapture = remember(activity) {
-        activity?.let { owner ->
-            DockBackdropCapture(owner.window) { fresh ->
-                backdropBitmap?.takeIf { it !== fresh }?.recycle()
-                backdropBitmap = fresh
-            }
-        }
-    }
-    DisposableEffect(backdropCapture) {
-        onDispose {
-            backdropCapture?.close()
-            backdropBitmap?.recycle()
-            backdropBitmap = null
-        }
-    }
-    val latestBackdropRect by rememberUpdatedState(backdropRect)
-    val backdropShader = remember(backdropBitmap) {
-        backdropBitmap?.let {
-            BitmapShader(it, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-        }
-    }
-    val runtimeLensShader = remember {
-        if (Build.VERSION.SDK_INT >= 33) {
-            RuntimeShader(LiquidDockShaders.REFRACTIVE_LENS)
-        } else null
-    }
-    val lensPaint = remember { AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG) }
-
-    val dockHeight = if (compact) 50.dp else 62.dp
-    val dockHeightPx = with(density) { dockHeight.toPx() }
-    val baseIndicatorHeightPx = with(density) {
-        (if (compact) 42.dp else 52.dp).toPx()
-    }
-    val dockInnerPadding = 5.dp
-    val horizontalInsetPx = with(density) { dockInnerPadding.toPx() }
-    val dockShape = RoundedCornerShape(50)
-
-    var dockWidthPx by remember { mutableIntStateOf(0) }
-    var rowWidthPx by remember { mutableIntStateOf(0) }
-    var centerInitialized by remember { mutableStateOf(false) }
-    var isPressed by remember { mutableStateOf(false) }
-    var isDragging by remember { mutableStateOf(false) }
-    var isIndicatorAnimating by remember { mutableStateOf(false) }
-    var optimisticSelectedIndex by remember { mutableIntStateOf(selectedIndex) }
-    var velocityStretchInput by remember { mutableFloatStateOf(0f) }
-
-    // The sole horizontal position source for rendering, tab optics and touch.
-    val indicatorCenterX = remember { Animatable(0f) }
-
-    // Pointer input emits conflated commands; one actor owns every Animatable mutation.
-    // This avoids restricted-suspension violations and prevents one coroutine per drag frame.
-    val motionCommands = remember { Channel<DockMotionCommand>(Channel.CONFLATED) }
-    val latestRowWidthPx by rememberUpdatedState(rowWidthPx)
-    val latestHorizontalInsetPx by rememberUpdatedState(horizontalInsetPx)
-
-    LaunchedEffect(motionCommands, indicatorCenterX) {
-        motionCommands.receiveAsFlow().collectLatest { command ->
-            when (command) {
-                is DockMotionCommand.DragTo -> {
-                    indicatorCenterX.snapTo(command.centerX)
-                }
-                is DockMotionCommand.Release -> {
-                    try {
-                        // Keep the lens locked to the final pointer coordinate before settling.
-                        indicatorCenterX.snapTo(command.releaseCenterX)
-                        indicatorCenterX.animateTo(
-                            command.targetCenterX,
-                            animationSpec = spring(dampingRatio = 0.96f, stiffness = 420f)
-                        )
-                    } finally {
-                        isIndicatorAnimating = false
-                        velocityStretchInput = 0f
-                    }
-                }
-                is DockMotionCommand.Cancel -> {
-                    try {
-                        indicatorCenterX.animateTo(
-                            command.targetCenterX,
-                            animationSpec = spring(dampingRatio = 0.98f, stiffness = 400f)
-                        )
-                    } finally {
-                        isIndicatorAnimating = false
-                        velocityStretchInput = 0f
-                    }
-                }
-            }
-        }
-    }
-
-    DisposableEffect(motionCommands) {
-        onDispose { motionCommands.close() }
-    }
-
-    // Keep animation State objects, and read their values only in draw/layer scopes.
-    val dockPhase = resolveDockPhase(
-        isPressed = isPressed,
-        isDragging = isDragging,
-        isAnimating = isIndicatorAnimating || indicatorCenterX.isRunning
+    val pillPosition by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f),
+        label = "dock_active_pill_position"
     )
-    val dropletTarget = when (dockPhase) {
-        DockPhase.Pressed, DockPhase.Dragging -> 1f
-        DockPhase.Travelling, DockPhase.Settling -> 0.65f
-        DockPhase.Idle -> 0f
-    }
-    val dropletProgressState = animateFloatAsState(
-        targetValue = dropletTarget,
-        animationSpec = if (dropletTarget == 0f) {
-            spring(dampingRatio = 0.98f, stiffness = 400f)
-        } else {
-            spring(dampingRatio = 0.72f, stiffness = 500f)
-        },
-        label = "dockDropletProgress"
-    )
-    val velocityMotionState = animateFloatAsState(
-        targetValue = (velocityStretchInput / 2400f).coerceIn(-1f, 1f),
-        animationSpec = spring(dampingRatio = 0.92f, stiffness = 850f),
-        label = "dockSignedVelocity"
-    )
-
-    fun tabCenterX(index: Int): Float {
-        val slotWidth = rowWidthPx / items.size.toFloat()
-        return horizontalInsetPx + slotWidth * (index + 0.5f)
-    }
-
-    fun nearestTabIndex(positionX: Float): Int {
-        return items.indices.minByOrNull { kotlin.math.abs(positionX - tabCenterX(it)) } ?: 0
-    }
-
-    LaunchedEffect(
-        selectedIndex,
-        dockWidthPx,
-        rowWidthPx,
-        isDragging,
-        isIndicatorAnimating
-    ) {
-        if (dockWidthPx <= 0 || rowWidthPx <= 0) return@LaunchedEffect
-
-        val externalTarget = tabCenterX(selectedIndex)
-        if (!centerInitialized) {
-            indicatorCenterX.snapTo(externalTarget)
-            centerInitialized = true
-            optimisticSelectedIndex = selectedIndex
-            return@LaunchedEffect
-        }
-
-        // Parent navigation changes must never interrupt an active finger or release spring.
-        if (isDragging || isIndicatorAnimating) return@LaunchedEffect
-
-        if (kotlin.math.abs(indicatorCenterX.targetValue - externalTarget) >= 1f) {
-            indicatorCenterX.animateTo(
-                externalTarget,
-                animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f)
-            )
-        }
-        optimisticSelectedIndex = selectedIndex
-    }
-
+    val dockShape = RoundedCornerShape(32.dp)
     Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(start = 12.dp, end = 12.dp, bottom = 24.dp)
-            .height(dockHeight)
-            .onSizeChanged { dockWidthPx = it.width }
-            .onGloballyPositioned { coordinates ->
-                val owner = activity
-                if (owner != null) {
-                    val screenOrigin = coordinates.localToScreen(Offset.Zero)
-                    val windowOrigin = IntArray(2)
-                    owner.window.decorView.getLocationOnScreen(windowOrigin)
-                    val left=(screenOrigin.x-windowOrigin[0]).toInt()
-                    val top=(screenOrigin.y-windowOrigin[1]).toInt()
-                    val margin=with(density){14.dp.roundToPx()}
-                    val rect=Rect(left.coerceAtLeast(0),(top-margin).coerceAtLeast(0),
-                        (left+coordinates.size.width).coerceAtMost(owner.window.decorView.width),
-                        (top+coordinates.size.height+margin).coerceAtMost(owner.window.decorView.height))
-                    val offset=Offset((left-rect.left).toFloat(),(top-rect.top).toFloat())
-                    if(rect.width()>0&&rect.height()>0&&(backdropRect!=rect||backdropOffset!=offset)){
-                        backdropRect=rect;backdropOffset=offset;backdropCapture?.capture(rect)
-                    }
-                }
-            },
+        Modifier.fillMaxWidth().navigationBarsPadding()
+            .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+            .height(64.dp),
         contentAlignment = Alignment.Center
     ) {
-        Box(Modifier.fillMaxSize()) {
-            // Static dock material. Blur-behind is provided by the Android dialog window.
+        BoxWithConstraints(
+            Modifier.fillMaxSize()
+                .shadow(12.dp, dockShape, clip = false,
+                    ambientColor = Color.Black.copy(alpha = 0.45f),
+                    spotColor = Color.Black.copy(alpha = 0.45f))
+                .clip(dockShape)
+                .background(Color(0xF51C1C1E))
+                .border(1.dp, Color.White.copy(alpha = 0.12f), dockShape)
+        ) {
+            val slotWidth = maxWidth / items.size
             Box(
-                Modifier
-                    .fillMaxSize()
-                    .shadow(16.dp, dockShape, clip = false)
-                    .clip(dockShape)
-                    .background(Color(0xFF101722).copy(alpha = 0.88f))
-                    .border(
-                        androidx.compose.foundation.BorderStroke(
-                            1.25.dp,
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.40f),
-                                    Color.White.copy(alpha = 0.08f)
-                                ),
-                                start = Offset.Zero,
-                                end = Offset(
-                                    dockWidthPx.toFloat(),
-                                    dockHeightPx
-                                )
-                            )
-                        ),
-                        dockShape
+                Modifier.offset {
+                    IntOffset(
+                        with(density) { (slotWidth * pillPosition + 4.dp).roundToPx() },
+                        with(density) { 8.dp.roundToPx() }
                     )
+                }.width(slotWidth - 8.dp).height(48.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Color.White.copy(alpha = 0.14f))
             )
-
-            // Lens drawing reads animated snapshot values inside the draw scope,
-            // keeping frame-by-frame animation work out of the parent composition.
-            val activeLensPath=remember{Path()}
-            Canvas(
-                Modifier
-                    .fillMaxWidth()
-                    .requiredHeight(dockHeight * 1.15f)
-                    .align(Alignment.Center)
-            ){
-                val progress=dropletProgressState.value
-                val velocity=velocityMotionState.value
-                val deform=LiquidMotionPhysics.deformation(velocity)
-                val g=calculateLiquidDockGeometry(size.width,rowWidthPx.toFloat(),dockHeightPx,baseIndicatorHeightPx,horizontalInsetPx,indicatorCenterX.value,progress,velocity)
-                val topLeft=g.topLeft
-                if(progress<=0.001f){
-                    drawRoundRect(Color.Black.copy(alpha=0.46f),topLeft,g.size,g.cornerRadius)
-                    val inset=0.375.dp.toPx();val h=(g.heightPx-inset*2f).coerceAtLeast(0f)
-                    drawRoundRect(Color.White.copy(alpha=0.12f),Offset(topLeft.x+inset,topLeft.y+inset),
-                        androidx.compose.ui.geometry.Size((g.widthPx-inset*2f).coerceAtLeast(0f),h),
-                        CornerRadius(h/2f,h/2f),style=Stroke(0.75.dp.toPx()))
-                }else{
-                    LiquidDockShape.updatePath(activeLensPath,g.centerX,g.centerY,g.widthPx,g.heightPx,deform.direction,deform.trailingBias*progress)
-                    if(Build.VERSION.SDK_INT>=33&&backdropShader!=null&&runtimeLensShader!=null){
-                        runtimeLensShader.setInputShader("uBackdrop",backdropShader)
-                        runtimeLensShader.setFloatUniform("uLensCenter",g.centerX,g.centerY)
-                        runtimeLensShader.setFloatUniform("uHalfSize",g.widthPx/2f,g.heightPx/2f)
-                        runtimeLensShader.setFloatUniform("uBackdropOffset",backdropOffset.x,backdropOffset.y)
-                        runtimeLensShader.setFloatUniform("uProgress",progress)
-                        runtimeLensShader.setFloatUniform("uDirection",deform.direction)
-                        runtimeLensShader.setFloatUniform("uTrailing",deform.trailingBias*progress)
-                        runtimeLensShader.setFloatUniform("uRefraction",with(density){(1.8.dp+3.6.dp*deform.speed).toPx()})
-                        runtimeLensShader.setFloatUniform("uChromatic",with(density){(0.55.dp+1.1.dp*deform.speed).toPx()})
-                        runtimeLensShader.setFloatUniform("uMagnification",0.075f+0.085f*deform.speed)
-                        lensPaint.shader=runtimeLensShader
-                        drawIntoCanvas{it.nativeCanvas.drawPath(activeLensPath.asAndroidPath(),lensPaint)}
-                        lensPaint.shader=null
-                    }
-                    drawPath(activeLensPath,Color.White.copy(alpha=0.035f*progress))
-                    drawPath(activeLensPath,Brush.linearGradient(listOf(
-                        Color.White.copy(alpha=0.16f*progress),Color.White.copy(alpha=0.035f*progress),
-                        Color(0xFF9BB9E8).copy(alpha=0.055f*progress),Color.Black.copy(alpha=0.12f*progress)),
-                        start=Offset(topLeft.x,topLeft.y),end=Offset(topLeft.x+g.widthPx*0.78f,topLeft.y+g.heightPx)))
-                    drawPath(activeLensPath,Color.White.copy(alpha=0.20f*progress),style=Stroke(0.85.dp.toPx()))
-                    val rim=Brush.sweepGradient(colorStops=arrayOf(
-                        0f to Color(0xFFFF2A85).copy(alpha=0.60f*progress),
-                        0.18f to Color(0xFFFFAB00).copy(alpha=0.68f*progress),
-                        0.38f to Color(0xFFFF80AB).copy(alpha=0.24f*progress),
-                        0.55f to Color.White.copy(alpha=0.72f*progress),
-                        0.75f to Color(0xFF00E5FF).copy(alpha=0.68f*progress),
-                        0.90f to Color(0xFF7C4DFF).copy(alpha=0.44f*progress),
-                        1f to Color(0xFFFF2A85).copy(alpha=0.60f*progress)),center=Offset(g.centerX,g.centerY))
-                    drawPath(activeLensPath,rim,style=Stroke(1.8.dp.toPx()))
-                    drawArc(Color.White.copy(alpha=0.58f*progress),205f,130f,false,
-                        Offset(topLeft.x+1.5.dp.toPx(),topLeft.y+1.5.dp.toPx()),
-                        androidx.compose.ui.geometry.Size((g.widthPx-3.dp.toPx()).coerceAtLeast(0f),(g.heightPx-3.dp.toPx()).coerceAtLeast(0f)),
-                        style=Stroke(1.dp.toPx()))
-                    drawPath(activeLensPath,Color.White.copy(alpha=0.12f*progress),style=Stroke(0.6.dp.toPx()))
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(dockInnerPadding)
-                    .onSizeChanged { rowWidthPx = it.width }
-                    .pointerInput(Unit) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            latestBackdropRect?.let { backdropCapture?.capture(it) }
-                            val tracker = VelocityTracker()
-                            tracker.resetTracking()
-                            tracker.addPosition(down.uptimeMillis, down.position)
-
-                            // Read current layout values despite pointerInput(Unit) remaining installed.
-                            val gestureRowWidth = latestRowWidthPx.toFloat()
-                            val gestureSlotWidth = gestureRowWidth / items.size.toFloat()
-                            val gestureInset = latestHorizontalInsetPx
-                            fun gestureTabCenter(index: Int): Float =
-                                gestureInset + gestureSlotWidth * (index + 0.5f)
-                            fun gestureNearestTab(x: Float): Int =
-                                items.indices.minByOrNull {
-                                    kotlin.math.abs(x - gestureTabCenter(it))
-                                } ?: 0
-
-                            val startX = down.position.x
-                            var releaseX = startX
-                            var crossedSlop = false
-                            var releasedNormally = false
-
-                            isPressed = true
-                            isDragging = false
-                            velocityStretchInput = 0f
-
-                            try {
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                    tracker.addPosition(change.uptimeMillis, change.position)
-
-                                    if (!change.pressed) {
-                                        releaseX = change.position.x
-                                        releasedNormally = true
-                                        break
-                                    }
-
-                                    val fingerX = change.position.x
-                                    if (!crossedSlop &&
-                                        kotlin.math.abs(fingerX - startX) > viewConfiguration.touchSlop
-                                    ) {
-                                        crossedSlop = true
-                                        isDragging = true
-                                    }
-
-                                    if (crossedSlop) {
-                                        change.consume()
-                                        // Non-suspending conflated send; the motion actor performs snapTo.
-                                        motionCommands.trySend(
-                                            DockMotionCommand.DragTo(fingerX + gestureInset)
-                                        )
-                                        velocityStretchInput = tracker.calculateVelocity().x
-                                    }
-                                }
-                            } finally {
-                                isPressed = false
-                                isDragging = false
-                            }
-
-                            if (releasedNormally) {
-                                val releasePosition = releaseX + gestureInset
-                                val targetTabIndex = gestureNearestTab(releasePosition)
-                                val targetX = gestureTabCenter(targetTabIndex)
-
-                                MedVaultHaptics.perform(
-                                    hapticView,
-                                    if (crossedSlop) {
-                                        MedVaultHaptics.Kind.DETENT
-                                    } else {
-                                        MedVaultHaptics.Kind.LIGHT
-                                    }
-                                )
-
-                                optimisticSelectedIndex = targetTabIndex
-                                isIndicatorAnimating = true
-                                latestActions[targetTabIndex]()
-
-                                motionCommands.trySend(
-                                    DockMotionCommand.Release(
-                                        releaseCenterX = releasePosition,
-                                        dragged = crossedSlop,
-                                        targetCenterX = targetX
-                                    )
-                                )
-                            } else {
-                                // Cancel returns to the last committed/optimistic tab.
-                                val cancelTarget = gestureTabCenter(
-                                    optimisticSelectedIndex.coerceIn(items.indices)
-                                )
-                                isIndicatorAnimating = true
-                                motionCommands.trySend(
-                                    DockMotionCommand.Cancel(cancelTarget)
-                                )
-                            }
-                        }
-                    },
-                horizontalArrangement = Arrangement.spacedBy(0.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                 items.forEachIndexed { index, item ->
+                    val active = selectedIndex == index
                     Column(
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        Modifier.weight(1f).fillMaxHeight().clickable {
+                            context.findActivity()?.window?.decorView?.let {
+                                MedVaultHaptics.perform(it, MedVaultHaptics.Kind.SELECTION)
+                            }
+                            actions[index]()
+                        },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
-                        Icon(
-                            item.third,
-                            contentDescription = item.second,
-                            tint = Color.White,
-                            modifier = Modifier
-                                .size(20.dp)
-                                .graphicsLayer {
-                                    val geometry = calculateLiquidDockGeometry(
-                                        dockWidthPx = dockWidthPx.toFloat(),
-                                        rowWidthPx = rowWidthPx.toFloat(),
-                                        dockHeightPx = dockHeightPx,
-                                        requestedBaseHeightPx = baseIndicatorHeightPx,
-                                        horizontalInsetPx = horizontalInsetPx,
-                                        requestedCenterX = indicatorCenterX.value,
-                                        progress = dropletProgressState.value,
-                                        velocityX = velocityMotionState.value
-                                    )
-                                    val tabCenter = horizontalInsetPx +
-                                        geometry.slotWidthPx * (index + 0.5f)
-                                    val proximity = (
-                                        1f - kotlin.math.abs(geometry.centerX - tabCenter) /
-                                            (geometry.slotWidthPx * 0.95f).coerceAtLeast(1f)
-                                    ).coerceIn(0f, 1f)
-                                    val smoothProximity = proximity * proximity *
-                                        (3f - 2f * proximity)
-                                    val progress = dropletProgressState.value
-
-                                    val uniformScale = 1f +
-                                        0.35f * smoothProximity * progress
-                                    scaleX = uniformScale
-                                    scaleY = uniformScale
-                                    alpha = 0.45f + 0.55f * smoothProximity
-                                    translationX = (geometry.centerX - tabCenter) *
-                                        0.14f * smoothProximity * progress
-                                    translationY = -with(density) { 2.5.dp.toPx() } *
-                                        smoothProximity * progress
-                                }
-                        )
-
-                        Spacer(Modifier.height(2.dp))
-
-                        Text(
-                            item.second,
-                            color = Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Clip,
-                            modifier = Modifier.graphicsLayer {
-                                val geometry = calculateLiquidDockGeometry(
-                                    dockWidthPx = dockWidthPx.toFloat(),
-                                    rowWidthPx = rowWidthPx.toFloat(),
-                                    dockHeightPx = dockHeightPx,
-                                    requestedBaseHeightPx = baseIndicatorHeightPx,
-                                    horizontalInsetPx = horizontalInsetPx,
-                                    requestedCenterX = indicatorCenterX.value,
-                                    progress = dropletProgressState.value,
-                                    velocityX = velocityMotionState.value
-                                )
-                                val tabCenter = horizontalInsetPx +
-                                    geometry.slotWidthPx * (index + 0.5f)
-                                val proximity = (
-                                    1f - kotlin.math.abs(geometry.centerX - tabCenter) /
-                                        (geometry.slotWidthPx * 0.95f).coerceAtLeast(1f)
-                                ).coerceIn(0f, 1f)
-                                val smoothProximity = proximity * proximity *
-                                    (3f - 2f * proximity)
-                                val progress = dropletProgressState.value
-
-                                val uniformScale = 1f +
-                                    0.14f * smoothProximity * progress
-                                scaleX = uniformScale
-                                scaleY = uniformScale
-                                alpha = 0.45f + 0.55f * smoothProximity
-                                translationX = (geometry.centerX - tabCenter) *
-                                    0.14f * smoothProximity * progress
-                                translationY = -with(density) { 2.5.dp.toPx() } *
-                                    smoothProximity * progress
-                            }
-                        )
+                        Icon(item.third, item.second,
+                            tint = if (active) Color.White else Color(0xFF8E8E93),
+                            modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.height(3.dp))
+                        Text(item.second,
+                            color = if (active) Color.White else Color(0xFF8E8E93),
+                            fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                     }
                 }
             }
@@ -1190,7 +771,7 @@ fun MedVaultOfflineScreen(
         LazyColumn(
             state = offlineListState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 112.dp),
+            contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 104.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item { Text("DOWNLOADED VIDEOS", color = ShellMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold) }

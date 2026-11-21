@@ -92,19 +92,24 @@ internal fun TelegramLectureWorkspace(
     val cleanTitle=lecture.title.replace(Regex("(?i)\\.(mp4|mkv|webm|mov|m4v|avi|3gp)$"),"").trim()
 
     var selectedTab by remember(lecture.stableId){mutableIntStateOf(0)}
-    Column(Modifier.fillMaxWidth().verticalScroll(scrollState).background(Color(0xFF0B0D12)).padding(horizontal=16.dp,vertical=15.dp),verticalArrangement=Arrangement.spacedBy(15.dp)){
+    Column(Modifier.fillMaxWidth().verticalScroll(scrollState).background(Color(0xFF0B0D12)).padding(start=16.dp,end=16.dp,top=15.dp,bottom=104.dp),verticalArrangement=Arrangement.spacedBy(15.dp)){
         Text(cleanTitle,color=Color.White,fontSize=19.sp,lineHeight=24.sp,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
-        Text("LECTURE ${lectureNumber(lecture.title)?.toString() ?: (currentIndex+1).toString()} OF ${playlist.size.coerceAtLeast(1)}  •  ${formatWorkspaceDuration(lecture.durationSeconds)}",color=Color(0xFF8993A4),fontSize=11.sp,letterSpacing=0.35.sp)
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(Color(0xFF171C26)).padding(3.dp),horizontalArrangement=Arrangement.spacedBy(3.dp)){
+        if (loading) {
+            SkeletonBox(Modifier.fillMaxWidth(0.58f).height(14.dp), cornerRadius = 6.dp)
+            SkeletonBox(Modifier.fillMaxWidth().height(42.dp), cornerRadius = 13.dp)
+        } else {
+            Text("LECTURE ${lectureNumber(lecture.title)?.toString() ?: (currentIndex+1).toString()} OF ${playlist.size.coerceAtLeast(1)}  •  ${formatWorkspaceDuration(lecture.durationSeconds)}",color=Color(0xFF8993A4),fontSize=11.sp,letterSpacing=0.35.sp)
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(Color(0xFF171C26)).padding(3.dp),horizontalArrangement=Arrangement.spacedBy(3.dp)){
             listOf("Up Next (${playlist.size})","Timestamps (${timestamps.size})").forEachIndexed{index,label->
                 Surface(Modifier.weight(1f).height(36.dp).clickable{selectedTab=index},shape=RoundedCornerShape(10.dp),color=if(selectedTab==index)Color(0xFF303A4C)else Color.Transparent){
                     Box(contentAlignment=Alignment.Center){Text(label,color=if(selectedTab==index)Color.White else Color(0xFF929CAE),fontSize=12.sp,fontWeight=if(selectedTab==index)FontWeight.SemiBold else FontWeight.Medium)}
                 }
             }
+            }
         }
         if(selectedTab==1){
             Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
-                Surface(Modifier.align(Alignment.Start).clickable{pendingTime=player.currentPosition.coerceAtLeast(0L);timestampTitle="";showDialog=true},shape=RoundedCornerShape(10.dp),color=Color(0xFF1D2A3D),border=androidx.compose.foundation.BorderStroke(1.dp,Color(0xFF344A69))){
+                Surface(Modifier.align(Alignment.Start).clickable{pendingTime=player.currentPosition.coerceAtLeast(0L);timestampTitle="";showDialog=true;context.findActivity()?.window?.decorView?.let{MedVaultHaptics.perform(it,MedVaultHaptics.Kind.LIGHT)}},shape=RoundedCornerShape(10.dp),color=Color(0xFF1D2A3D),border=androidx.compose.foundation.BorderStroke(1.dp,Color(0xFF344A69))){
                     Text("+ Add at current time",Modifier.padding(horizontal=12.dp,vertical=9.dp),color=Color(0xFF9DBEFF),fontSize=12.sp,fontWeight=FontWeight.SemiBold)
                 }
                 if(timestamps.isEmpty())Text("No timestamps yet",color=Color(0xFF7F8999),fontSize=12.sp,modifier=Modifier.padding(vertical=14.dp))
@@ -119,8 +124,8 @@ internal fun TelegramLectureWorkspace(
         } else {
         Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
             when{
-                loading->Box(Modifier.fillMaxWidth().padding(24.dp),contentAlignment=Alignment.Center){CircularProgressIndicator(color=Color(0xFF9DB8FF),modifier=Modifier.size(26.dp))}
-                error!=null->Text(error!!,color=Color(0xFFFFA4A4),fontSize=13.sp)
+                loading->Column(verticalArrangement=Arrangement.spacedBy(10.dp)){ repeat(4) { SkeletonBox(Modifier.fillMaxWidth().height(78.dp), cornerRadius = 18.dp) } }
+                error!=null->Text("Unable to load this playlist. Check Telegram connection and retry.",color=Color(0xFF8E8E93),fontSize=13.sp)
                 playlist.isEmpty()->Text("No playable lectures found in this subject.",color=Color(0xFF8792A3),fontSize=13.sp)
                 else->LazyColumn(state=playlistState,modifier=Modifier.fillMaxWidth().heightIn(max=560.dp),
                     verticalArrangement=Arrangement.spacedBy(10.dp)){
@@ -165,7 +170,7 @@ internal fun TelegramLectureWorkspace(
         }
         Spacer(Modifier.height(22.dp))
     }
-    if(showDialog)AlertDialog(onDismissRequest={showDialog=false},containerColor=Color(0xFF1A202C),
+    if(showDialog)AlertDialog(onDismissRequest={showDialog=false;context.findActivity()?.window?.decorView?.let{MedVaultHaptics.perform(it,MedVaultHaptics.Kind.LIGHT)}},containerColor=Color(0xFF1A202C),
         title={Text("Name this timestamp",color=Color.White)},
         text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
             Text(formatWorkspaceTime(pendingTime),color=Color(0xFF9DB8FF),fontWeight=FontWeight.SemiBold)
@@ -176,7 +181,7 @@ internal fun TelegramLectureWorkspace(
         }},
         confirmButton={TextButton(enabled=timestampTitle.isNotBlank(),onClick={
             timestamps=(timestamps.filterNot{it.first==pendingTime}+(pendingTime to timestampTitle.trim())).sortedBy{it.first}
-            saveTimestamps(prefs,lecture.stableId,timestamps);showDialog=false
+            saveTimestamps(prefs,lecture.stableId,timestamps);showDialog=false;context.findActivity()?.window?.decorView?.let{MedVaultHaptics.perform(it,MedVaultHaptics.Kind.SUCCESS)}
         }){Text("Save")}},
         dismissButton={TextButton(onClick={showDialog=false}){Text("Cancel")}}
     )
