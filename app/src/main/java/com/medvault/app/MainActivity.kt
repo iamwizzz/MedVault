@@ -1972,7 +1972,19 @@ private fun MedVaultRoot(
                     "videos", "telegram_library" -> TelegramLibraryScreen(onBack = onHome, onConnect = onOpenTelegram,
                         onPlayLecture = onPlayTelegramLecture, onDownloadLecture = onDownloadTelegramLecture,
                         downloadedLectures = downloadedLectures, downloadWorkItems = downloadWorkItems,
-                        setupMode = false, onManageSources = onOpenStudySources, onProfile = onSettings,
+                        setupMode = false,
+                        onManageSources = {
+                            telegramLibraryState.topicsLoadedFor = null
+                            telegramLibraryState.topic.value = null
+                            telegramLibraryState.messages.value = emptyList()
+                            onOpenStudySources()
+                        },
+                        onProfile = {
+                            telegramLibraryState.topicsLoadedFor = null
+                            telegramLibraryState.topic.value = null
+                            telegramLibraryState.messages.value = emptyList()
+                            onSettings()
+                        },
                         activeEdition = activeEdition, onEditionChange = onEditionChange,
                         state = telegramLibraryState, progressRevision = telegramProgressRevision,
                         onDeleteOffline = onDeleteOffline)
