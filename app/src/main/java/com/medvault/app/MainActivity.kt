@@ -2119,7 +2119,8 @@ private fun MedVaultRoot(
                 onOffline = onOpenOffline
             )
         }
-    }
+            }
+        }
     Box(Modifier.fillMaxSize()) {
     AnimatedVisibility(
         visible = miniPlayerVisible && screen != "player" && player != null && selectedVideo != null,
@@ -2145,9 +2146,6 @@ private fun MedVaultRoot(
             )))
     )
     }
-                }
-            }
-        }
     }
 }
 
