@@ -616,20 +616,6 @@ class MainActivity : ComponentActivity() {
                         }
                     },
 
-                    onPauseResumeActiveDownload = { download ->
-                        val work = download.workInfo
-                        if (work == null) {
-                            if (download.status == DownloadStatus.PAUSED) TelegramPdfStore.resume(download.fileId)
-                            else TelegramPdfStore.pause(download.fileId)
-                        } else if ("medvault_source_telegram" in work.tags) {
-                            if (download.status == DownloadStatus.PAUSED) downloadRepository.resumeTelegram(download.fileId)
-                            else downloadRepository.pauseTelegram(work, download.fileId)
-                        } else {
-                            if (download.status == DownloadStatus.PAUSED) onResumeDownload(work)
-                            else onPauseDownload(work)
-                        }
-                    },
-
                     onCancelActiveDownload = { download ->
                         val work = download.workInfo
                         if (work == null) TelegramPdfStore.cancel(download.fileId)
