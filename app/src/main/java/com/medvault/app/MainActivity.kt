@@ -2274,6 +2274,7 @@ private fun TelegramSettingsScreen(onBack: () -> Unit, onConnect: () -> Unit, on
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun TelegramLoginScreen(onBack: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -2295,7 +2296,7 @@ private fun TelegramLoginScreen(onBack: () -> Unit) {
     }
     BackHandler { onBack() }
 
-    Column(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF0B1428), Color(0xFF080B12), Color(0xFF100B1B)))).displayCutoutPadding().windowInsetsPadding(WindowInsets.statusBars).padding(22.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    Column(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF0B1428), Color(0xFF080B12), Color(0xFF100B1B)))).windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout)).padding(22.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = Color.White) }
             Text("Connect account", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold)
