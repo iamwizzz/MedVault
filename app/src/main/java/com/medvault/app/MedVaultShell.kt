@@ -550,11 +550,7 @@ fun MedVaultBottomBarHost(
                     window.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL)
                     window.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
 
-                    val blurEnabled = context
-                        .getSystemService(WindowManager::class.java)
-                        ?.isCrossWindowBlurEnabled == true
-
-                    if (blurEnabled) {
+                    if (backdropBlurEnabled) {
                         window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
                         window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
                         window.setBackgroundBlurRadius(with(density) { 24.dp.roundToPx() })
@@ -570,7 +566,7 @@ fun MedVaultBottomBarHost(
                         gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
                         width = WindowManager.LayoutParams.MATCH_PARENT
                         height = windowHeightPx
-                        dimAmount = if (blurEnabled) 0.10f else 0f
+                        dimAmount = if (backdropBlurEnabled) 0.10f else 0f
                     }
                 }
             }
@@ -585,7 +581,8 @@ fun MedVaultBottomBarHost(
                     onVideos = onVideos,
                     onQBank = onQBank,
                     onOffline = onOffline,
-                    compact = compact
+                    compact = compact,
+                    backdropBlurEnabled = backdropBlurEnabled
                 )
             }
         }
@@ -596,7 +593,8 @@ fun MedVaultBottomBarHost(
             onVideos = onVideos,
             onQBank = onQBank,
             onOffline = onOffline,
-            compact = compact
+            compact = compact,
+            backdropBlurEnabled = backdropBlurEnabled
         )
     }
 }
@@ -608,7 +606,8 @@ fun MedVaultBottomBar(
     onVideos: () -> Unit,
     onQBank: () -> Unit,
     onOffline: () -> Unit,
-    compact: Boolean = false
+    compact: Boolean = false,
+    backdropBlurEnabled: Boolean = false
 ) {
     val items = listOf(
         Triple("home", "Home", Icons.Default.Home),
@@ -638,7 +637,7 @@ fun MedVaultBottomBar(
                     ambientColor = Color.Black.copy(alpha = 0.45f),
                     spotColor = Color.Black.copy(alpha = 0.45f))
                 .clip(dockShape)
-                .background(Color(0xF51C1C1E))
+                .background(if (backdropBlurEnabled) Color(0xD11C1C1E) else Color(0xF51C1C1E))
                 .border(1.dp, Color.White.copy(alpha = 0.12f), dockShape)
         ) {
             val slotWidth = maxWidth / items.size

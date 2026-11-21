@@ -60,7 +60,7 @@ object MedVaultHaptics {
                 HapticFeedbackConstants.LONG_PRESS
             }
         }
-        view.performHapticFeedback(constant)
+        runCatching { view.performHapticFeedback(constant) }
     }
 }
 
