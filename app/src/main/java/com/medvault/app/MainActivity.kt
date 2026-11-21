@@ -2120,7 +2120,7 @@ private fun MedVaultRoot(
                 Modifier.fillMaxWidth())
         }
     }
-    val statusBarInset = WindowInsets.statusBars.getTop(LocalDensity.current)
+    val statusBarInset = WindowInsets.statusBars.union(WindowInsets.displayCutout).getTop(LocalDensity.current)
     Box(
         Modifier.align(Alignment.TopCenter).fillMaxWidth()
             .height(with(LocalDensity.current) { statusBarInset.toDp() } + 32.dp)
