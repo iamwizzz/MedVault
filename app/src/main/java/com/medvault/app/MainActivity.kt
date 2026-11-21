@@ -2260,7 +2260,7 @@ private fun TelegramLoginScreen(onBack: () -> Unit) {
 }
 
 
-private class TelegramLibraryScreenState {
+internal class TelegramLibraryScreenState {
     val listState = LazyListState()
     var loadedEdition: MedVaultEdition? = null
     var loadedRepo: TelegramLibraryRepository? = null
