@@ -2520,7 +2520,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
         ) { targetTopic ->
             Column(Modifier.fillMaxSize()) {
         if (authState == TelegramAuthManager.State.Starting ||
-            (authState is TelegramAuthManager.State.Failed && isTdLibInitializationError(authState.message))) {
+            ((authState as? TelegramAuthManager.State.Failed)?.message?.let(::isTdLibInitializationError) == true)) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 repeat(5) { SkeletonBox(Modifier.fillMaxWidth().height(76.dp), cornerRadius = 18.dp) }
             }
