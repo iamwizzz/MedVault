@@ -147,7 +147,7 @@ class DownloadRepository(context: Context) {
         .putString(TelegramDownloadWorker.KEY_TITLE, json.getString("title"))
         .putString(TelegramDownloadWorker.KEY_FILE_NAME, json.getString("fileName"))
         .putString(TelegramDownloadWorker.KEY_MIME_TYPE, json.getString("mimeType"))
-        .putString(TelegramDownloadWorker.KEY_SUBTITLE, "Video · Telegram")
+        .putString(TelegramDownloadWorker.KEY_SUBTITLE, json.optString("subjectName").takeIf { it.isNotBlank() }?.let { "$it • Video" } ?: "Video · Telegram")
         .putInt(TelegramDownloadWorker.KEY_FILE_ID, json.getInt("fileId"))
         .putLong(TelegramDownloadWorker.KEY_CHAT_ID, json.getLong("chatId"))
         .putLong(TelegramDownloadWorker.KEY_MESSAGE_ID, json.getLong("messageId"))
@@ -162,6 +162,7 @@ class DownloadRepository(context: Context) {
         put("fileId", lecture.fileId); put("chatId", lecture.chatId)
         put("messageId", lecture.messageId); put("topicId", lecture.topicId)
         put("durationSeconds", lecture.durationSeconds); put("fileSizeBytes", lecture.fileSizeBytes)
+        put("subjectName", lecture.subjectName)
     }
 
     private fun enqueueTelegramData(stableId: String, json: JSONObject, policy: ExistingWorkPolicy): UUID {
