@@ -2165,7 +2165,7 @@ private fun TabletNavigationRail(
     )
     Surface(
         modifier = Modifier
-            .width(88.dp)
+            .width(92.dp)
             .fillMaxHeight()
             .padding(start = 12.dp, top = 14.dp, bottom = 14.dp)
             .navigationBarsPadding()
@@ -2198,12 +2198,12 @@ private fun TabletNavigationRail(
                         icon,
                         contentDescription = label,
                         tint = if (active) Color.White else Color.White.copy(alpha = 0.62f),
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(26.dp)
                     )
                     Text(
                         label,
                         color = if (active) Color.White else Color.White.copy(alpha = 0.62f),
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1
                     )
