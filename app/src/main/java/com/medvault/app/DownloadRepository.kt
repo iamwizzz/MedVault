@@ -14,9 +14,10 @@ import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
+import org.json.JSONObject
 
 enum class DownloadMediaType { VIDEO, PDF }
-enum class DownloadStatus { DOWNLOADING, COMPLETED, FAILED }
+enum class DownloadStatus { DOWNLOADING, PAUSED, COMPLETED, FAILED }
 
 data class ActiveDownload(
     val fileId: String,
@@ -38,25 +39,23 @@ class DownloadRepository(context: Context) {
 
     private val downloadObserver = Observer<List<WorkInfo>> { workItems ->
         mutableActiveDownloads.value = workItems.orEmpty().mapNotNull { work ->
-            if (work.state == WorkInfo.State.CANCELLED) return@mapNotNull null
-            val source = if ("medvault_source_telegram" in work.tags) "Telegram" else "Google Drive"
-            // WorkInfo deliberately exposes progress/output data, not the original inputData.
-            // Both workers publish the display filename and byte counters through progress.
-            val fileName = work.progress.getString(DriveDownloadWorker.KEY_FILE_NAME) ?: "Download"
-            val type = if (fileName.endsWith(".pdf", true))
-                DownloadMediaType.PDF else DownloadMediaType.VIDEO
+            val isTelegram = "medvault_source_telegram" in work.tags
+            val stableId = work.tags.firstOrNull { it.startsWith("medvault_telegram_id_") }
+                ?.removePrefix("medvault_telegram_id_") ?: work.id.toString()
+            val isPaused = isTelegram && stableId in telegramPausedIds()
+            if (work.state == WorkInfo.State.CANCELLED && !isPaused) return@mapNotNull null
+            if (work.state == WorkInfo.State.SUCCEEDED || work.state == WorkInfo.State.FAILED) return@mapNotNull null
+            val source = if (isTelegram) "Telegram" else "Google Drive"
+            val displayTitle = work.progress.getString(TelegramDownloadWorker.KEY_TITLE)
+                ?: work.progress.getString(DriveDownloadWorker.KEY_FILE_NAME) ?: "Download"
+            val subtitle = work.progress.getString(TelegramDownloadWorker.KEY_SUBTITLE)
+                ?: "$source · video"
+            val type = if (displayTitle.endsWith(".pdf", true)) DownloadMediaType.PDF else DownloadMediaType.VIDEO
             val downloaded = work.progress.getLong(DriveDownloadWorker.KEY_DOWNLOADED, 0L).coerceAtLeast(0L)
             val total = work.progress.getLong(DriveDownloadWorker.KEY_TOTAL, 0L).coerceAtLeast(0L)
             val percent = work.progress.getInt("progress", 0).coerceIn(0, 100)
-            val status = when (work.state) {
-                WorkInfo.State.SUCCEEDED -> DownloadStatus.COMPLETED
-                WorkInfo.State.FAILED -> DownloadStatus.FAILED
-                else -> DownloadStatus.DOWNLOADING
-            }
-            val stableId = work.tags.firstOrNull { it.startsWith("medvault_telegram_id_") }
-                ?.removePrefix("medvault_telegram_id_") ?: work.id.toString()
-            ActiveDownload(stableId, fileName.substringBeforeLast('.'),
-                "$source · ${type.name.lowercase()}", type, downloaded, total,
+            val status = if (isPaused || work.state == WorkInfo.State.CANCELLED) DownloadStatus.PAUSED else DownloadStatus.DOWNLOADING
+            ActiveDownload(stableId, displayTitle, subtitle, type, downloaded, total,
                 if (total > 0L) (downloaded.toFloat() / total).coerceIn(0f, 1f) else percent / 100f,
                 status, work)
         }
@@ -73,6 +72,8 @@ class DownloadRepository(context: Context) {
         private const val ACCOUNT_TAG_PREFIX = "medvault_account_"
         private const val PREFS = "medvault_download_controls"
         private const val PAUSED_IDS = "paused_file_ids"
+        private const val TELEGRAM_META = "telegram_download_metadata"
+        private const val TELEGRAM_PAUSED = "telegram_paused_ids"
 
         fun accountKey(accountId: String): String {
             val bytes = MessageDigest.getInstance("SHA-256")
@@ -133,28 +134,76 @@ class DownloadRepository(context: Context) {
         return request.id
     }
 
-    fun enqueueTelegram(lecture: TelegramLecture): UUID {
-        val uniqueKey = "telegram_" + lecture.chatId + "_" + lecture.messageId
+    private fun telegramData(json: JSONObject): Data = Data.Builder()
+        .putString(TelegramDownloadWorker.KEY_STABLE_ID, json.getString("stableId"))
+        .putString(TelegramDownloadWorker.KEY_TITLE, json.getString("title"))
+        .putString(TelegramDownloadWorker.KEY_FILE_NAME, json.getString("fileName"))
+        .putString(TelegramDownloadWorker.KEY_MIME_TYPE, json.getString("mimeType"))
+        .putInt(TelegramDownloadWorker.KEY_FILE_ID, json.getInt("fileId"))
+        .putLong(TelegramDownloadWorker.KEY_CHAT_ID, json.getLong("chatId"))
+        .putLong(TelegramDownloadWorker.KEY_MESSAGE_ID, json.getLong("messageId"))
+        .putInt(TelegramDownloadWorker.KEY_TOPIC_ID, json.getInt("topicId"))
+        .putInt(TelegramDownloadWorker.KEY_DURATION, json.getInt("durationSeconds"))
+        .putLong(TelegramDownloadWorker.KEY_FILE_SIZE, json.getLong("fileSizeBytes"))
+        .build()
+
+    private fun telegramJson(lecture: TelegramLecture) = JSONObject().apply {
+        put("stableId", lecture.stableId); put("title", lecture.title)
+        put("fileName", lecture.fileName); put("mimeType", lecture.mimeType)
+        put("fileId", lecture.fileId); put("chatId", lecture.chatId)
+        put("messageId", lecture.messageId); put("topicId", lecture.topicId)
+        put("durationSeconds", lecture.durationSeconds); put("fileSizeBytes", lecture.fileSizeBytes)
+    }
+
+    private fun enqueueTelegramData(stableId: String, json: JSONObject, policy: ExistingWorkPolicy): UUID {
+        val uniqueKey = "telegram_" + json.getLong("chatId") + "_" + json.getLong("messageId")
         val request = OneTimeWorkRequestBuilder<TelegramDownloadWorker>()
-            .setInputData(Data.Builder()
-                .putString(TelegramDownloadWorker.KEY_STABLE_ID, lecture.stableId)
-                .putString(TelegramDownloadWorker.KEY_TITLE, lecture.title)
-                .putString(TelegramDownloadWorker.KEY_FILE_NAME, lecture.fileName)
-                .putString(TelegramDownloadWorker.KEY_MIME_TYPE, lecture.mimeType)
-                .putInt(TelegramDownloadWorker.KEY_FILE_ID, lecture.fileId)
-                .putLong(TelegramDownloadWorker.KEY_CHAT_ID, lecture.chatId)
-                .putLong(TelegramDownloadWorker.KEY_MESSAGE_ID, lecture.messageId)
-                .putInt(TelegramDownloadWorker.KEY_TOPIC_ID, lecture.topicId)
-                .putInt(TelegramDownloadWorker.KEY_DURATION, lecture.durationSeconds)
-                .putLong(TelegramDownloadWorker.KEY_FILE_SIZE, lecture.fileSizeBytes)
-                .build())
+            .setInputData(telegramData(json))
             .addTag(DOWNLOAD_TAG)
             .addTag(SOURCE_TAG_PREFIX + "telegram")
-            .addTag("medvault_telegram_id_" + lecture.stableId)
+            .addTag("medvault_telegram_id_" + stableId)
             .addTag(UNIQUE_WORK_PREFIX + uniqueKey)
             .build()
-        workManager.enqueueUniqueWork(UNIQUE_WORK_PREFIX + uniqueKey, ExistingWorkPolicy.KEEP, request)
+        workManager.enqueueUniqueWork(UNIQUE_WORK_PREFIX + uniqueKey, policy, request)
         return request.id
+    }
+
+    private fun telegramPausedIds(): Set<String> = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .getStringSet(TELEGRAM_PAUSED, emptySet())?.toSet() ?: emptySet()
+
+    private fun setTelegramPaused(stableId: String, paused: Boolean) {
+        val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val ids = prefs.getStringSet(TELEGRAM_PAUSED, emptySet())?.toMutableSet() ?: mutableSetOf()
+        if (paused) ids.add(stableId) else ids.remove(stableId)
+        prefs.edit().putStringSet(TELEGRAM_PAUSED, ids).apply()
+    }
+
+    fun enqueueTelegram(lecture: TelegramLecture): UUID {
+        val json = telegramJson(lecture)
+        appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(TELEGRAM_META + ":" + lecture.stableId, json.toString()).apply()
+        setTelegramPaused(lecture.stableId, false)
+        return enqueueTelegramData(lecture.stableId, json, ExistingWorkPolicy.KEEP)
+    }
+
+    fun pauseTelegram(work: WorkInfo, stableId: String) {
+        setTelegramPaused(stableId, true)
+        workManager.cancelWorkById(work.id)
+    }
+
+    fun resumeTelegram(stableId: String): UUID? {
+        val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val raw = prefs.getString(TELEGRAM_META + ":" + stableId, null) ?: return null
+        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        setTelegramPaused(stableId, false)
+        return enqueueTelegramData(stableId, json, ExistingWorkPolicy.REPLACE)
+    }
+
+    fun cancelTelegram(work: WorkInfo?, stableId: String) {
+        if (work != null) workManager.cancelWorkById(work.id)
+        setTelegramPaused(stableId, false)
+        appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove(TELEGRAM_META + ":" + stableId).apply()
     }
 
     fun observeAll() = workManager.getWorkInfosByTagLiveData(DOWNLOAD_TAG)
