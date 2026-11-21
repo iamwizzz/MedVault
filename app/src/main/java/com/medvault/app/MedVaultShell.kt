@@ -155,10 +155,10 @@ internal object LiquidPalette {
  */
 internal object LiquidMotion {
     // Navigation springs are deliberately overdamped: fast, controlled, no theatrical bounce.
-    val Navigation = spring<Float>(dampingRatio = 0.85f, stiffness = 350f)
-    val NavigationOffset = spring<IntOffset>(dampingRatio = 0.85f, stiffness = 350f)
-    val Selection = spring<Float>(dampingRatio = 0.90f, stiffness = 560f)
-    val Touch = spring<Float>(dampingRatio = 0.82f, stiffness = 760f)
+    val Navigation = MedVaultMotion.FluidSpring
+    val NavigationOffset = spring<IntOffset>(dampingRatio = 0.86f, stiffness = 360f)
+    val Selection = MedVaultMotion.SnappySpring
+    val Touch = MedVaultMotion.SnappySpring
     val Content = spring<Float>(dampingRatio = 1.0f, stiffness = 420f)
     val FadeIn = tween<Float>(durationMillis = 150)
     val FadeOut = tween<Float>(durationMillis = 110)
