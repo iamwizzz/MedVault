@@ -2289,7 +2289,7 @@ private fun TelegramLoginScreen(onBack: () -> Unit) {
     }
     BackHandler { onBack() }
 
-    Column(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF0B1428), Color(0xFF080B12), Color(0xFF100B1B)))).padding(22.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    Column(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF0B1428), Color(0xFF080B12), Color(0xFF100B1B)))).displayCutoutPadding().windowInsetsPadding(WindowInsets.statusBars).padding(22.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = Color.White) }
             Text("Connect account", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold)
@@ -2302,15 +2302,15 @@ private fun TelegramLoginScreen(onBack: () -> Unit) {
             }
             TelegramAuthManager.State.WaitingForPhone -> {
                 OutlinedTextField(value = phone, onValueChange = { phone = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Phone number with country code") }, placeholder = { Text("+919876543210") }, singleLine = true)
-                Button(onClick = { busy = true; manager?.submitPhoneNumber(phone) }, enabled = !busy && phone.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Sending…" else "Send login code") }
+                Button(onClick = { busy = true; manager?.submitPhoneNumber(phone) }, enabled = !busy && phone.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0A84FF), contentColor = Color.White)) { Text(if (busy) "Sending…" else "Send login code", color = Color.White) }
             }
             TelegramAuthManager.State.WaitingForCode -> {
                 OutlinedTextField(value = code, onValueChange = { code = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Login code") }, singleLine = true)
-                Button(onClick = { busy = true; manager?.submitCode(code) }, enabled = !busy && code.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Verifying…" else "Verify code") }
+                Button(onClick = { busy = true; manager?.submitCode(code) }, enabled = !busy && code.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0A84FF), contentColor = Color.White)) { Text(if (busy) "Verifying…" else "Verify code", color = Color.White) }
             }
             TelegramAuthManager.State.WaitingForPassword -> {
                 OutlinedTextField(value = password, onValueChange = { password = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Two-step verification password") }, singleLine = true)
-                Button(onClick = { busy = true; manager?.submitPassword(password) }, enabled = !busy && password.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Verifying…" else "Verify password") }
+                Button(onClick = { busy = true; manager?.submitPassword(password) }, enabled = !busy && password.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0A84FF), contentColor = Color.White)) { Text(if (busy) "Verifying…" else "Verify password", color = Color.White) }
             }
             is TelegramAuthManager.State.Ready -> {
                 Card(colors = CardDefaults.cardColors(containerColor = AppPanel)) {
@@ -2324,16 +2324,16 @@ private fun TelegramLoginScreen(onBack: () -> Unit) {
             }
             is TelegramAuthManager.State.Failed -> {
                 Text(state.message, color = Color(0xFFFF8A80))
-                Button(onClick = { authState = TelegramAuthManager.State.Starting; manager?.start() }) { Text("Retry") }
+                Button(onClick = { authState = TelegramAuthManager.State.Starting; manager?.start() }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0A84FF), contentColor = Color.White)) { Text("Retry", color = Color.White) }
             }
             TelegramAuthManager.State.Closed -> {
                 Text("Content service closed.", color = AppMuted)
-                Button(onClick = { manager?.start() }) { Text("Reconnect") }
+                Button(onClick = { manager?.start() }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0A84FF), contentColor = Color.White)) { Text("Reconnect", color = Color.White) }
             }
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         Spacer(Modifier.weight(1f))
-        OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Back to MedVault") }
+        OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth(), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)), colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)) { Text("Back to MedVault", color = Color.White) }
     }
 }
 
