@@ -33,10 +33,11 @@ data class TelegramLecture(
     val durationSeconds: Int,
     val mimeType: String,
     val thumbnailFileId: Int?,
-    val messageDate: Int
+    val messageDate: Int,
+    val subjectName: String = ""
 ) {
     companion object {
-        fun fromMessage(chatId: Long, topicId: Int, message: TdApi.Message): TelegramLecture? {
+        fun fromMessage(chatId: Long, topicId: Int, message: TdApi.Message, subjectName: String = ""): TelegramLecture? {
             val media = when (val content = message.content) {
                 is TdApi.MessageVideo -> {
                     val video = content.video
@@ -78,7 +79,8 @@ data class TelegramLecture(
                 durationSeconds = media.duration.coerceAtLeast(0),
                 mimeType = media.mimeType.ifBlank { "video/*" },
                 thumbnailFileId = media.thumbnailFileId,
-                messageDate = message.date
+                messageDate = message.date,
+                subjectName = subjectName
             )
         }
 
