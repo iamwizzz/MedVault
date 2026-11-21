@@ -2274,10 +2274,10 @@ private fun TelegramLoginScreen(onBack: () -> Unit) {
 
     Column(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF0B1428), Color(0xFF080B12), Color(0xFF100B1B)))).padding(22.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back") }
-            Text("Connect account", fontSize = 23.sp, fontWeight = FontWeight.Bold)
+            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = Color.White) }
+            Text("Connect account", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold)
         }
-        Text("Sign in to your content account. Authentication is handled locally on this device.", color = AppMuted, fontSize = 13.sp)
+        Text("Sign in to your content account. Authentication is handled locally on this device.", color = Color.White.copy(alpha = 0.62f), fontSize = 13.sp)
         when (val state = authState) {
             TelegramAuthManager.State.Starting -> {
                 CircularProgressIndicator()
@@ -2299,7 +2299,7 @@ private fun TelegramLoginScreen(onBack: () -> Unit) {
                 Card(colors = CardDefaults.cardColors(containerColor = AppPanel)) {
                     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF4ADE80), modifier = Modifier.size(36.dp))
-                        Text("Account connected", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        Text("Account connected", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                         Text("Account verified", color = AppMuted)
                         Text("Your session is stored locally on this device.", color = AppMuted)
                     }
