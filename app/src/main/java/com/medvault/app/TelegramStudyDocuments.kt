@@ -390,6 +390,7 @@ fun TelegramDocumentLibraryScreen(
 
     BackHandler(enabled = selectedTopic != null) { selectedTopic = null; documents = emptyList(); documentSearch = "" }
 
+    var noteFilter by remember { mutableStateOf("All Notes") }
     Column(Modifier.fillMaxSize().ambientObsidianCanvas().padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         IosLargeTitleHeader(
@@ -416,18 +417,31 @@ fun TelegramDocumentLibraryScreen(
                 singleLine = true,
                 placeholder = { Text("Search", color = StudyMuted) },
                 leadingIcon = { Icon(Icons.Default.Search, null, tint = StudyMuted) },
-                shape = RoundedCornerShape(12.dp),
+                shape = CircleShape,
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = StudyAccent,
-                    unfocusedBorderColor = MedVaultIOS.borderHairline,
-                    focusedContainerColor = MedVaultIOS.bgSurfaceSecondary,
-                    unfocusedContainerColor = MedVaultIOS.bgSurfaceSecondary,
+                    focusedBorderColor = Color.White.copy(alpha = 0.24f),
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.16f),
+                    focusedContainerColor = Color.White.copy(alpha = 0.08f),
+                    unfocusedContainerColor = Color.White.copy(alpha = 0.08f),
                     focusedTextColor = Color.White,
                     unfocusedTextColor = Color.White
                 )
             )
         }
 
+        if (authState is TelegramAuthManager.State.Ready && repo?.selectedChatId(sourceEdition) != null) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                (if (edition == MedVaultEdition.QBANK) listOf("All Questions", "Subject-wise", "Saved", "Downloaded") else listOf("All Notes", "Subject-wise", "Saved", "Downloaded")).forEach { filter ->
+                    val selected = noteFilter == filter
+                    Surface(onClick = { noteFilter = filter }, shape = CircleShape,
+                        color = if (selected) Color(0xFF0A84FF) else Color.White.copy(alpha = 0.08f),
+                        border = if (selected) null else androidx.compose.foundation.BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f))) {
+                        Text(filter, Modifier.padding(horizontal = 10.dp, vertical = 8.dp), color = if (selected) Color.White else Color.White.copy(alpha = 0.78f),
+                            fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                }
+            }
+        }
         if (authState == TelegramAuthManager.State.Starting ||
             ((authState as? TelegramAuthManager.State.Failed)?.message?.let(::isTdLibInitializationError) == true)) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
