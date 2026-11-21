@@ -13,6 +13,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
@@ -41,7 +44,9 @@ internal fun TelegramLectureWorkspace(
     player: ExoPlayer,
     scrollState: androidx.compose.foundation.ScrollState,
     onSelectLecture: (TelegramLecture) -> Unit,
-    watchRecords: List<WatchRecord>
+    watchRecords: List<WatchRecord>,
+    activeEdition: MedVaultEdition,
+    onDownloadLecture: (TelegramLecture) -> Unit
 ) {
     val context=LocalContext.current
     val prefs=remember(lecture.stableId){context.getSharedPreferences("lecture_workspace",Context.MODE_PRIVATE)}
@@ -92,6 +97,20 @@ internal fun TelegramLectureWorkspace(
     val cleanTitle=lecture.title.replace(Regex("(?i)\\.(mp4|mkv|webm|mov|m4v|avi|3gp)$"),"").trim()
 
     var selectedTab by remember(lecture.stableId){mutableIntStateOf(0)}
+    var autoPlay by remember(lecture.chatId, lecture.topicId) { mutableStateOf(true) }
+    var speed by remember(player) { mutableFloatStateOf(player.playbackParameters.speed) }
+    val speedOptions = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
+    DisposableEffect(player, playlist, currentIndex, autoPlay) {
+        val listener = object : androidx.media3.common.Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == androidx.media3.common.Player.STATE_ENDED && autoPlay) {
+                    playlist.getOrNull(currentIndex + 1)?.let(onSelectLecture)
+                }
+            }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
     Column(Modifier.fillMaxWidth().verticalScroll(scrollState).background(Color(0xFF0B0D12)).padding(start=16.dp,end=16.dp,top=15.dp,bottom=104.dp),verticalArrangement=Arrangement.spacedBy(15.dp)){
         Text(cleanTitle,color=Color.White,fontSize=19.sp,lineHeight=24.sp,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
         if (loading) {
