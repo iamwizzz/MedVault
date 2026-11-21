@@ -2262,6 +2262,9 @@ private fun TelegramLoginScreen(onBack: () -> Unit) {
 
 private class TelegramLibraryScreenState {
     val listState = LazyListState()
+    var loadedEdition: MedVaultEdition? = null
+    var loadedRepo: TelegramLibraryRepository? = null
+    var topicsLoadedFor: MedVaultEdition? = null
     val authState = mutableStateOf<TelegramAuthManager.State>(TelegramAuthManager.State.Starting)
     val repo = mutableStateOf<TelegramLibraryRepository?>(null)
     val groups = mutableStateOf<List<TelegramSourceCandidate>>(emptyList())
@@ -2428,7 +2431,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
         val auth = TelegramAuthManager.getInstance(context) { authState = it }
         authState = auth.currentState
         auth.start()
-        repo = TelegramLibraryRepository(context, auth)
+        if (repo == null) repo = TelegramLibraryRepository(context, auth)
     }
     LaunchedEffect(repo) {
         repo?.let {
@@ -2498,17 +2501,23 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
     }
     var editionLoadGeneration by remember { mutableIntStateOf(0) }
     LaunchedEffect(repo, activeEdition) {
-        editionLoadGeneration++
-        state.cancelTopicRequest()
-        topic = null
-        messages = emptyList()
-        hasMoreMessages = false
-        topicSearch = ""
-        editionSearchLoading = false
-        editionSearchLoaded = null
-        topics = emptyList()
-        error = null
-        busy = authState is TelegramAuthManager.State.Starting
+        val sourceRepo = repo
+        if (state.loadedEdition != activeEdition || state.loadedRepo !== sourceRepo) {
+            state.loadedEdition = activeEdition
+            state.loadedRepo = sourceRepo
+            state.topicsLoadedFor = null
+            editionLoadGeneration++
+            state.cancelTopicRequest()
+            topic = null
+            messages = emptyList()
+            hasMoreMessages = false
+            topicSearch = ""
+            editionSearchLoading = false
+            editionSearchLoaded = null
+            topics = emptyList()
+            error = null
+            busy = authState is TelegramAuthManager.State.Starting
+        }
     }
     LaunchedEffect(repo, activeEdition, authState, editionLoadGeneration) {
         val sourceRepo = repo
@@ -2520,13 +2529,23 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
             busy = false
             return@LaunchedEffect
         }
+        if (state.topicsLoadedFor == activeEdition) {
+            busy = false
+            return@LaunchedEffect
+        }
         val generation = editionLoadGeneration
         busy = true
         error = null
         sourceRepo.loadTopics(activeEdition) { result ->
             if (editionLoadGeneration == generation) {
                 busy = false
-                result.onSuccess { topics = it }.onFailure { error = it.message ?: "Could not load subjects." }
+                result.onSuccess {
+                    topics = it
+                    state.topicsLoadedFor = activeEdition
+                }.onFailure {
+                    error = it.message ?: "Could not load subjects."
+                    state.topicsLoadedFor = null
+                }
             }
         }
     }
