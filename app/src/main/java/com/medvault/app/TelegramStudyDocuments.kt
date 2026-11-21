@@ -443,7 +443,7 @@ fun TelegramDocumentLibraryScreen(
         }
 
 
-        if (edition == MedVaultEdition.QBANK && authState is TelegramAuthManager.State.Ready && !busy && error == null) {
+        if (edition == MedVaultEdition.QBANK && authState is TelegramAuthManager.State.Ready && !busy && error == null && allDocumentsLoadedFor == sourceEdition) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Card(Modifier.weight(1f).height(96.dp).tintedGlassTile(Color(0xFF30D158), 20.dp),
                     colors = CardDefaults.cardColors(containerColor = Color.Transparent), border = null) {
