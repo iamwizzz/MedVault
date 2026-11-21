@@ -2999,7 +2999,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
             }
         } else {
             val lectures = remember(targetTopic, messages) {
-                targetTopic?.let { selected -> messages.mapNotNull { TelegramLecture.fromMessage(selected.chatId, selected.topicId, it) } }
+                targetTopic?.let { selected -> messages.mapNotNull { TelegramLecture.fromMessage(selected.chatId, selected.topicId, it, selected.name) } }
                     .orEmpty().distinctBy { it.stableId }.sortedBy { it.messageId }
             }
             error?.let { message ->
