@@ -2050,6 +2050,28 @@ private fun MedVaultRoot(
 
 @Composable
 private fun MiniPlayerOverlay(file: DriveItem, lecture: TelegramLecture?, player: ExoPlayer, onExpand: () -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier) {
+    var thumbnailPath by remember(lecture?.stableId) { mutableStateOf<String?>(null) }
+    var subjectName by remember(lecture?.stableId) { mutableStateOf(if (lecture?.topicId == 0) "General" else "Subject") }
+    LaunchedEffect(lecture?.stableId) {
+        val activeLecture = lecture ?: return@LaunchedEffect
+        val manager = TelegramAuthManager.getInstance(androidx.compose.ui.platform.LocalContext.current) { }
+        manager.start()
+        activeLecture.thumbnailFileId?.let { fileId ->
+            manager.sendRequest(TdApi.DownloadFile(fileId, 16, 0L, 0L, true)) { result ->
+                val path = (result as? TdApi.File)?.local?.path
+                if (!path.isNullOrBlank() && File(path).isFile) {
+                    android.os.Handler(android.os.Looper.getMainLooper()).post { thumbnailPath = path }
+                }
+            }
+        }
+        if (activeLecture.topicId != 0) {
+            manager.sendRequest(TdApi.GetForumTopics(activeLecture.chatId, "", 0, 0L, 0, 100)) { result ->
+                val topics = result as? TdApi.ForumTopics
+                val name = topics?.topics?.firstOrNull { it.info.forumTopicId == activeLecture.topicId }?.info?.name
+                if (!name.isNullOrBlank()) android.os.Handler(android.os.Looper.getMainLooper()).post { subjectName = name }
+            }
+        }
+    }
     var playing by remember(player) { mutableStateOf(player.isPlaying) }
     var position by remember(player) { mutableLongStateOf(player.currentPosition.coerceAtLeast(0L)) }
     var duration by remember(player) { mutableLongStateOf(player.duration.takeIf { it > 0L } ?: 0L) }
@@ -2065,10 +2087,14 @@ private fun MiniPlayerOverlay(file: DriveItem, lecture: TelegramLecture?, player
     val fraction = if (duration > 0L) (position.toFloat() / duration.toFloat()).coerceIn(0f,1f) else 0f
     Box(modifier.fillMaxWidth().height(60.dp).shadow(14.dp,shape,clip=false).clip(shape).background(Brush.verticalGradient(listOf(Color(0xF0222940),Color(0xF0181A28)))).border(1.dp,Brush.linearGradient(listOf(Color.White.copy(alpha=0.28f),Color(0xFF6B78FF).copy(alpha=0.16f),Color.White.copy(alpha=0.06f))),shape).iosPressable(scaleDown = 0.985f, onClick = onExpand)) {
         Row(Modifier.fillMaxSize().padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.size(58.dp,34.dp).clip(RoundedCornerShape(9.dp)).background(Brush.linearGradient(listOf(Color(0xFF0A84FF).copy(alpha=0.42f),Color(0xFF7B2CBF).copy(alpha=0.38f),Color(0xFF22283A)))),contentAlignment=Alignment.Center) { Icon(Icons.Default.PlayCircle,null,tint=Color.White,modifier=Modifier.size(25.dp)) }
+            Box(Modifier.size(58.dp,34.dp).clip(RoundedCornerShape(8.dp)).background(Brush.linearGradient(listOf(Color(0xFF0A84FF).copy(alpha=0.42f),Color(0xFF7B2CBF).copy(alpha=0.38f),Color(0xFF22283A)))),contentAlignment=Alignment.Center) {
+                if (thumbnailPath != null) AsyncImage(model = File(thumbnailPath!!), contentDescription = "Lecture thumbnail",
+                    modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                else Icon(Icons.Default.PlayCircle,null,tint=Color.White,modifier=Modifier.size(25.dp))
+            }
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.Center) {
                 Text(file.name,color=Color.White,fontSize=13.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
-                Text(if(lecture!=null) "Telegram • Lecture" else "Now playing",color=Color(0xFFCBD4EA),fontSize=11.sp,maxLines=1)
+                Text(if(lecture!=null) subjectName else "Now playing",color=Color(0xFFCBD4EA),fontSize=11.sp,maxLines=1)
             }
             IconButton(onClick={if(player.isPlaying) player.pause() else player.play()},modifier=Modifier.size(36.dp)) { Icon(if(playing) Icons.Default.Pause else Icons.Default.PlayArrow,if(playing) "Pause" else "Play",tint=Color.White,modifier=Modifier.size(21.dp)) }
             IconButton(onClick=onClose,modifier=Modifier.size(32.dp)) { Icon(Icons.Default.Close,"Close mini-player",tint=Color.White.copy(alpha=0.7f),modifier=Modifier.size(18.dp)) }
