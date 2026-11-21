@@ -2332,7 +2332,7 @@ private class TelegramLibraryScreenState {
 }
 
 @Composable
-private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onPlayLecture: (TelegramLecture) -> Unit, onDownloadLecture: (TelegramLecture) -> Unit, downloadedLectures: List<DownloadedLecture>, downloadWorkItems: List<WorkInfo>, setupMode: Boolean, onManageSources: () -> Unit = {}, onProfile: () -> Unit = onManageSources, activeEdition: MedVaultEdition, onEditionChange: (MedVaultEdition) -> Unit, state: TelegramLibraryScreenState, progressRevision: Int, onDeleteOffline: (DownloadedLecture) -> Unit) {
+private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onPlayLecture: (TelegramLecture) -> Unit, onDownloadLecture: (TelegramLecture) -> Unit, downloadedLectures: List<DownloadedLecture>, downloadWorkItems: List<WorkInfo>, setupMode: Boolean, onManageSources: () -> Unit = {}, onProfile: () -> Unit = onManageSources, activeEdition: MedVaultEdition, onEditionChange: (MedVaultEdition) -> Unit = {}, state: TelegramLibraryScreenState, progressRevision: Int, onDeleteOffline: (DownloadedLecture) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     DisposableEffect(state) {
         onDispose { state.cancelTopicRequest() }
