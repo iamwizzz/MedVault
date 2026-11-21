@@ -389,11 +389,18 @@ fun TelegramDocumentLibraryScreen(
             }
             val currentTopic = topics[index]
             library.loadAllTopicMessages(currentTopic) { result ->
-                result.onSuccess { page ->
-                    collected += page.mapNotNull { TelegramPdfDocument.fromMessage(currentTopic.chatId, currentTopic.topicId, it) }
-                        .distinctBy { it.stableId }.map { currentTopic.name to it }
+                if (result.isFailure) {
+                    StudyMain.post {
+                        error = result.exceptionOrNull()?.message ?: "Could not search this source. Retry."
+                        allDocumentsLoading = false
+                    }
+                } else {
+                    result.getOrNull()?.let { page ->
+                        collected += page.mapNotNull { TelegramPdfDocument.fromMessage(currentTopic.chatId, currentTopic.topicId, it) }
+                            .distinctBy { it.stableId }.map { currentTopic.name to it }
+                    }
+                    loadTopicAt(index + 1)
                 }
-                loadTopicAt(index + 1)
             }
         }
         loadTopicAt(0)
