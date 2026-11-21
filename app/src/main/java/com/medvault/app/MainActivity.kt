@@ -1947,13 +1947,18 @@ private fun MedVaultRoot(
             targetState = screen,
             modifier = Modifier.weight(1f).fillMaxWidth().padding(bottom = if (miniPlayerVisible && screen != "player") 68.dp else 0.dp).nestedScroll(dockScrollConnection),
             transitionSpec = {
-                if (initialState == "player" || targetState == "player") EnterTransition.None togetherWith ExitTransition.None
-                else (fadeIn(animationSpec = LiquidMotion.FadeIn) +
-                    slideInHorizontally(animationSpec = LiquidMotion.NavigationOffset) { it / 5 } +
-                    scaleIn(initialScale = 0.985f, animationSpec = LiquidMotion.Navigation)) togetherWith
-                    (fadeOut(animationSpec = LiquidMotion.FadeOut) +
-                    slideOutHorizontally(animationSpec = LiquidMotion.NavigationOffset) { -it / 9 } +
-                    androidx.compose.animation.scaleOut(targetScale = 0.992f, animationSpec = LiquidMotion.Navigation))
+                if (initialState == "player" || targetState == "player") {
+                    EnterTransition.None togetherWith ExitTransition.None
+                } else if (initialState in mainTabs && targetState in mainTabs) {
+                    (fadeIn(animationSpec = tween(180)) +
+                        scaleIn(initialScale = 0.985f, animationSpec = MedVaultMotion.SnappySpring)) togetherWith
+                        fadeOut(animationSpec = tween(140))
+                } else {
+                    (slideInHorizontally(initialOffsetX = { it }, animationSpec = MedVaultMotion.FluidSpring) +
+                        fadeIn(animationSpec = tween(180))) togetherWith
+                        (slideOutHorizontally(targetOffsetX = { -it / 4 }, animationSpec = MedVaultMotion.FluidSpring) +
+                            fadeOut(animationSpec = tween(200)))
+                }
             },
             label = "medvault_navigation"
         ) { targetScreen ->
@@ -4254,9 +4259,9 @@ private fun PlayerControlsVisibility(
 ) {
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(animationSpec = tween(220)) +
-            scaleIn(initialScale = 0.985f, animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f)),
-        exit = fadeOut(animationSpec = tween(240)),
+        enter = fadeIn(animationSpec = tween(150)) +
+            scaleIn(initialScale = 0.985f, animationSpec = MedVaultMotion.FluidSpring),
+        exit = fadeOut(animationSpec = tween(260)),
         modifier = Modifier.fillMaxSize()
     ) {
         content()
