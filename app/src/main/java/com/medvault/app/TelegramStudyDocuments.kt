@@ -459,7 +459,7 @@ fun TelegramDocumentLibraryScreen(
                     colors = CardDefaults.cardColors(containerColor = Color.Transparent), border = null) {
                     Column(Modifier.fillMaxSize().padding(13.dp), verticalArrangement = Arrangement.SpaceBetween) {
                         Icon(Icons.Default.PictureAsPdf, null, tint = Color(0xFFBF5AF2), modifier = Modifier.size(20.dp))
-                        Text(documents.size.toString(), color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                        Text(allDocuments.size.toString(), color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                         Text("Loaded Documents", color = Color.White.copy(alpha = 0.76f), fontSize = 11.sp)
                     }
                 }
