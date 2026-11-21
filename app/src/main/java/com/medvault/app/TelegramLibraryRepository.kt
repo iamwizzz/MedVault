@@ -183,7 +183,10 @@ class TelegramLibraryRepository(context: Context, private val auth: TelegramAuth
         callback: (Result<List<TdApi.Message>>) -> Unit
     ) {
         val cacheKey = "${topic.chatId}:${topic.topicId}"
-        messageCache[cacheKey]?.let { callback(Result.success(it)) }
+        messageCache[cacheKey]?.let {
+            callback(Result.success(it))
+            return
+        }
         val collected = linkedMapOf<Long, TdApi.Message>()
         fun loadPage(fromMessageId: Long) {
             loadTopicMessages(topic, fromMessageId = fromMessageId, limit = 100) { result ->
