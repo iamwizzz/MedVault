@@ -1954,9 +1954,9 @@ private fun MedVaultRoot(
                         scaleIn(initialScale = 0.985f, animationSpec = MedVaultMotion.SnappySpring)) togetherWith
                         fadeOut(animationSpec = tween(140))
                 } else {
-                    (slideInHorizontally(initialOffsetX = { it }, animationSpec = MedVaultMotion.FluidSpring) +
+                    (slideInHorizontally(initialOffsetX = { it }, animationSpec = LiquidMotion.NavigationOffset) +
                         fadeIn(animationSpec = tween(180))) togetherWith
-                        (slideOutHorizontally(targetOffsetX = { -it / 4 }, animationSpec = MedVaultMotion.FluidSpring) +
+                        (slideOutHorizontally(targetOffsetX = { -it / 4 }, animationSpec = LiquidMotion.NavigationOffset) +
                             fadeOut(animationSpec = tween(200)))
                 }
             },
