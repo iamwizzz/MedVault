@@ -57,7 +57,7 @@ class TelegramLibraryRepository(context: Context, private val auth: TelegramAuth
     }
 
     fun discoverForumSources(callback: (Result<List<TelegramSourceCandidate>>) -> Unit) {
-        auth.sendRequest(TdApi.GetChats(TdApi.ChatListMain(), 200)) { result ->
+        requestWithTimeout(TdApi.GetChats(TdApi.ChatListMain(), 200)) { result ->
             if (result is TdApi.Error) {
                 callback(Result.failure(IllegalStateException(result.message)))
                 return@sendRequest
@@ -80,12 +80,12 @@ class TelegramLibraryRepository(context: Context, private val auth: TelegramAuth
                 }
             }
             chatIds.forEach { chatId ->
-                auth.sendRequest(TdApi.GetChat(chatId)) { chatResult ->
+                requestWithTimeout(TdApi.GetChat(chatId)) { chatResult ->
                     val chat = chatResult as? TdApi.Chat
                     when (val type = chat?.type) {
                         is TdApi.ChatTypeSupergroup -> {
                             if (!type.isChannel) {
-                                auth.sendRequest(TdApi.GetSupergroup(type.supergroupId)) { supergroup ->
+                                requestWithTimeout(TdApi.GetSupergroup(type.supergroupId)) { supergroup ->
                                     if (supergroup is TdApi.Supergroup) {
                                         candidates.add(TelegramSourceCandidate(chat!!.id, chat.title, isForum = supergroup.isForum))
                                     }
@@ -94,7 +94,7 @@ class TelegramLibraryRepository(context: Context, private val auth: TelegramAuth
                             } else finishOne()
                         }
                         is TdApi.ChatTypeBasicGroup -> {
-                            auth.sendRequest(TdApi.GetBasicGroup(type.basicGroupId)) { basicGroup ->
+                            requestWithTimeout(TdApi.GetBasicGroup(type.basicGroupId)) { basicGroup ->
                                 if (basicGroup is TdApi.BasicGroup) {
                                     candidates.add(TelegramSourceCandidate(chat!!.id, chat.title, isForum = false))
                                 }
