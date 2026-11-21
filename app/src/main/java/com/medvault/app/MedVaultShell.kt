@@ -269,7 +269,7 @@ fun MedVaultHomeScreen(
                             Modifier.fillMaxWidth().aspectRatio(16f / 9f)
                                 .liquidGlassCard(22.dp, HomeBlue)
                                 .clip(RoundedCornerShape(22.dp))
-                                .medVaultClickable { onResumeLecture(resume) }
+                                .iosPressable(scaleDown = 0.985f) { onResumeLecture(resume) }
                         ) {
                             // Watch history stores no thumbnail URL; use a cinematic poster fallback
                             // until a thumbnail is persisted with the history record.
@@ -483,7 +483,8 @@ private fun HomeSquareActionTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(onClick = onClick, modifier = modifier.height(96.dp).tintedGlassTile(accent, 18.dp),
+    Surface(modifier = modifier.height(96.dp).tintedGlassTile(accent, 18.dp)
+            .iosPressable(scaleDown = 0.94f, onClick = onClick),
         shape = RoundedCornerShape(18.dp), color = Color.Transparent) {
         Column(Modifier.fillMaxSize().padding(horizontal = 3.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
@@ -504,7 +505,8 @@ private fun HomePillActionTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(onClick = onClick, modifier = modifier.height(56.dp).tintedGlassTile(accent, 16.dp),
+    Surface(modifier = modifier.height(56.dp).tintedGlassTile(accent, 16.dp)
+            .iosPressable(scaleDown = 0.965f, onClick = onClick),
         shape = RoundedCornerShape(16.dp), color = Color.Transparent) {
         Row(Modifier.fillMaxSize().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
