@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -337,7 +338,7 @@ fun TelegramDocumentLibraryScreen(
     }
 
     LaunchedEffect(repo, sourceEdition) {
-        if (state.loadedSourceEdition != sourceEdition || state.loadedRepo !== library) {
+        if (state.loadedSourceEdition != sourceEdition || state.loadedRepo !== repo) {
             selectedTopic = null
             documents = emptyList()
             topics = emptyList()
@@ -348,7 +349,7 @@ fun TelegramDocumentLibraryScreen(
             error = null
             status = null
             state.loadedSourceEdition = sourceEdition
-            state.loadedRepo = library
+            state.loadedRepo = repo
         }
     }
     LaunchedEffect(repo, sourceEdition, authState, retryGeneration) {
