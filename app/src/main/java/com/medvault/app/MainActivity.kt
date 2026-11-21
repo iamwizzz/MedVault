@@ -2790,9 +2790,13 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                         }
                     }
                 }
-                if (visibleTopics.isEmpty() && topicSearch.isNotBlank()) {
+                if (visibleTopics.isEmpty() && busy) {
+                    items(5) { SkeletonBox(Modifier.fillMaxWidth().height(76.dp), cornerRadius = 18.dp) }
+                }
+                if (visibleTopics.isEmpty() && !busy && error == null) {
                     item {
-                        Text("No subjects match this search.", color = Color(0xFF9299AA), fontSize = 13.sp,
+                        Text(if (topicSearch.isNotBlank()) "No subjects match this search." else "No subjects found in this source.",
+                            color = Color(0xFF9299AA), fontSize = 13.sp,
                             modifier = Modifier.fillMaxWidth().padding(vertical = 22.dp))
                     }
                 }
