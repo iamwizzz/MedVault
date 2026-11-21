@@ -386,6 +386,16 @@ fun TelegramDocumentLibraryScreen(
             state.loadedRepo = repo
         }
     }
+    LaunchedEffect(authState) {
+        if (authState == TelegramAuthManager.State.Starting) {
+            kotlinx.coroutines.delay(12_000L)
+            if (authState == TelegramAuthManager.State.Starting) {
+                error = "Content account connection timed out. Retry the connection."
+                busy = false
+            }
+        }
+    }
+
     LaunchedEffect(repo, sourceEdition, authState, retryGeneration) {
         val library = repo ?: return@LaunchedEffect
         selectedGroup = library.selectedTitle(sourceEdition)
@@ -456,7 +466,6 @@ fun TelegramDocumentLibraryScreen(
             if (edition == MedVaultEdition.QBANK) {
                 TextButton(onClick = onOpenPractice) { Text("Practice", color = MedVaultIOS.accentPrimary, fontWeight = FontWeight.SemiBold) }
             }
-            if (busy) SkeletonBox(Modifier.size(20.dp), cornerRadius = 6.dp)
         }
 
         if (authState is TelegramAuthManager.State.Ready && repo?.selectedChatId(sourceEdition) != null) {
@@ -500,14 +509,25 @@ fun TelegramDocumentLibraryScreen(
                 }
             }
         }
-        if (authState == TelegramAuthManager.State.Starting ||
-            ((authState as? TelegramAuthManager.State.Failed)?.message?.let(::isTdLibInitializationError) == true)) {
+        if ((authState == TelegramAuthManager.State.Starting ||
+            ((authState as? TelegramAuthManager.State.Failed)?.message?.let(::isTdLibInitializationError) == true)) && topics.isEmpty() && error == null) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 repeat(5) { SkeletonBox(Modifier.fillMaxWidth().height(76.dp), cornerRadius = 18.dp) }
             }
-        } else if (authState !is TelegramAuthManager.State.Ready) {
-            Text("Connect your content account to access this library.", color = StudyMuted)
-            Button(onClick = onConnectAccount) { Text("Connect account") }
+        } else if (authState !is TelegramAuthManager.State.Ready && topics.isEmpty()) {
+            if (error != null) {
+                Card(Modifier.fillMaxWidth().liquidGlassCard(18.dp), colors = CardDefaults.cardColors(containerColor = Color.Transparent)) {
+                    Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Couldn't load library", Modifier.weight(1f), color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Surface(color = Color(0xFF0A84FF), shape = CircleShape, modifier = Modifier.clickable { onConnectAccount() }) {
+                            Text("Retry", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = Color.White, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            } else {
+                Text("Connect your content account to access this library.", color = StudyMuted)
+                Button(onClick = onConnectAccount) { Text("Connect account") }
+            }
         } else if (repo?.selectedChatId(sourceEdition) == null) {
             Card(
                 modifier = Modifier.fillMaxWidth().liquidGlassCard(18.dp),
@@ -525,10 +545,14 @@ fun TelegramDocumentLibraryScreen(
                 }
             }
         } else if (selectedTopic == null && documentSearch.isBlank()) {
-            if (error != null) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(error.orEmpty(), Modifier.weight(1f), color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-                    TextButton(onClick = { retryGeneration++ }) { Text("Retry") }
+            if (error != null && topics.isEmpty()) {
+                Card(Modifier.fillMaxWidth().liquidGlassCard(18.dp), colors = CardDefaults.cardColors(containerColor = Color.Transparent)) {
+                    Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Couldn't load library", Modifier.weight(1f), color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Surface(color = Color(0xFF0A84FF), shape = CircleShape, modifier = Modifier.clickable { retryGeneration++ }) {
+                            Text("Retry", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = Color.White, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
             }
             LazyColumn(state = documentListState, verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 104.dp)) {
@@ -561,7 +585,7 @@ fun TelegramDocumentLibraryScreen(
                         }
                     }
                 }
-                if (topics.isEmpty() && busy) {
+                if (topics.isEmpty() && busy && error == null) {
                     items(5) { SkeletonBox(Modifier.fillMaxWidth().height(64.dp), cornerRadius = 18.dp) }
                 }
                 if (topics.isEmpty() && !busy && error == null) item { Text("No topics found in this source group.", color = StudyMuted) }
@@ -670,7 +694,7 @@ fun TelegramDocumentLibraryScreen(
                         }
                     }
                 }
-                if (visibleDocuments.isEmpty() && busy) {
+                if (visibleDocuments.isEmpty() && busy && error == null) {
                     items(4) { SkeletonBox(Modifier.fillMaxWidth().height(112.dp), cornerRadius = 18.dp) }
                 }
                 if (visibleDocuments.isEmpty() && !busy && !allDocumentsLoading && error == null) item {
@@ -678,7 +702,7 @@ fun TelegramDocumentLibraryScreen(
                         color = StudyMuted, fontSize = 13.sp,
                         modifier = Modifier.fillMaxWidth().padding(vertical = 22.dp))
                 }
-                if (visibleDocuments.isEmpty() && allDocumentsLoading) {
+                if (visibleDocuments.isEmpty() && allDocumentsLoading && error == null) {
                     items(4) { SkeletonBox(Modifier.fillMaxWidth().height(112.dp), cornerRadius = 18.dp) }
                 }
             }
