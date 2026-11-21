@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
@@ -204,7 +205,17 @@ internal fun TelegramLectureWorkspace(
                                     if (current) { Spacer(Modifier.width(7.dp)); Text("Playing", Modifier.clip(RoundedCornerShape(5.dp)).background(Color(0x223F83D8)).padding(horizontal=6.dp,vertical=2.dp), color=Color(0xFF9DB8FF), fontSize=8.sp, fontWeight=FontWeight.SemiBold) }
                                     else if (completed) { Spacer(Modifier.width(7.dp)); Text("✓ COMPLETED", color=Color(0xFF6ADBCB), fontSize=8.sp, fontWeight=FontWeight.Bold) }
                                 }
-                                if (!completed && progress > 0f) { Spacer(Modifier.height(2.dp)); LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(3.dp), color = Color(0xFF78AFFF), trackColor = Color.White.copy(alpha = 0.10f)) }
+                                if (!completed && progress > 0f) {
+                                    Box(
+                                        Modifier.fillMaxWidth().height(3.dp).clip(CircleShape)
+                                            .background(Color.White.copy(alpha = 0.10f))
+                                    ) {
+                                        Box(
+                                            Modifier.fillMaxWidth(progress).fillMaxHeight().clip(CircleShape)
+                                                .background(Color(0xFF78AFFF))
+                                        )
+                                    }
+                                }
                             }
                             Icon(Icons.Default.ChevronRight,null,tint=Color(0xFF647084),modifier=Modifier.size(18.dp))
                         }
