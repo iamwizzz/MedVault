@@ -8,13 +8,64 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import androidx.lifecycle.Observer
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
 
+enum class DownloadMediaType { VIDEO, PDF }
+enum class DownloadStatus { DOWNLOADING, COMPLETED, FAILED }
+
+data class ActiveDownload(
+    val fileId: String,
+    val title: String,
+    val subtitle: String,
+    val type: DownloadMediaType,
+    val downloadedBytes: Long,
+    val totalBytes: Long,
+    val progress: Float,
+    val status: DownloadStatus,
+    val workInfo: WorkInfo
+)
+
 class DownloadRepository(context: Context) {
     private val appContext = context.applicationContext
     private val workManager = WorkManager.getInstance(appContext)
+    private val mutableActiveDownloads = MutableStateFlow<List<ActiveDownload>>(emptyList())
+    val activeDownloads: StateFlow<List<ActiveDownload>> = mutableActiveDownloads
+
+    private val downloadObserver = Observer<List<WorkInfo>> { workItems ->
+        mutableActiveDownloads.value = workItems.orEmpty().mapNotNull { work ->
+            if (work.state == WorkInfo.State.CANCELLED) return@mapNotNull null
+            val source = if ("medvault_source_telegram" in work.tags) "Telegram" else "Google Drive"
+            val mime = work.inputData.getString(TelegramDownloadWorker.KEY_MIME_TYPE).orEmpty()
+            val fileName = work.inputData.getString(TelegramDownloadWorker.KEY_FILE_NAME)
+                ?: work.inputData.getString(DriveDownloadWorker.KEY_FILE_NAME) ?: "Download"
+            val type = if (mime.equals("application/pdf", true) || fileName.endsWith(".pdf", true))
+                DownloadMediaType.PDF else DownloadMediaType.VIDEO
+            val downloaded = work.progress.getLong(DriveDownloadWorker.KEY_DOWNLOADED, 0L).coerceAtLeast(0L)
+            val total = work.progress.getLong(DriveDownloadWorker.KEY_TOTAL,
+                work.inputData.getLong(TelegramDownloadWorker.KEY_FILE_SIZE, 0L)).coerceAtLeast(0L)
+            val percent = work.progress.getInt("progress", 0).coerceIn(0, 100)
+            val status = when (work.state) {
+                WorkInfo.State.SUCCEEDED -> DownloadStatus.COMPLETED
+                WorkInfo.State.FAILED -> DownloadStatus.FAILED
+                else -> DownloadStatus.DOWNLOADING
+            }
+            val stableId = work.tags.firstOrNull { it.startsWith("medvault_telegram_id_") }
+                ?.removePrefix("medvault_telegram_id_") ?: work.id.toString()
+            ActiveDownload(stableId, fileName.substringBeforeLast('.'),
+                "$source · ${type.name.lowercase()}", type, downloaded, total,
+                if (total > 0L) (downloaded.toFloat() / total).coerceIn(0f, 1f) else percent / 100f,
+                status, work)
+        }
+    }
+
+    init {
+        observeAll().observeForever(downloadObserver)
+    }
 
     companion object {
         private const val DOWNLOAD_TAG = "medvault_download"
