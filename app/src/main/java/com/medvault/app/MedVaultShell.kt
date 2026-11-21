@@ -16,6 +16,7 @@ import android.graphics.Shader
 import android.os.Handler
 import android.os.Looper
 import android.view.PixelCopy
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
