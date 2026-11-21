@@ -2353,6 +2353,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
     var editionSearchResults by state.editionSearchResults
     var editionSearchLoading by state.editionSearchLoading
     var editionSearchLoaded by state.editionSearchLoaded
+    var searchRetryGeneration by remember { mutableIntStateOf(0) }
     var pendingDeleteLecture by remember { mutableStateOf<DownloadedLecture?>(null) }
     val pinPreferences = remember(context) {
         context.getSharedPreferences("medvault_pinned_lecture_subjects", android.content.Context.MODE_PRIVATE)
@@ -2434,7 +2435,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
             titleU = it.selectedTitle(MedVaultEdition.U)
         }
     }
-    LaunchedEffect(topicSearch, topic, repo, activeEdition, authState, topics) {
+    LaunchedEffect(topicSearch, topic, repo, activeEdition, authState, topics, searchRetryGeneration) {
         if (topic != null || topicSearch.isBlank() || authState !is TelegramAuthManager.State.Ready ||
             repo == null || repo?.selectedChatId(activeEdition) == null ||
             editionSearchLoaded == activeEdition || editionSearchLoading || topics.isEmpty()
@@ -2442,17 +2443,26 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
         editionSearchLoading = true
         val sourceRepo = repo ?: return@LaunchedEffect
         val collected = mutableListOf<Pair<String, TelegramLecture>>()
+        var searchFailure: String? = null
         fun loadTopicAt(index: Int) {
             if (index >= topics.size) {
-                editionSearchResults = editionSearchResults + (activeEdition to collected.toList())
-                editionSearchLoaded = activeEdition
                 editionSearchLoading = false
+                if (searchFailure == null) {
+                    editionSearchResults = editionSearchResults + (activeEdition to collected.toList())
+                    editionSearchLoaded = activeEdition
+                    error = null
+                } else {
+                    editionSearchLoaded = null
+                    error = searchFailure
+                }
                 return
             }
             val currentTopic = topics[index]
             sourceRepo.loadAllTopicMessages(currentTopic) { result ->
                 result.onSuccess { page ->
                     collected += sourceRepo.extractLectures(currentTopic, page).map { currentTopic.name to it }
+                }.onFailure {
+                    searchFailure = it.message ?: "Could not search this edition. Retry."
                 }
                 loadTopicAt(index + 1)
             }
