@@ -323,13 +323,7 @@ fun TelegramDocumentLibraryScreen(
         else -> activeEdition
     }
     val documentListState = rememberLazyListState()
-    val documentCollapseThreshold = with(androidx.compose.ui.platform.LocalDensity.current) { 44.dp.roundToPx() }
-    val documentHeaderCollapsed by remember {
-        derivedStateOf {
-            documentListState.firstVisibleItemIndex > 0 ||
-                documentListState.firstVisibleItemScrollOffset > documentCollapseThreshold
-        }
-    }
+    var retryGeneration by remember { mutableIntStateOf(0) }
     LaunchedEffect(selectedTopic, documentSearch) { documentListState.scrollToItem(0) }
 
 
@@ -342,7 +336,6 @@ fun TelegramDocumentLibraryScreen(
     }
 
     LaunchedEffect(repo, sourceEdition) {
-        val library = repo ?: return@LaunchedEffect
         if (state.loadedSourceEdition != sourceEdition) {
             selectedTopic = null
             documents = emptyList()
@@ -355,17 +348,27 @@ fun TelegramDocumentLibraryScreen(
             status = null
             state.loadedSourceEdition = sourceEdition
         }
+    }
+    LaunchedEffect(repo, sourceEdition, authState, retryGeneration) {
+        val library = repo ?: return@LaunchedEffect
         selectedGroup = library.selectedTitle(sourceEdition)
-        if (library.selectedChatId(sourceEdition) != null) {
-            busy = true
-            library.loadTopics(sourceEdition) { result ->
-                StudyMain.post {
-                    busy = false
-                    result.onSuccess { topics = it }.onFailure { error = it.message }
+        if (authState !is TelegramAuthManager.State.Ready) {
+            busy = authState is TelegramAuthManager.State.Starting
+            return@LaunchedEffect
+        }
+        if (library.selectedChatId(sourceEdition) == null) {
+            busy = false
+            return@LaunchedEffect
+        }
+        busy = true
+        error = null
+        library.loadTopics(sourceEdition) { result ->
+            StudyMain.post {
+                busy = false
+                result.onSuccess { topics = it }.onFailure {
+                    error = it.message ?: "Could not load documents. Check your connection and retry."
                 }
             }
-        } else {
-            busy = false
         }
     }
 
@@ -398,24 +401,19 @@ fun TelegramDocumentLibraryScreen(
 
     BackHandler(enabled = selectedTopic != null) { selectedTopic = null; documents = emptyList(); documentSearch = "" }
 
-    var noteFilter by remember { mutableStateOf(if (edition == MedVaultEdition.QBANK) "All Questions" else "All Notes") }
     Column(Modifier.fillMaxSize().ambientObsidianCanvas().padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        IosLargeTitleHeader(
-            title = if (edition == MedVaultEdition.QBANK) "QBank Vault" else "Notes Vault",
-            collapsed = documentHeaderCollapsed,
-            leading = {
-                IconButton(onClick = { if (selectedTopic != null) { selectedTopic = null; documents = emptyList(); documentSearch = "" } else onBack() }) {
-                    Icon(Icons.Default.ArrowBack, "Back", tint = MedVaultIOS.textPrimary)
-                }
-            },
-            trailing = {
-                if (edition == MedVaultEdition.QBANK) {
-                    TextButton(onClick = onOpenPractice) { Text("Practice", color = MedVaultIOS.accentPrimary, fontWeight = FontWeight.SemiBold) }
-                }
-                if (busy) SkeletonBox(Modifier.size(20.dp), cornerRadius = 6.dp)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { if (selectedTopic != null) { selectedTopic = null; documents = emptyList(); documentSearch = "" } else onBack() }) {
+                Icon(Icons.Default.ArrowBack, "Back", tint = MedVaultIOS.textPrimary)
             }
-        )
+            Text(if (edition == MedVaultEdition.QBANK) "QBank Vault" else "Notes Vault",
+                Modifier.weight(1f), color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+            if (edition == MedVaultEdition.QBANK) {
+                TextButton(onClick = onOpenPractice) { Text("Practice", color = MedVaultIOS.accentPrimary, fontWeight = FontWeight.SemiBold) }
+            }
+            if (busy) SkeletonBox(Modifier.size(20.dp), cornerRadius = 6.dp)
+        }
 
         if (authState is TelegramAuthManager.State.Ready && repo?.selectedChatId(sourceEdition) != null) {
             OutlinedTextField(
@@ -437,28 +435,8 @@ fun TelegramDocumentLibraryScreen(
             )
         }
 
-        if (authState is TelegramAuthManager.State.Ready && repo?.selectedChatId(sourceEdition) != null) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                (if (edition == MedVaultEdition.QBANK) listOf("All Questions", "Subject-wise", "Saved", "Downloaded") else listOf("All Notes", "Subject-wise", "Saved", "Downloaded")).forEach { filter ->
-                    val selected = noteFilter == filter
-                    val chipColor by androidx.compose.animation.animateColorAsState(
-                        targetValue = if (selected) Color(0xFF0A84FF) else Color.White.copy(alpha = 0.08f),
-                        animationSpec = androidx.compose.animation.core.tween(180),
-                        label = "study_filter_color"
-                    )
-                    Surface(
-                        modifier = Modifier.iosPressable(scaleDown = 0.94f, hapticTick = true) { noteFilter = filter },
-                        shape = CircleShape,
-                        color = chipColor,
-                        border = if (selected) null else androidx.compose.foundation.BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f))
-                    ) {
-                        Text(filter, Modifier.padding(horizontal = 10.dp, vertical = 8.dp), color = if (selected) Color.White else Color.White.copy(alpha = 0.78f),
-                            fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    }
-                }
-            }
-        }
-        if (edition == MedVaultEdition.QBANK) {
+
+        if (edition == MedVaultEdition.QBANK && authState is TelegramAuthManager.State.Ready && !busy && error == null) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Card(Modifier.weight(1f).height(96.dp).tintedGlassTile(Color(0xFF30D158), 20.dp),
                     colors = CardDefaults.cardColors(containerColor = Color.Transparent), border = null) {
