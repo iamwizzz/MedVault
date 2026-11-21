@@ -2704,14 +2704,25 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
             label = "subject_collection_transition"
         ) { targetTopic ->
             Column(Modifier.fillMaxSize()) {
-        if (authState == TelegramAuthManager.State.Starting ||
-            ((authState as? TelegramAuthManager.State.Failed)?.message?.let(::isTdLibInitializationError) == true)) {
+        if ((authState == TelegramAuthManager.State.Starting ||
+            ((authState as? TelegramAuthManager.State.Failed)?.message?.let(::isTdLibInitializationError) == true)) && topics.isEmpty() && error == null) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 repeat(5) { SkeletonBox(Modifier.fillMaxWidth().height(76.dp), cornerRadius = 18.dp) }
             }
-        } else if (authState !is TelegramAuthManager.State.Ready) {
-            Text("Content account is not connected.", color = AppMuted)
-            Button(onClick = onConnect) { Text("Connect account") }
+        } else if (authState !is TelegramAuthManager.State.Ready && topics.isEmpty()) {
+            if (error != null) {
+                Card(Modifier.fillMaxWidth().liquidGlassCard(18.dp), colors = CardDefaults.cardColors(containerColor = Color.Transparent)) {
+                    Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Couldn't load library", Modifier.weight(1f), color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Surface(color = Color(0xFF0A84FF), shape = CircleShape, modifier = Modifier.clickable { onConnect() }) {
+                            Text("Retry", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = Color.White, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            } else {
+                Text("Content account is not connected.", color = AppMuted)
+                Button(onClick = onConnect) { Text("Connect account") }
+            }
         } else if (targetTopic == null && setupMode) {
             Card(colors = CardDefaults.cardColors(containerColor = AppPanel)) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
