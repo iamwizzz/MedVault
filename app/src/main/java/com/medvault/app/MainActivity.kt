@@ -2713,7 +2713,12 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                     }
                 }
             } else {
-            error?.let { Text(it, color = Color(0xFFFF8A80), fontSize = 12.sp) }
+            error?.let {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(it, Modifier.weight(1f), color = Color(0xFFFF8A80), fontSize = 12.sp)
+                    TextButton(onClick = { editionLoadGeneration++ }) { Text("Retry") }
+                }
+            }
             if (repo?.selectedChatId(activeEdition) == null) {
                 Card(colors = CardDefaults.cardColors(containerColor = AppPanel)) {
                     Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
