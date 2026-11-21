@@ -500,7 +500,7 @@ fun TelegramDocumentLibraryScreen(
             LazyColumn(state = documentListState, verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 104.dp)) {
                 items(topics, key = { it.topicId }) { topic ->
                     Card(
-                        Modifier.fillMaxWidth().liquidGlassCard(18.dp).iosPressable {
+                        Modifier.animateItem().fillMaxWidth().liquidGlassCard(18.dp).iosPressable {
                             selectedTopic = topic
                             documentSearch = ""
                             documents = emptyList()
@@ -554,7 +554,7 @@ fun TelegramDocumentLibraryScreen(
                     val local = TelegramPdfStore.localFile(context, sourceEdition, document)
                     val isDownloaded = localFileRevision >= 0 && local.isFile
                     Card(
-                        modifier = Modifier.fillMaxWidth().liquidGlassCard(18.dp),
+                        modifier = Modifier.animateItem().fillMaxWidth().liquidGlassCard(18.dp),
                         colors = CardDefaults.cardColors(containerColor = Color.Transparent),
                         shape = RoundedCornerShape(18.dp), border = null
                     ) {
