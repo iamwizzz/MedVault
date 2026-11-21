@@ -4033,6 +4033,7 @@ private fun formatDriveSize(bytes: Long): String {
 // VIDEO PLAYER
 // =============================================================
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun VideoScreen(
     file: DriveItem,
