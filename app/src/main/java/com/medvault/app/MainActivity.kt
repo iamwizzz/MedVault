@@ -2052,9 +2052,10 @@ private fun MedVaultRoot(
 private fun MiniPlayerOverlay(file: DriveItem, lecture: TelegramLecture?, player: ExoPlayer, onExpand: () -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier) {
     var thumbnailPath by remember(lecture?.stableId) { mutableStateOf<String?>(null) }
     var subjectName by remember(lecture?.stableId) { mutableStateOf(if (lecture?.topicId == 0) "General" else "Subject") }
+    val miniContext = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(lecture?.stableId) {
         val activeLecture = lecture ?: return@LaunchedEffect
-        val manager = TelegramAuthManager.getInstance(androidx.compose.ui.platform.LocalContext.current) { }
+        val manager = TelegramAuthManager.getInstance(miniContext) { }
         manager.start()
         activeLecture.thumbnailFileId?.let { fileId ->
             manager.sendRequest(TdApi.DownloadFile(fileId, 16, 0L, 0L, true)) { result ->
