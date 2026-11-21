@@ -762,7 +762,7 @@ fun MedVaultBottomBar(
                         with(density) { (slotWidth * pillPosition + 4.dp).roundToPx() },
                         with(density) { 8.dp.roundToPx() }
                     )
-                }.width(slotWidth - 8.dp).height(48.dp)
+                }.width(slotWidth - 8.dp).height(48.dp).padding(vertical = 4.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(Color.White.copy(alpha = 0.14f))
             )
@@ -795,6 +795,8 @@ fun MedVaultBottomBar(
 @Composable
 fun MedVaultOfflineScreen(
     downloadedLectures: List<DownloadedLecture>,
+    activeDownloads: List<ActiveDownload> = emptyList(),
+    onCancelDownload: (androidx.work.WorkInfo) -> Unit = {},
     onOpenPdf: (File, String) -> Unit,
     onPlayOffline: (DownloadedLecture) -> Unit,
     onBack: () -> Unit,
@@ -888,7 +890,30 @@ fun MedVaultOfflineScreen(
             contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 104.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            item { Text("DOWNLOADED VIDEOS", color = ShellMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+            val liveDownloads = activeDownloads.filter { it.status == DownloadStatus.DOWNLOADING }
+            if (liveDownloads.isNotEmpty()) {
+                item { Text("ACTIVE DOWNLOADS", color = ShellBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                items(liveDownloads, key = { it.fileId }) { download ->
+                    Row(Modifier.fillMaxWidth().liquidPanel(ShellBlue, 18.dp).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Text(download.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(download.subtitle, color = ShellMuted, fontSize = 12.sp)
+                            Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.12f))) {
+                                Box(Modifier.fillMaxWidth(download.progress.coerceIn(0f, 1f)).fillMaxHeight().background(Color(0xFF0A84FF), CircleShape))
+                            }
+                            Text("${(download.progress * 100).toInt()}% • ${sizeLabel(download.downloadedBytes)} / ${sizeLabel(download.totalBytes)}",
+                                color = Color(0xFF38BDF8), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Surface(Modifier.size(32.dp).clickable { onCancelDownload(download.workInfo) }, color = Color.White.copy(alpha = 0.10f), shape = CircleShape) {
+                            Box(contentAlignment = Alignment.Center) { Text("×", color = Color.White, fontSize = 20.sp) }
+                        }
+                    }
+                }
+            }
+            if (downloadedLectures.isNotEmpty()) {
+                item { Text("DOWNLOADED VIDEOS", color = ShellMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+            }
             items(downloadedLectures, key = { it.fileId }) { lecture ->
                 Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MedVaultIOS.bgSurfacePrimary),
                     border = androidx.compose.foundation.BorderStroke(0.75.dp, MedVaultIOS.borderHairline)) {
@@ -909,7 +934,9 @@ fun MedVaultOfflineScreen(
                     }
                 }
             }
-            item { Spacer(Modifier.height(8.dp)); Text("DOWNLOADED PDFs", color = ShellMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+            if (pdfs.isNotEmpty()) {
+                item { Spacer(Modifier.height(8.dp)); Text("DOWNLOADED PDFs", color = ShellMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+            }
             items(pdfs, key = { it.absolutePath }) { file ->
                 Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MedVaultIOS.bgSurfacePrimary)) {
                     val key = "p:${file.absolutePath}"
@@ -932,7 +959,7 @@ fun MedVaultOfflineScreen(
                     }
                 }
             }
-            if (downloadedLectures.isEmpty() && pdfs.isEmpty()) {
+            if (downloadedLectures.isEmpty() && pdfs.isEmpty() && liveDownloads.isEmpty()) {
                 item { Text("Nothing downloaded yet.", color = ShellMuted, modifier = Modifier.padding(vertical = 20.dp)) }
             }
         }
