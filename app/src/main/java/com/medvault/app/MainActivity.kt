@@ -75,6 +75,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.livedata.observeAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -2051,7 +2052,7 @@ private fun MiniPlayerOverlay(file: DriveItem, lecture: TelegramLecture?, player
             Box(Modifier.size(64.dp,36.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF303038)),contentAlignment=Alignment.Center) { Icon(Icons.Default.PlayCircle,null,tint=Color.White,modifier=Modifier.size(25.dp)) }
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.Center) {
                 Text(file.name,color=Color.White,fontSize=13.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
-                Text(if(lecture!=null) "Lecture • ${formatWorkspaceDuration(lecture.durationSeconds)}" else "Now playing",color=Color.White.copy(alpha=0.62f),fontSize=11.sp,maxLines=1)
+                Text(if(lecture!=null) "Telegram lecture" else "Now playing",color=Color.White.copy(alpha=0.62f),fontSize=11.sp,maxLines=1)
             }
             IconButton(onClick={if(player.isPlaying) player.pause() else player.play()},modifier=Modifier.size(36.dp)) { Icon(if(playing) Icons.Default.Pause else Icons.Default.PlayArrow,if(playing) "Pause" else "Play",tint=Color.White,modifier=Modifier.size(21.dp)) }
             IconButton(onClick=onClose,modifier=Modifier.size(32.dp)) { Icon(Icons.Default.Close,"Close mini-player",tint=Color.White.copy(alpha=0.7f),modifier=Modifier.size(18.dp)) }
