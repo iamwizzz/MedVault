@@ -3935,7 +3935,7 @@ private fun VideoScreen(
                         PlayerTimeline(position,duration,{isSeeking=true;position=it},{player.seekTo(it.coerceIn(0L,duration.coerceAtLeast(0L)));position=it;isSeeking=false;MedVaultHaptics.perform(hapticView,MedVaultHaptics.Kind.LIGHT)},Modifier.fillMaxWidth().height(25.dp))
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                             Text("${formatTime(position)} / ${formatTime(duration)}",color=Color.White.copy(alpha=0.94f),fontSize=11.sp,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
-                            Surface(Modifier.height(29.dp).clickable{settingsExpanded=!settingsExpanded},shape=RoundedCornerShape(9.dp),color=Color.White.copy(alpha=0.12f),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=0.12f))){
+                            Surface(Modifier.height(29.dp).clickable{settingsExpanded=!settingsExpanded;MedVaultHaptics.perform(hapticView, MedVaultHaptics.Kind.LIGHT)},shape=RoundedCornerShape(9.dp),color=Color.White.copy(alpha=0.12f),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=0.12f))){
                                 Box(Modifier.padding(horizontal=9.dp),contentAlignment=Alignment.Center){Text(String.format(java.util.Locale.US,"%.1fx",speed),color=Color.White,fontSize=11.sp,fontWeight=FontWeight.SemiBold)}
                             }
                             IconButton(onClick=onPip,modifier=Modifier.size(34.dp)){Icon(Icons.Default.PictureInPictureAlt,"Picture in picture",tint=Color.White,modifier=Modifier.size(18.dp))}
