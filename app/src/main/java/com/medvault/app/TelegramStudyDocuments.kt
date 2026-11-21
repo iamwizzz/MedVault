@@ -647,7 +647,6 @@ fun TelegramDocumentLibraryScreen(
             }
         }
         status?.let { Text(it, color = StudyAccent, fontSize = 12.sp) }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
     }
     pendingDeletePdf?.let { file ->
         AlertDialog(
