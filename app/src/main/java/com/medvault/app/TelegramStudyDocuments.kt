@@ -106,6 +106,11 @@ object TelegramPdfStore {
     private val mutableActiveDownloads = MutableStateFlow<List<ActiveDownload>>(emptyList())
     val activeDownloads: StateFlow<List<ActiveDownload>> = mutableActiveDownloads
     private val cancelActions = ConcurrentHashMap<String, () -> Unit>()
+    private val pauseActions = ConcurrentHashMap<String, () -> Unit>()
+    private val resumeActions = ConcurrentHashMap<String, () -> Unit>()
+
+    fun pause(stableId: String) { pauseActions[stableId]?.invoke() }
+    fun resume(stableId: String) { resumeActions[stableId]?.invoke() }
 
     fun cancel(stableId: String) {
         cancelActions.remove(stableId)?.invoke()
@@ -116,8 +121,10 @@ object TelegramPdfStore {
         val total = file.size.takeIf { it > 0L } ?: document.fileSizeBytes
         val downloaded = file.local.downloadedSize.coerceAtLeast(0L)
         val progress = if (total > 0L) (downloaded.toFloat() / total).coerceIn(0f, 1f) else 0f
+        val previous = mutableActiveDownloads.value.firstOrNull { it.fileId == document.stableId }
         val item = ActiveDownload(document.stableId, document.title, "PDF · Study library",
-            DownloadMediaType.PDF, downloaded, total, progress, DownloadStatus.DOWNLOADING, null)
+            DownloadMediaType.PDF, downloaded, total, progress,
+            if (previous?.status == DownloadStatus.PAUSED) DownloadStatus.PAUSED else DownloadStatus.DOWNLOADING, null)
         mutableActiveDownloads.value = mutableActiveDownloads.value.filterNot { it.fileId == document.stableId } + item
     }
 
@@ -150,6 +157,8 @@ object TelegramPdfStore {
             if (!completed.compareAndSet(false, true)) return
             auth.removeUpdateListener(updateListener)
             cancelActions.remove(document.stableId)
+            pauseActions.remove(document.stableId)
+            resumeActions.remove(document.stableId)
             mutableActiveDownloads.value = mutableActiveDownloads.value.filterNot { it.fileId == document.stableId }
             StudyMain.post { callback(result) }
         }
@@ -180,18 +189,33 @@ object TelegramPdfStore {
             document.stableId, document.title, "PDF · Study library", DownloadMediaType.PDF,
             0L, document.fileSizeBytes, 0f, DownloadStatus.DOWNLOADING, null
         )
+        fun requestDownload() {
+            auth.sendRequest(TdApi.DownloadFile(document.fileId, 32, 0L, 0L, true)) { result ->
+                when (result) {
+                    is TdApi.File -> { updateProgress(document, result); copyCompletedFile(result) }
+                    is TdApi.Error -> finish(Result.failure(IllegalStateException(result.message)))
+                    else -> finish(Result.failure(IllegalStateException("Telegram returned an unexpected download response.")))
+                }
+            }
+        }
         cancelActions[document.stableId] = {
             runCatching { auth.sendRequest(TdApi.CancelDownloadFile(document.fileId, false)) { } }
             finish(Result.failure(IllegalStateException("Download cancelled.")))
         }
-        auth.addUpdateListener(updateListener)
-        auth.sendRequest(TdApi.DownloadFile(document.fileId, 32, 0L, 0L, true)) { result ->
-            when (result) {
-                is TdApi.File -> { updateProgress(document, result); copyCompletedFile(result) }
-                is TdApi.Error -> finish(Result.failure(IllegalStateException(result.message)))
-                else -> finish(Result.failure(IllegalStateException("Telegram returned an unexpected download response.")))
+        pauseActions[document.stableId] = {
+            runCatching { auth.sendRequest(TdApi.CancelDownloadFile(document.fileId, false)) { } }
+            mutableActiveDownloads.value = mutableActiveDownloads.value.map {
+                if (it.fileId == document.stableId) it.copy(status = DownloadStatus.PAUSED) else it
             }
         }
+        resumeActions[document.stableId] = {
+            mutableActiveDownloads.value = mutableActiveDownloads.value.map {
+                if (it.fileId == document.stableId) it.copy(status = DownloadStatus.DOWNLOADING) else it
+            }
+            requestDownload()
+        }
+        auth.addUpdateListener(updateListener)
+        requestDownload()
     }
 }
 
