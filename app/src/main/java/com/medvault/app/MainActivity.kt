@@ -3995,11 +3995,16 @@ private fun VideoScreen(
             PlayerControlsVisibility(visible = controlsVisible) {
                 BoxWithConstraints(Modifier.fillMaxSize().then(if (fullscreen) Modifier.windowInsetsPadding(WindowInsets.displayCutout) else Modifier)) {
                     val safe = if (fullscreen) 22.dp else 12.dp
-                    Column(Modifier.fillMaxSize()) {
-                        Box(Modifier.fillMaxWidth().height(if(fullscreen)112.dp else 78.dp).background(Brush.verticalGradient(listOf(Color(0x99000000),Color.Transparent))))
-                        Spacer(Modifier.weight(1f))
-                        Box(Modifier.fillMaxWidth().height(if(fullscreen)150.dp else 104.dp).background(Brush.verticalGradient(listOf(Color.Transparent,Color(0xCC000000)))))
-                    }
+                    Box(
+                        Modifier.fillMaxSize().background(
+                            Brush.verticalGradient(
+                                0.0f to Color.Black.copy(alpha = 0.55f),
+                                0.32f to Color.Transparent,
+                                0.68f to Color.Transparent,
+                                1.0f to Color.Black.copy(alpha = 0.55f)
+                            )
+                        )
+                    )
                     Surface(Modifier.align(Alignment.TopStart).padding(start=safe,top=safe).size(36.dp).iosPressable(scaleDown = 0.90f, onClick = onClose),
                         shape=CircleShape,color=Color.White.copy(alpha=0.12f),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=0.16f))) {
                         Box(contentAlignment=Alignment.Center){Icon(Icons.Default.ArrowBack,"Back to lecture list",tint=Color.White,modifier=Modifier.size(21.dp))}
