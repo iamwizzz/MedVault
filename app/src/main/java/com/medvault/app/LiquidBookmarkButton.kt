@@ -25,10 +25,11 @@ fun LiquidBookmarkButton(contentId: String, title: String, contentType: String, 
     val prefs = remember { context.getSharedPreferences("medvault_bookmarks", Context.MODE_PRIVATE) }
     var saved by remember(contentId) { mutableStateOf(prefs.contains(contentId)) }
     val haptics = rememberMedVaultHaptics()
+    val buttonShape = if (workspaceStyle) RoundedCornerShape(9.dp) else CircleShape
     Box(
-        Modifier.size(36.dp)
-            .background(Color.White.copy(alpha = if (saved) 0.17f else 0.075f), CircleShape)
-            .border(1.dp, Color.White.copy(alpha = if (saved) 0.24f else 0.12f), CircleShape)
+        (if (workspaceStyle) Modifier.width(36.dp).height(29.dp) else Modifier.size(36.dp))
+            .background(Color.White.copy(alpha = if (workspaceStyle) 0.12f else if (saved) 0.17f else 0.075f), buttonShape)
+            .border(1.dp, Color.White.copy(alpha = if (workspaceStyle) 0.12f else if (saved) 0.24f else 0.12f), buttonShape)
              .iosPressable(scaleDown = 0.94f) {
                 saved = !saved
                 if (saved) {
