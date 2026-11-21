@@ -427,6 +427,7 @@ fun TelegramDocumentLibraryScreen(
         ) return@LaunchedEffect
         allDocumentsLoading = true
         val collected = mutableListOf<Pair<String, TelegramPdfDocument>>()
+        val advancedTopics = mutableSetOf<Int>()
         fun loadTopicAt(index: Int) {
             if (index >= topics.size) {
                 allDocuments = collected.toList()
@@ -437,16 +438,23 @@ fun TelegramDocumentLibraryScreen(
             val currentTopic = topics[index]
             library.loadAllTopicMessages(currentTopic) { result ->
                 if (result.isFailure) {
-                    StudyMain.post {
-                        error = result.exceptionOrNull()?.message ?: "Could not search this source. Retry."
-                        allDocumentsLoading = false
+                    if (index !in advancedTopics) {
+                        StudyMain.post {
+                            error = result.exceptionOrNull()?.message ?: "Could not search this source. Retry."
+                            allDocumentsLoading = false
+                        }
                     }
                 } else {
-                    result.getOrNull()?.let { page ->
-                        collected += page.mapNotNull { TelegramPdfDocument.fromMessage(currentTopic.chatId, currentTopic.topicId, it) }
-                            .distinctBy { it.stableId }.map { currentTopic.name to it }
+                    val topicDocuments = result.getOrNull().orEmpty()
+                        .mapNotNull { TelegramPdfDocument.fromMessage(currentTopic.chatId, currentTopic.topicId, it) }
+                        .distinctBy { it.stableId }.map { currentTopic.name to it }
+                    StudyMain.post {
+                        collected.removeAll { it.first == currentTopic.name }
+                        collected += topicDocuments
+                        allDocuments = (allDocuments.filterNot { it.first == currentTopic.name } + topicDocuments)
+                            .distinctBy { it.second.stableId }
+                        if (advancedTopics.add(index)) loadTopicAt(index + 1)
                     }
-                    loadTopicAt(index + 1)
                 }
             }
         }
