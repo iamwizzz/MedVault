@@ -15,6 +15,8 @@ import android.util.Rational
 import android.widget.Toast
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.setContent
@@ -208,18 +210,23 @@ class MainActivity : ComponentActivity() {
         // System bars remain hidden; only the display cutout is respected.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes = window.attributes.apply {
-                layoutInDisplayCutoutMode =
+                layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else {
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
             }
         }
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).apply {
-            hide(WindowInsetsCompat.Type.systemBars())
-            // Do not reveal system bars from ordinary side/back-edge swipes.
-            // Android's notification shade remains available from the top edge.
-            systemBarsBehavior =
-                WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+            val hideTypes = if (fullscreen && resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+                WindowInsetsCompat.Type.systemBars()
+            } else {
+                WindowInsetsCompat.Type.statusBars()
+            }
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(hideTypes)
         }
     }
 
@@ -235,6 +242,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         applyImmersiveMode()
 
         activeAccountId = DriveTokenVault.getActiveAccountId(this) ?: "default"
@@ -304,6 +316,9 @@ class MainActivity : ComponentActivity() {
                 kotlinx.coroutines.delay(3200)
                 showBrandSplash = false
             }
+            LaunchedEffect(screen, fullscreen) {
+                applyImmersiveMode()
+            }
 
             LaunchedEffect(downloadWorkItems) {
                 downloadedLectures =
@@ -342,9 +357,6 @@ class MainActivity : ComponentActivity() {
                     Modifier
                         .fillMaxSize()
                         .ambientObsidianCanvas()
-                        // Keep backgrounds edge-to-edge, but keep controls and text
-                        // outside physical display cutouts on every orientation.
-                        .windowInsetsPadding(WindowInsets.displayCutout)
                 ) {
                 MedVaultRoot(
                     showBrandSplash = showBrandSplash,
@@ -2058,7 +2070,7 @@ private fun MedVaultRoot(
         // The floating dock must leave the entire IME area to the keyboard.
         // WindowInsets.isImeVisible is shared here so every searchable screen gets
         // the same behaviour without per-field keyboard workarounds.
-        if (screen in mainTabs && !pipMode && !showBrandSplash && !WindowInsets.isImeVisible) {
+        if (screen in mainTabs && !pipMode && !showBrandSplash && !launchFlowActive && !WindowInsets.isImeVisible) {
             MedVaultBottomBarHost(
                 selected = if (screen == "settings") "home" else screen,
                 compact = dockCompact,
@@ -2085,8 +2097,12 @@ private fun MedVaultRoot(
     val statusBarInset = WindowInsets.statusBars.getTop(LocalDensity.current)
     Box(
         Modifier.align(Alignment.TopCenter).fillMaxWidth()
-            .height(with(LocalDensity.current) { statusBarInset.toDp() } + 24.dp)
-            .background(Brush.verticalGradient(listOf(Color(0xFF070812).copy(alpha = 0.92f), Color.Transparent)))
+            .height(with(LocalDensity.current) { statusBarInset.toDp() } + 32.dp)
+            .background(Brush.verticalGradient(colorStops = arrayOf(
+                0.0f to Color(0xFF070812).copy(alpha = 0.88f),
+                0.55f to Color(0xFF070812).copy(alpha = 0.45f),
+                1.0f to Color.Transparent
+            )))
     )
     }
 }
@@ -4775,21 +4791,25 @@ class MedVaultLaunchFlowViewModel : ViewModel() {
         if (initialized) return
         initialized = true
         val savedName = prefs.getString("display_name", null)?.trim().orEmpty()
-        val hasRealProfile = savedName.isNotBlank() &&
-            !savedName.equals("Aftab Khan", ignoreCase = true) &&
-            !savedName.equals("Medical student", ignoreCase = true)
-        if (!prefs.getBoolean("onboarding_complete", false) && hasRealProfile) {
-            prefs.edit().putBoolean("onboarding_complete", true).apply()
+        val hasExistingAccount = DriveTokenVault.accounts(context = null).isNotEmpty()
+        val completed = prefs.getBoolean("has_completed_onboarding", false) ||
+            prefs.getBoolean("onboarding_complete", false) || savedName.isNotBlank() || hasExistingAccount
+        if (completed) {
+            // Commit synchronously before the first route is selected, so process death
+            // cannot send an established user back through onboarding.
+            prefs.edit().putBoolean("has_completed_onboarding", true)
+                .putBoolean("onboarding_complete", true).commit()
         }
         displayName = savedName
-        phase = if (prefs.getBoolean("onboarding_complete", false)) "home" else "welcome"
+        phase = if (completed) "home" else "welcome"
     }
 
     fun saveProfile(prefs: android.content.SharedPreferences, name: String) {
         val cleanName = name.trim()
         if (cleanName.isBlank()) return
         prefs.edit().putString("display_name", cleanName)
-            .putBoolean("onboarding_complete", true).apply()
+            .putBoolean("has_completed_onboarding", true)
+            .putBoolean("onboarding_complete", true).commit()
         displayName = cleanName
         phase = "home"
     }
