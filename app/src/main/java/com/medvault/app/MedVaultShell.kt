@@ -191,13 +191,11 @@ private fun Modifier.liquidPressFeedback(
  * API 31+ blur must be implemented at the parent/backdrop layer, not on this child.
  */
 internal fun Modifier.liquidGlassSurface(accent: Color = LiquidPalette.Primary, radius: androidx.compose.ui.unit.Dp = 18.dp): Modifier =
-    clip(RoundedCornerShape(radius)).background(MedVaultIOS.bgSurfacePrimary)
-        .border(androidx.compose.foundation.BorderStroke(0.75.dp, MedVaultIOS.borderHairline), RoundedCornerShape(radius))
+    liquidGlassCard(radius, accent)
 
 /** A low-cost glass-like surface: layered colour, a restrained highlight and a fine edge. */
 internal fun Modifier.liquidPanel(accent: Color = HomeBlue, radius: androidx.compose.ui.unit.Dp = 18.dp): Modifier =
-    clip(RoundedCornerShape(radius)).background(MedVaultIOS.bgSurfacePrimary)
-        .border(androidx.compose.foundation.BorderStroke(0.75.dp, MedVaultIOS.borderHairline), RoundedCornerShape(radius))
+    liquidGlassCard(radius, accent)
 
 
 @Composable
@@ -216,7 +214,7 @@ fun MedVaultHomeScreen(
     val homeCollapsed by remember {
         derivedStateOf { homeListState.firstVisibleItemIndex > 0 || homeListState.firstVisibleItemScrollOffset > homeThreshold }
     }
-    Box(Modifier.fillMaxSize().background(MedVaultIOS.bgCanvas)) {
+    Box(Modifier.fillMaxSize().ambientObsidianCanvas()) {
         LazyColumn(
             state = homeListState,
             modifier = Modifier.fillMaxSize(),
@@ -429,24 +427,30 @@ private fun HomeActionTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val accent = when (title) {
+        "Notes" -> Color(0xFF64D2FF)
+        "Rapid Revision" -> Color(0xFF30D158)
+        "Bookmarks" -> Color(0xFFBF5AF2)
+        "Study Planner" -> Color(0xFFFF9F0A)
+        "Flashcards" -> Color(0xFFBF5AF2)
+        else -> Color(0xFF0A84FF)
+    }
     val interactionSource = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick,
         interactionSource = interactionSource,
-        modifier = modifier
-            .liquidPanel(if (title == "Flashcards") LiquidViolet else LiquidTeal, 22.dp)
-            .liquidPressFeedback(interactionSource),
-        shape = RoundedCornerShape(22.dp),
+        modifier = modifier.liquidPanel(accent, 18.dp).liquidPressFeedback(interactionSource),
+        shape = RoundedCornerShape(18.dp),
         color = Color.Transparent
     ) {
         Column(Modifier.fillMaxWidth().heightIn(min = 142.dp).padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Surface(
-                color = (if (title == "Flashcards") LiquidViolet else LiquidTeal).copy(alpha = 0.13f),
-                shape = RoundedCornerShape(14.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, (if (title == "Flashcards") LiquidViolet else LiquidTeal).copy(alpha = 0.30f))
+                color = accent.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(12.dp),
+                border = androidx.compose.foundation.BorderStroke(0.8.dp, accent.copy(alpha = 0.34f))
             ) {
                 Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
-                    Icon(icon, null, tint = if (title == "Flashcards") LiquidViolet else LiquidTeal, modifier = Modifier.size(23.dp))
+                    Icon(icon, null, tint = accent, modifier = Modifier.size(20.dp))
                 }
             }
             Spacer(Modifier.weight(1f))
@@ -717,7 +721,7 @@ fun MedVaultOfflineScreen(
     val offlineCollapsed by remember {
         derivedStateOf { offlineListState.firstVisibleItemIndex > 0 || offlineListState.firstVisibleItemScrollOffset > offlineThreshold }
     }
-    Column(Modifier.fillMaxSize().background(MedVaultIOS.bgCanvas)) {
+    Column(Modifier.fillMaxSize().ambientObsidianCanvas()) {
         IosLargeTitleHeader(
             title = if (selectionMode) "$selectedCount selected" else "Downloads",
             collapsed = offlineCollapsed,
@@ -866,7 +870,7 @@ fun MedVaultSettingsScreen(onBack: () -> Unit, onStudySources: () -> Unit, onCon
     var editing by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     var showAbout by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
 
-    Column(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF0B1428), Color(0xFF080B12), Color(0xFF100B1B)))).verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxSize().ambientObsidianCanvas().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 16.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = ShellInk) }
             Column {
@@ -874,7 +878,7 @@ fun MedVaultSettingsScreen(onBack: () -> Unit, onStudySources: () -> Unit, onCon
                 Text("Profile & Settings", color = ShellInk, fontSize = 26.sp, fontWeight = FontWeight.Bold)
             }
         }
-        Card(colors = CardDefaults.cardColors(containerColor = Color(0xE6202D46)), shape = RoundedCornerShape(30.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.13f))) {
+        Card(modifier = Modifier.fillMaxWidth().liquidGlassCard(22.dp), colors = CardDefaults.cardColors(containerColor = Color.Transparent), shape = RoundedCornerShape(22.dp), border = null) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
