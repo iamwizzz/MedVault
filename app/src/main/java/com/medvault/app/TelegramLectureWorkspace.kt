@@ -47,7 +47,9 @@ internal fun TelegramLectureWorkspace(
     onSelectLecture: (TelegramLecture) -> Unit,
     watchRecords: List<WatchRecord>,
     activeEdition: MedVaultEdition,
-    onDownloadLecture: (TelegramLecture) -> Unit
+    onDownloadLecture: (TelegramLecture) -> Unit,
+    activeDownloads: List<ActiveDownload> = emptyList(),
+    downloadedLectures: List<DownloadedLecture> = emptyList()
 ) {
     val context=LocalContext.current
     val prefs=remember(lecture.stableId){context.getSharedPreferences("lecture_workspace",Context.MODE_PRIVATE)}
@@ -96,6 +98,8 @@ internal fun TelegramLectureWorkspace(
         }
     }
     val cleanTitle=lecture.title.replace(Regex("(?i)\\.(mp4|mkv|webm|mov|m4v|avi|3gp)$"),"").trim()
+    val currentDownload = activeDownloads.firstOrNull { it.fileId == lecture.stableId && it.status == DownloadStatus.DOWNLOADING }
+    val isDownloaded = downloadedLectures.any { it.source == "telegram" && it.fileId == lecture.stableId && File(it.localPath).isFile }
 
     var selectedTab by remember(lecture.stableId){mutableIntStateOf(0)}
     var autoPlay by remember(lecture.chatId, lecture.topicId) { mutableStateOf(true) }
@@ -133,8 +137,18 @@ internal fun TelegramLectureWorkspace(
                     val next = speedOptions[(speedOptions.indexOf(speed).coerceAtLeast(0) + 1) % speedOptions.size]
                     speed = next; player.setPlaybackSpeed(next)
                 }
-                PlayerWorkspaceAction("Download", Icons.Default.Download, Color(0xFF30D158), Modifier.weight(1f)) {
-                    onDownloadLecture(lecture)
+                PlayerWorkspaceAction(
+                    label = when {
+                        isDownloaded -> "Saved"
+                        currentDownload != null -> "${(currentDownload.progress * 100).toInt()}%"
+                        else -> "Download"
+                    },
+                    icon = if (isDownloaded) Icons.Default.CheckCircle else Icons.Default.Download,
+                    accent = if (isDownloaded) Color(0xFF30D158) else Color(0xFF0A84FF),
+                    modifier = Modifier.weight(1f),
+                    trailingProgress = currentDownload?.progress
+                ) {
+                    if (!isDownloaded && currentDownload == null) onDownloadLecture(lecture)
                 }
             }
         }
@@ -165,8 +179,10 @@ internal fun TelegramLectureWorkspace(
                     Text("UP NEXT", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     Text("${playlist.size} lectures in this subject", color = Color(0xFF8993A4), fontSize = 10.sp)
                 }
-                Text("Auto-play", color = Color(0xFFB8C2D4), fontSize = 11.sp)
-                Switch(checked = autoPlay, onCheckedChange = { autoPlay = it })
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Auto-play", color = Color(0xFFB8C2D4), fontSize = 11.sp)
+                    Switch(checked = autoPlay, onCheckedChange = { autoPlay = it })
+                }
             }
             Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
             when{
@@ -249,6 +265,7 @@ private fun PlayerWorkspaceAction(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     accent: Color,
     modifier: Modifier = Modifier,
+    trailingProgress: Float? = null,
     onClick: () -> Unit
 ) {
     Surface(
@@ -259,7 +276,12 @@ private fun PlayerWorkspaceAction(
     ) {
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Icon(icon, null, tint = accent, modifier = Modifier.size(20.dp))
+            if (trailingProgress != null) {
+                CircularProgressIndicator(progress = { trailingProgress.coerceIn(0f, 1f) },
+                    modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = accent, trackColor = Color.White.copy(alpha = 0.14f))
+            } else {
+                Icon(icon, null, tint = accent, modifier = Modifier.size(20.dp))
+            }
             Text(label, color = Color.White, fontSize = 10.sp, maxLines = 1)
         }
     }
