@@ -2707,6 +2707,12 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                             lecture.caption.contains(query, ignoreCase = true)
                     }
                 }
+                if (error != null) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(error.orEmpty(), Modifier.weight(1f), color = Color(0xFFFF8A80), fontSize = 12.sp)
+                        TextButton(onClick = { error = null; searchRetryGeneration++ }) { Text("Retry") }
+                    }
+                }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("VIDEOS", color = Color(0xFF9299AA), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
                     Spacer(Modifier.weight(1f))
@@ -2737,7 +2743,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                             }
                         }
                     }
-                    if (results.isEmpty() && !editionSearchLoading) item {
+                    if (results.isEmpty() && !editionSearchLoading && error == null) item {
                         Text("No videos match this search.", color = Color(0xFF9299AA), fontSize = 13.sp,
                             modifier = Modifier.fillMaxWidth().padding(vertical = 22.dp))
                     }
