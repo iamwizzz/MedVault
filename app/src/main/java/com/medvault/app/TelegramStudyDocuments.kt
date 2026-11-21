@@ -282,6 +282,7 @@ class TelegramDocumentLibraryState {
     val allDocumentsLoadedFor = mutableStateOf<MedVaultEdition?>(null)
     val allDocumentsLoading = mutableStateOf(false)
     var loadedSourceEdition: MedVaultEdition? = null
+    var loadedRepo: TelegramLibraryRepository? = null
 }
 
 @Composable
@@ -336,7 +337,7 @@ fun TelegramDocumentLibraryScreen(
     }
 
     LaunchedEffect(repo, sourceEdition) {
-        if (state.loadedSourceEdition != sourceEdition) {
+        if (state.loadedSourceEdition != sourceEdition || state.loadedRepo !== library) {
             selectedTopic = null
             documents = emptyList()
             topics = emptyList()
@@ -347,6 +348,7 @@ fun TelegramDocumentLibraryScreen(
             error = null
             status = null
             state.loadedSourceEdition = sourceEdition
+            state.loadedRepo = library
         }
     }
     LaunchedEffect(repo, sourceEdition, authState, retryGeneration) {
