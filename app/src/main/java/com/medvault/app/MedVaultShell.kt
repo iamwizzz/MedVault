@@ -796,7 +796,7 @@ fun MedVaultBottomBar(
 fun MedVaultOfflineScreen(
     downloadedLectures: List<DownloadedLecture>,
     activeDownloads: List<ActiveDownload> = emptyList(),
-    onCancelDownload: (androidx.work.WorkInfo) -> Unit = {},
+    onCancelActiveDownload: (ActiveDownload) -> Unit = {},
     onOpenPdf: (File, String) -> Unit,
     onPlayOffline: (DownloadedLecture) -> Unit,
     onBack: () -> Unit,
@@ -905,7 +905,7 @@ fun MedVaultOfflineScreen(
                                 color = Color(0xFF38BDF8), fontSize = 12.sp, fontWeight = FontWeight.Medium)
                         }
                         Spacer(Modifier.width(8.dp))
-                        Surface(Modifier.size(32.dp).clickable { onCancelDownload(download.workInfo) }, color = Color.White.copy(alpha = 0.10f), shape = CircleShape) {
+                        Surface(Modifier.size(32.dp).clickable { onCancelActiveDownload(download) }, color = Color.White.copy(alpha = 0.10f), shape = CircleShape) {
                             Box(contentAlignment = Alignment.Center) { Text("×", color = Color.White, fontSize = 20.sp) }
                         }
                     }
