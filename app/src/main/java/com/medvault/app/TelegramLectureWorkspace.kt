@@ -127,7 +127,7 @@ internal fun TelegramLectureWorkspace(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Surface(Modifier.weight(1f).height(76.dp).liquidGlassCard(14.dp, Color(0xFFBF5AF2)), shape = RoundedCornerShape(14.dp), color = Color(0xFF171C26)) {
                     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                        LiquidBookmarkButton("video:${lecture.stableId}", lecture.title, "video", activeEdition, workspaceStyle = true)
+                        LiquidBookmarkButton("video:${lecture.stableId}", lecture.title, "video", activeEdition)
                         Text("Bookmark", color = Color.White, fontSize = 10.sp)
                     }
                 }
