@@ -318,6 +318,8 @@ class TelegramDocumentLibraryState {
     val allDocumentsLoading = mutableStateOf(false)
     var loadedSourceEdition: MedVaultEdition? = null
     var loadedRepo: TelegramLibraryRepository? = null
+    val documentsCache = mutableMapOf<String, List<TelegramPdfDocument>>()
+    val allDocumentsCache = mutableMapOf<MedVaultEdition, List<Pair<String, TelegramPdfDocument>>>()
 }
 
 @Composable
@@ -377,8 +379,8 @@ fun TelegramDocumentLibraryScreen(
             documents = emptyList()
             topics = emptyList()
             documentSearch = ""
-            allDocuments = emptyList()
-            allDocumentsLoadedFor = null
+            allDocuments = state.allDocumentsCache[sourceEdition].orEmpty()
+            allDocumentsLoadedFor = sourceEdition.takeIf { it in state.allDocumentsCache }
             allDocumentsLoading = false
             error = null
             status = null
@@ -431,6 +433,7 @@ fun TelegramDocumentLibraryScreen(
         fun loadTopicAt(index: Int) {
             if (index >= topics.size) {
                 allDocuments = collected.toList()
+                state.allDocumentsCache[sourceEdition] = allDocuments
                 allDocumentsLoadedFor = sourceEdition
                 allDocumentsLoading = false
                 return
@@ -453,6 +456,7 @@ fun TelegramDocumentLibraryScreen(
                         collected += topicDocuments
                         allDocuments = (allDocuments.filterNot { it.first == currentTopic.name } + topicDocuments)
                             .distinctBy { it.second.stableId }
+                        state.allDocumentsCache[sourceEdition] = allDocuments
                         if (advancedTopics.add(index)) loadTopicAt(index + 1)
                     }
                 }
@@ -569,16 +573,22 @@ fun TelegramDocumentLibraryScreen(
                         Modifier.animateItem().fillMaxWidth().liquidGlassCard(18.dp).iosPressable {
                             selectedTopic = topic
                             documentSearch = ""
-                            documents = emptyList()
-                            busy = true
+                            val cacheKey = "${sourceEdition.name}:${topic.chatId}:${topic.topicId}"
+                            val cachedDocuments = state.documentsCache[cacheKey]
+                            documents = cachedDocuments.orEmpty()
+                            busy = cachedDocuments == null
                             error = null
                             repo?.loadAllTopicMessages(topic) { result ->
                                 StudyMain.post {
                                     busy = false
                                     result.onSuccess { messages ->
-                                        documents = messages.mapNotNull { TelegramPdfDocument.fromMessage(topic.chatId, topic.topicId, it) }
+                                        val freshDocuments = messages.mapNotNull { TelegramPdfDocument.fromMessage(topic.chatId, topic.topicId, it) }
                                             .distinctBy { it.stableId }
-                                    }.onFailure { error = it.message }
+                                        documents = freshDocuments
+                                        state.documentsCache[cacheKey] = freshDocuments
+                                    }.onFailure {
+                                        if (cachedDocuments == null) error = it.message
+                                    }
                                 }
                             }
                         },
