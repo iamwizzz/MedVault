@@ -2577,9 +2577,15 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("All Subjects", "Pre-Clinical", "Para-Clinical", "Clinical").forEach { filter ->
                     val selected = subjectFilter == filter
-                    Surface(onClick = { subjectFilter = filter }, shape = CircleShape,
-                        color = if (selected) Color(0xFF0A84FF) else Color.White.copy(alpha = 0.08f),
-                        border = if (selected) null else androidx.compose.foundation.BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f))) {
+                    val chipColor by androidx.compose.animation.animateColorAsState(
+                        targetValue = if (selected) Color(0xFF0A84FF) else Color.White.copy(alpha = 0.08f),
+                        animationSpec = tween(180), label = "video_filter_color"
+                    )
+                    Surface(
+                        modifier = Modifier.iosPressable(scaleDown = 0.94f, hapticTick = true) { subjectFilter = filter },
+                        shape = CircleShape, color = chipColor,
+                        border = if (selected) null else androidx.compose.foundation.BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f))
+                    ) {
                         Text(filter, Modifier.padding(horizontal = 11.dp, vertical = 8.dp), color = if (selected) Color.White else Color.White.copy(alpha = 0.78f),
                             fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
@@ -2591,13 +2597,12 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
             targetState = topic,
             transitionSpec = {
                 val enteringFromRight = targetState != null
-                val motion = spring<Float>(dampingRatio = 0.88f, stiffness = 430f)
-                val offsetMotion = spring<IntOffset>(dampingRatio = 0.90f, stiffness = 430f)
-                (fadeIn(animationSpec = tween(170)) +
-                    slideInHorizontally(animationSpec = offsetMotion) { width -> if (enteringFromRight) width / 7 else -width / 7 } +
-                    scaleIn(initialScale = 0.975f, animationSpec = motion)) togetherWith
-                    (fadeOut(animationSpec = tween(105)) +
-                    slideOutHorizontally(animationSpec = offsetMotion) { width -> if (enteringFromRight) -width / 10 else width / 10 })
+                val offsetMotion = LiquidMotion.NavigationOffset
+                (fadeIn(animationSpec = tween(180)) +
+                    slideInHorizontally(animationSpec = offsetMotion) { width -> if (enteringFromRight) width else -width } +
+                    scaleIn(initialScale = 0.985f, animationSpec = MedVaultMotion.FluidSpring)) togetherWith
+                    (fadeOut(animationSpec = tween(200)) +
+                    slideOutHorizontally(animationSpec = offsetMotion) { width -> if (enteringFromRight) -width / 4 else width / 4 })
             },
             label = "subject_collection_transition"
         ) { targetTopic ->
@@ -2664,7 +2669,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                     items(visibleTopics, key = { it.topicId }) { item ->
                         val accents = listOf(Color(0xFF0A84FF), Color(0xFFFF6B8A), Color(0xFF38BDF8), Color(0xFFBF5AF2), Color(0xFF30D158), Color(0xFFFF9F0A))
                         val accent = accents[(item.name.hashCode().ushr(1)) % accents.size]
-                        Card(Modifier.fillMaxWidth().liquidGlassCard(18.dp).medVaultClickable { openTopic(item) },
+                        Card(Modifier.animateItem().fillMaxWidth().liquidGlassCard(18.dp).iosPressable { openTopic(item) },
                             colors = CardDefaults.cardColors(containerColor = Color.Transparent), shape = RoundedCornerShape(18.dp), border = null) {
                             Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Box(Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(accent.copy(alpha = 0.16f))
