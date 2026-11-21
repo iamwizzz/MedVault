@@ -529,6 +529,8 @@ fun MedVaultBottomBarHost(
 ) {
     val context = LocalContext.current
     val density = androidx.compose.ui.platform.LocalDensity.current
+    val backdropBlurEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        context.getSystemService(WindowManager::class.java)?.isCrossWindowBlurEnabled == true
     val dockHeight = 64.dp
     val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val windowHeightPx = with(density) { (dockHeight + 12.dp + bottomInset).roundToPx() }
