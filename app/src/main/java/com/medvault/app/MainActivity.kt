@@ -2356,6 +2356,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
     var editionSearchLoaded by state.editionSearchLoaded
     var searchRetryGeneration by remember { mutableIntStateOf(0) }
     var pendingDeleteLecture by remember { mutableStateOf<DownloadedLecture?>(null) }
+    var editionMenuExpanded by remember { mutableStateOf(false) }
     val pinPreferences = remember(context) {
         context.getSharedPreferences("medvault_pinned_lecture_subjects", android.content.Context.MODE_PRIVATE)
     }
@@ -2555,14 +2556,34 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
             Text(topic?.name ?: "Video Library", Modifier.weight(1f), color = Color.White,
                 fontSize = 25.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (topic == null) {
-                Surface(shape = CircleShape, color = Color(0xF2181A28),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))) {
-                    Text("Edition ${activeEdition.name}", modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                        color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Box {
+                    Surface(
+                        modifier = Modifier.height(32.dp).iosPressable(scaleDown = 0.94f) { editionMenuExpanded = true },
+                        shape = CircleShape, color = Color(0xF2181A28),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
+                    ) {
+                        Text("Edition ${activeEdition.name}", modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    DropdownMenu(
+                        expanded = editionMenuExpanded,
+                        onDismissRequest = { editionMenuExpanded = false },
+                        containerColor = Color(0xF2181A28),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(16.dp))
+                    ) {
+                        listOf(MedVaultEdition.M, MedVaultEdition.P, MedVaultEdition.U).forEach { edition ->
+                            DropdownMenuItem(
+                                text = { Text("Edition ${edition.name}", color = Color.White) },
+                                onClick = { editionMenuExpanded = false; onEditionChange(edition) },
+                                leadingIcon = { if (activeEdition == edition) Icon(Icons.Default.Check, null, tint = Color(0xFF0A84FF)) }
+                            )
+                        }
+                    }
                 }
                 Spacer(Modifier.width(7.dp))
                 Surface(
-                    modifier = Modifier.size(34.dp).iosPressable(scaleDown = 0.92f, onClick = onManageSources),
+                    modifier = Modifier.size(34.dp).iosPressable(scaleDown = 0.92f, onClick = onProfile),
                     shape = CircleShape, color = Color(0xF2181A28),
                     border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
                 ) {
