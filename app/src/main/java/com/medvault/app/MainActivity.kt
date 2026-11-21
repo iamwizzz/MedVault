@@ -279,6 +279,8 @@ class MainActivity : ComponentActivity() {
                 downloadRepository.observeAll()
                     .observeAsState(initial = emptyList())
             val activeDownloads by downloadRepository.activeDownloads.collectAsState()
+            val activePdfDownloads by TelegramPdfStore.activeDownloads.collectAsState()
+            val allActiveDownloads = activeDownloads + activePdfDownloads
 
             var downloadedLectures by remember {
                 mutableStateOf(DownloadStore.getAll(this@MainActivity))
@@ -409,7 +411,7 @@ class MainActivity : ComponentActivity() {
                     onCloseMiniPlayer = { saveCurrentProgress(); leavePlayer(); miniPlayerVisible = false },
                     history = (watchRecords.values + telegramWatchRecords.values).sortedByDescending { it.updatedAt },
                     downloadWorkItems = downloadWorkItems,
-                    activeDownloads = activeDownloads,
+                    activeDownloads = allActiveDownloads,
                     downloadedLectures = downloadedLectures,
                     pausedDownloadIds = pausedDownloadIds,
 
@@ -582,6 +584,19 @@ class MainActivity : ComponentActivity() {
                         if (!fileId.isNullOrBlank()) {
                             downloadRepository.cancel(work.id, fileId, accountIdForWork(work))
                             pausedDownloadIds = DownloadRepository.pausedIds(this@MainActivity)
+                        }
+                    },
+
+                    onCancelActiveDownload = { download ->
+                        val work = download.workInfo
+                        if (work == null) TelegramPdfStore.cancel(download.fileId)
+                        else {
+                            val fileId = work.tags.firstOrNull { it.startsWith(DOWNLOAD_TAG_PREFIX) }
+                                ?.removePrefix(DOWNLOAD_TAG_PREFIX)
+                            if (!fileId.isNullOrBlank()) {
+                                downloadRepository.cancel(work.id, fileId, accountIdForWork(work))
+                                pausedDownloadIds = DownloadRepository.pausedIds(this@MainActivity)
+                            }
                         }
                     },
 
@@ -1905,6 +1920,7 @@ private fun MedVaultRoot(
     onHistoryFile: (WatchRecord) -> Unit, onFullscreen: () -> Unit, onPip: () -> Unit,
     onProgress: (Long, Long) -> Unit, onPauseDownload: (WorkInfo) -> Unit,
     onResumeDownload: (WorkInfo) -> Unit, onCancelDownload: (WorkInfo) -> Unit,
+    onCancelActiveDownload: (ActiveDownload) -> Unit,
     onRetryDownload: (WorkInfo) -> Unit, onPlayOffline: (DownloadedLecture) -> Unit,
     onDeleteOffline: (DownloadedLecture) -> Unit
 ) {
@@ -2005,7 +2021,7 @@ private fun MedVaultRoot(
                     "bookmarks" -> MedVaultBookmarksScreen(onBack = onHome, onPlayLecture = onPlayTelegramLecture, onOpenPdf = onOpenPdf)
                     "planner" -> MedVaultStudyPlannerScreen(onBack = onHome)
                     "offline" -> MedVaultOfflineScreen(downloadedLectures, activeDownloads,
-                        onCancelDownload = onCancelDownload, onOpenPdf = onOpenPdf, onPlayOffline = onPlayOffline,
+                        onCancelActiveDownload = onCancelActiveDownload, onOpenPdf = onOpenPdf, onPlayOffline = onPlayOffline,
                         onBack = onHome, onDeleteOffline = onDeleteOffline)
                     "study_sources" -> TelegramStudySourcesSettingsScreen(onBack = onLibraryLockBack, onConnectAccount = onOpenTelegram)
                     "library_lock" -> MedVaultLibraryAccessLockScreen(onBack = onLibraryLockBack, onUnlock = onUnlockLibrarySources)
@@ -2017,7 +2033,7 @@ private fun MedVaultRoot(
                         if (selectedVideo != null && player != null) VideoScreen(selectedVideo, player, fullscreen, pipMode,
                             onPlayerBack, onMinimizePlayer, onFullscreen, onPip, onProgress, selectedTelegramLecture, onPlayTelegramLecture, history,
                             activeEdition = activeEdition, onDownloadLecture = onDownloadTelegramLecture,
-                            activeDownloads = activeDownloads, downloadedLectures = downloadedLectures)
+                            activeDownloads = allActiveDownloads, downloadedLectures = downloadedLectures)
                         else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No video selected.", color = Color.White) }
                     }
                     "telegram_settings" -> TelegramSettingsScreen(onBack = onSettings, onConnect = onOpenTelegram, onManageGroups = onManageTelegramGroups)
