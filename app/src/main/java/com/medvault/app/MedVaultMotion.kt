@@ -49,7 +49,7 @@ internal class MedVaultSemanticHaptics internal constructor(private val view: an
 }
 
 @Composable
-internal fun rememberMedVaultHaptics(): MedVaultSemanticHaptics =
+internal fun rememberMedVaultSemanticHaptics(): MedVaultSemanticHaptics =
     remember(LocalView.current) { MedVaultSemanticHaptics(LocalView.current) }
 
 /**
@@ -73,7 +73,7 @@ internal fun Modifier.iosPressable(
         animationSpec = MedVaultMotion.SnappySpring,
         label = "medvault_press_alpha"
     )
-    val haptics = rememberMedVaultHaptics()
+    val haptics = rememberMedVaultSemanticHaptics()
     return this
         .graphicsLayer {
             scaleX = scale
