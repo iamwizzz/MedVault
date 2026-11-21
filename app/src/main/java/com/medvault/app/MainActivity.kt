@@ -2109,7 +2109,7 @@ private fun MedVaultRoot(
         // The floating dock must leave the entire IME area to the keyboard.
         // WindowInsets.isImeVisible is shared here so every searchable screen gets
         // the same behaviour without per-field keyboard workarounds.
-        if (screen in mainTabs && !pipMode && !showBrandSplash && !launchFlowActive && !WindowInsets.isImeVisible) {
+        if (screen in mainTabs && !tabletLayout && !pipMode && !showBrandSplash && !launchFlowActive && !WindowInsets.isImeVisible) {
             MedVaultBottomBarHost(
                 selected = if (screen == "settings") "home" else screen,
                 compact = dockCompact,
