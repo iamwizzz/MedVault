@@ -2030,9 +2030,18 @@ private fun MedVaultRoot(
             )
         }
     }
-    if (miniPlayerVisible && screen != "player" && player != null && selectedVideo != null) {
-        MiniPlayerOverlay(selectedVideo, selectedTelegramLecture, player, onExpandMiniPlayer, onCloseMiniPlayer,
-            Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = 84.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()))
+    AnimatedVisibility(
+        visible = miniPlayerVisible && screen != "player" && player != null && selectedVideo != null,
+        enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.96f, animationSpec = MedVaultMotion.FluidSpring),
+        exit = fadeOut(tween(150)),
+        modifier = Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = 84.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
+    ) {
+        val activeFile = selectedVideo
+        val activePlayer = player
+        if (activeFile != null && activePlayer != null) {
+            MiniPlayerOverlay(activeFile, selectedTelegramLecture, activePlayer, onExpandMiniPlayer, onCloseMiniPlayer,
+                Modifier.fillMaxWidth())
+        }
     }
     }
 }
@@ -2052,7 +2061,7 @@ private fun MiniPlayerOverlay(file: DriveItem, lecture: TelegramLecture?, player
     LaunchedEffect(player) { while (true) { playing = player.isPlaying; position = player.currentPosition.coerceAtLeast(0L); duration = player.duration.takeIf { it > 0L } ?: 0L; kotlinx.coroutines.delay(350) } }
     val shape = RoundedCornerShape(16.dp)
     val fraction = if (duration > 0L) (position.toFloat() / duration.toFloat()).coerceIn(0f,1f) else 0f
-    Box(modifier.fillMaxWidth().height(60.dp).shadow(14.dp,shape,clip=false).clip(shape).background(Brush.verticalGradient(listOf(Color(0xF0222940),Color(0xF0181A28)))).border(1.dp,Brush.linearGradient(listOf(Color.White.copy(alpha=0.28f),Color(0xFF6B78FF).copy(alpha=0.16f),Color.White.copy(alpha=0.06f))),shape).clickable(onClick=onExpand)) {
+    Box(modifier.fillMaxWidth().height(60.dp).shadow(14.dp,shape,clip=false).clip(shape).background(Brush.verticalGradient(listOf(Color(0xF0222940),Color(0xF0181A28)))).border(1.dp,Brush.linearGradient(listOf(Color.White.copy(alpha=0.28f),Color(0xFF6B78FF).copy(alpha=0.16f),Color.White.copy(alpha=0.06f))),shape).iosPressable(scaleDown = 0.985f, onClick = onExpand)) {
         Row(Modifier.fillMaxSize().padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
             Box(Modifier.size(58.dp,34.dp).clip(RoundedCornerShape(9.dp)).background(Brush.linearGradient(listOf(Color(0xFF0A84FF).copy(alpha=0.42f),Color(0xFF7B2CBF).copy(alpha=0.38f),Color(0xFF22283A)))),contentAlignment=Alignment.Center) { Icon(Icons.Default.PlayCircle,null,tint=Color.White,modifier=Modifier.size(25.dp)) }
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.Center) {
