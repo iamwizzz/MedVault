@@ -40,14 +40,13 @@ class DownloadRepository(context: Context) {
         mutableActiveDownloads.value = workItems.orEmpty().mapNotNull { work ->
             if (work.state == WorkInfo.State.CANCELLED) return@mapNotNull null
             val source = if ("medvault_source_telegram" in work.tags) "Telegram" else "Google Drive"
-            val mime = work.inputData.getString(TelegramDownloadWorker.KEY_MIME_TYPE).orEmpty()
-            val fileName = work.inputData.getString(TelegramDownloadWorker.KEY_FILE_NAME)
-                ?: work.inputData.getString(DriveDownloadWorker.KEY_FILE_NAME) ?: "Download"
-            val type = if (mime.equals("application/pdf", true) || fileName.endsWith(".pdf", true))
+            // WorkInfo deliberately exposes progress/output data, not the original inputData.
+            // Both workers publish the display filename and byte counters through progress.
+            val fileName = work.progress.getString(DriveDownloadWorker.KEY_FILE_NAME) ?: "Download"
+            val type = if (fileName.endsWith(".pdf", true))
                 DownloadMediaType.PDF else DownloadMediaType.VIDEO
             val downloaded = work.progress.getLong(DriveDownloadWorker.KEY_DOWNLOADED, 0L).coerceAtLeast(0L)
-            val total = work.progress.getLong(DriveDownloadWorker.KEY_TOTAL,
-                work.inputData.getLong(TelegramDownloadWorker.KEY_FILE_SIZE, 0L)).coerceAtLeast(0L)
+            val total = work.progress.getLong(DriveDownloadWorker.KEY_TOTAL, 0L).coerceAtLeast(0L)
             val percent = work.progress.getInt("progress", 0).coerceIn(0, 100)
             val status = when (work.state) {
                 WorkInfo.State.SUCCEEDED -> DownloadStatus.COMPLETED
