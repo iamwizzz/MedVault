@@ -179,6 +179,7 @@ class MainActivity : ComponentActivity() {
     private var accountMenu by mutableStateOf(false)
     private var pipMode by mutableStateOf(false)
     private var fullscreen by mutableStateOf(false)
+    private var miniPlayerVisible by mutableStateOf(false)
 
     private var player: ExoPlayer? = null
     private var requestSerial = 0
@@ -399,6 +400,10 @@ class MainActivity : ComponentActivity() {
                     pipMode = pipMode,
                     fullscreen = fullscreen,
                     player = player,
+                    miniPlayerVisible = miniPlayerVisible,
+                    onMinimizePlayer = { miniPlayerVisible = true; screen = playerReturnScreen },
+                    onExpandMiniPlayer = { miniPlayerVisible = false; screen = "player" },
+                    onCloseMiniPlayer = { saveCurrentProgress(); leavePlayer(); miniPlayerVisible = false },
                     history = (watchRecords.values + telegramWatchRecords.values).sortedByDescending { it.updatedAt },
                     downloadWorkItems = downloadWorkItems,
                     downloadedLectures = downloadedLectures,
@@ -433,7 +438,7 @@ class MainActivity : ComponentActivity() {
 
                     onHome = {
                         saveCurrentProgress()
-                        leavePlayer()
+                        if (!miniPlayerVisible) leavePlayer()
                         screen = "home"
                     },
                     onPlayerBack = {
@@ -1884,6 +1889,7 @@ private fun MedVaultRoot(
     selectedPdfFile: File?, selectedPdfTitle: String,
     onOpenPdf: (File, String) -> Unit, onClosePdf: () -> Unit,
     accountMenu: Boolean, pipMode: Boolean, fullscreen: Boolean, player: ExoPlayer?,
+    miniPlayerVisible: Boolean, onMinimizePlayer: () -> Unit, onExpandMiniPlayer: () -> Unit, onCloseMiniPlayer: () -> Unit,
     history: List<WatchRecord>, downloadWorkItems: List<WorkInfo>,
     downloadedLectures: List<DownloadedLecture>, pausedDownloadIds: Set<String>,
     onAccountMenu: (Boolean) -> Unit, onConnect: () -> Unit, onDisconnect: () -> Unit,
@@ -1926,7 +1932,7 @@ private fun MedVaultRoot(
     val mainTabs = setOf("home", "videos", "qbank", "offline", "settings")
     BackHandler(enabled = screen !in setOf("home", "videos") && !pipMode) {
         when (screen) {
-            "player" -> onPlayerBack()
+            "player" -> onMinimizePlayer()
             "settings", "telegram_settings", "telegram" -> onHome()
             "study_sources" -> onLibraryLockBack()
             "library_lock" -> onLibraryLockBack()
@@ -1934,10 +1940,11 @@ private fun MedVaultRoot(
             else -> onHome()
         }
     }
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF0B1428), Color(0xFF080B12), Color(0xFF100B1B))))) {
         AnimatedContent(
             targetState = screen,
-            modifier = Modifier.weight(1f).fillMaxWidth().padding(bottom = 0.dp).nestedScroll(dockScrollConnection),
+            modifier = Modifier.weight(1f).fillMaxWidth().padding(bottom = if (miniPlayerVisible && screen != "player") 68.dp else 0.dp).nestedScroll(dockScrollConnection),
             transitionSpec = {
                 if (initialState == "player" || targetState == "player") EnterTransition.None togetherWith ExitTransition.None
                 else (fadeIn(animationSpec = LiquidMotion.FadeIn) +
@@ -1981,7 +1988,7 @@ private fun MedVaultRoot(
                     "updates" -> MedicalUpdatesScreen(onBack = onHome)
                     "player" -> {
                         if (selectedVideo != null && player != null) VideoScreen(selectedVideo, player, fullscreen, pipMode,
-                            onPlayerBack, onFullscreen, onPip, onProgress, selectedTelegramLecture, onPlayTelegramLecture, history)
+                            onPlayerBack, onMinimizePlayer, onFullscreen, onPip, onProgress, selectedTelegramLecture, onPlayTelegramLecture, history)
                         else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No video selected.", color = Color.White) }
                     }
                     "telegram_settings" -> TelegramSettingsScreen(onBack = onSettings, onConnect = onOpenTelegram, onManageGroups = onManageTelegramGroups)
@@ -2016,6 +2023,40 @@ private fun MedVaultRoot(
                 onOffline = onOpenOffline
             )
         }
+    }
+    if (miniPlayerVisible && screen != "player" && player != null && selectedVideo != null) {
+        MiniPlayerOverlay(selectedVideo, selectedTelegramLecture, player, onExpandMiniPlayer, onCloseMiniPlayer,
+            Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = 84.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()))
+    }
+    }
+}
+
+@Composable
+private fun MiniPlayerOverlay(file: DriveItem, lecture: TelegramLecture?, player: ExoPlayer, onExpand: () -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier) {
+    var playing by remember(player) { mutableStateOf(player.isPlaying) }
+    var position by remember(player) { mutableLongStateOf(player.currentPosition.coerceAtLeast(0L)) }
+    var duration by remember(player) { mutableLongStateOf(player.duration.takeIf { it > 0L } ?: 0L) }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
+            override fun onPlaybackStateChanged(state: Int) { duration = player.duration.takeIf { it > 0L } ?: 0L; position = player.currentPosition.coerceAtLeast(0L) }
+        }
+        player.addListener(listener); onDispose { player.removeListener(listener) }
+    }
+    LaunchedEffect(player) { while (true) { playing = player.isPlaying; position = player.currentPosition.coerceAtLeast(0L); duration = player.duration.takeIf { it > 0L } ?: 0L; kotlinx.coroutines.delay(350) } }
+    val shape = RoundedCornerShape(16.dp)
+    val fraction = if (duration > 0L) (position.toFloat() / duration.toFloat()).coerceIn(0f,1f) else 0f
+    Box(modifier.fillMaxWidth().height(60.dp).shadow(10.dp,shape,clip=false).clip(shape).background(Color(0xE61C1C1E)).border(0.5.dp,Color.White.copy(alpha=0.12f),shape).clickable(onClick=onExpand)) {
+        Row(Modifier.fillMaxSize().padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.size(64.dp,36.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF303038)),contentAlignment=Alignment.Center) { Icon(Icons.Default.PlayCircle,null,tint=Color.White,modifier=Modifier.size(25.dp)) }
+            Column(Modifier.weight(1f),verticalArrangement=Arrangement.Center) {
+                Text(file.name,color=Color.White,fontSize=13.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                Text(if(lecture!=null) "Lecture • ${formatWorkspaceDuration(lecture.durationSeconds)}" else "Now playing",color=Color.White.copy(alpha=0.62f),fontSize=11.sp,maxLines=1)
+            }
+            IconButton(onClick={if(player.isPlaying) player.pause() else player.play()},modifier=Modifier.size(36.dp)) { Icon(if(playing) Icons.Default.Pause else Icons.Default.PlayArrow,if(playing) "Pause" else "Play",tint=Color.White,modifier=Modifier.size(21.dp)) }
+            IconButton(onClick=onClose,modifier=Modifier.size(32.dp)) { Icon(Icons.Default.Close,"Close mini-player",tint=Color.White.copy(alpha=0.7f),modifier=Modifier.size(18.dp)) }
+        }
+        Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(2.dp).background(Color.White.copy(alpha=0.12f))) { Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(Color(0xFF0A84FF))) }
     }
 }
 
@@ -3763,6 +3804,7 @@ private fun VideoScreen(
     fullscreen: Boolean,
     pipMode: Boolean,
     onClose: () -> Unit,
+    onMinimize: () -> Unit,
     onFullscreen: () -> Unit,
     onPip: () -> Unit,
     onProgress: (Long, Long) -> Unit,
@@ -3921,9 +3963,9 @@ private fun VideoScreen(
                         Spacer(Modifier.weight(1f))
                         Box(Modifier.fillMaxWidth().height(if(fullscreen)150.dp else 104.dp).background(Brush.verticalGradient(listOf(Color.Transparent,Color(0xCC000000)))))
                     }
-                    Surface(Modifier.align(Alignment.TopStart).padding(start=safe,top=safe).size(38.dp).clickable(onClick=onClose),
+                    Surface(Modifier.align(Alignment.TopStart).padding(start=safe,top=safe).size(36.dp).clickable(onClick=onMinimize),
                         shape=CircleShape,color=Color.White.copy(alpha=0.12f),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=0.16f))) {
-                        Box(contentAlignment=Alignment.Center){Icon(Icons.Default.ArrowBack,"Back",tint=Color.White,modifier=Modifier.size(19.dp))}
+                        Box(contentAlignment=Alignment.Center){Icon(Icons.Default.KeyboardArrowDown,"Minimize player",tint=Color.White,modifier=Modifier.size(24.dp))}
                     }
                     Row(Modifier.align(Alignment.Center),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(if(fullscreen)30.dp else 22.dp)){
                         PlayerMinimalTransport(Icons.Default.Replay10,"Back 10 seconds",if(fullscreen)48.dp else 42.dp){
