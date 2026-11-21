@@ -118,12 +118,23 @@ internal fun TelegramLectureWorkspace(
             SkeletonBox(Modifier.fillMaxWidth().height(42.dp), cornerRadius = 13.dp)
         } else {
             Text("LECTURE ${lectureNumber(lecture.title)?.toString() ?: (currentIndex+1).toString()} OF ${playlist.size.coerceAtLeast(1)}  •  ${formatWorkspaceDuration(lecture.durationSeconds)}",color=Color(0xFF8993A4),fontSize=11.sp,letterSpacing=0.35.sp)
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(Color(0xFF171C26)).padding(3.dp),horizontalArrangement=Arrangement.spacedBy(3.dp)){
-            listOf("Up Next (${playlist.size})","Timestamps (${timestamps.size})").forEachIndexed{index,label->
-                Surface(Modifier.weight(1f).height(36.dp).iosPressable(scaleDown = 0.94f, hapticTick = true){selectedTab=index},shape=RoundedCornerShape(10.dp),color=if(selectedTab==index)Color(0xFF303A4C)else Color.Transparent){
-                    Box(contentAlignment=Alignment.Center){Text(label,color=if(selectedTab==index)Color.White else Color(0xFF929CAE),fontSize=12.sp,fontWeight=if(selectedTab==index)FontWeight.SemiBold else FontWeight.Medium)}
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Surface(Modifier.weight(1f).height(68.dp).liquidGlassCard(14.dp, Color(0xFFBF5AF2)), shape = RoundedCornerShape(14.dp), color = Color(0xFF171C26)) {
+                    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        LiquidBookmarkButton("video:${lecture.stableId}", lecture.title, "video", activeEdition)
+                        Text("Bookmark", color = Color.White, fontSize = 10.sp)
+                    }
                 }
-            }
+                PlayerWorkspaceAction("Timestamp", Icons.Default.AccessTime, Color(0xFF38BDF8), Modifier.weight(1f)) {
+                    selectedTab = 1; pendingTime = player.currentPosition.coerceAtLeast(0L); timestampTitle = ""; showDialog = true
+                }
+                PlayerWorkspaceAction("${speed}x", Icons.Default.Speed, Color(0xFFFF9F0A), Modifier.weight(1f)) {
+                    val next = speedOptions[(speedOptions.indexOf(speed).coerceAtLeast(0) + 1) % speedOptions.size]
+                    speed = next; player.setPlaybackSpeed(next)
+                }
+                PlayerWorkspaceAction("Download", Icons.Default.Download, Color(0xFF30D158), Modifier.weight(1f)) {
+                    onDownloadLecture(lecture)
+                }
             }
         }
         if(selectedTab==1){
