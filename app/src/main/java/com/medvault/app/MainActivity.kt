@@ -2047,17 +2047,17 @@ private fun MiniPlayerOverlay(file: DriveItem, lecture: TelegramLecture?, player
     LaunchedEffect(player) { while (true) { playing = player.isPlaying; position = player.currentPosition.coerceAtLeast(0L); duration = player.duration.takeIf { it > 0L } ?: 0L; kotlinx.coroutines.delay(350) } }
     val shape = RoundedCornerShape(16.dp)
     val fraction = if (duration > 0L) (position.toFloat() / duration.toFloat()).coerceIn(0f,1f) else 0f
-    Box(modifier.fillMaxWidth().height(60.dp).shadow(10.dp,shape,clip=false).clip(shape).background(Color(0xE61C1C1E)).border(0.5.dp,Color.White.copy(alpha=0.12f),shape).clickable(onClick=onExpand)) {
+    Box(modifier.fillMaxWidth().height(60.dp).shadow(14.dp,shape,clip=false).clip(shape).background(Brush.verticalGradient(listOf(Color(0xF0222940),Color(0xF0181A28)))).border(1.dp,Brush.linearGradient(listOf(Color.White.copy(alpha=0.28f),Color(0xFF6B78FF).copy(alpha=0.16f),Color.White.copy(alpha=0.06f))),shape).clickable(onClick=onExpand)) {
         Row(Modifier.fillMaxSize().padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.size(64.dp,36.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF303038)),contentAlignment=Alignment.Center) { Icon(Icons.Default.PlayCircle,null,tint=Color.White,modifier=Modifier.size(25.dp)) }
+            Box(Modifier.size(58.dp,34.dp).clip(RoundedCornerShape(9.dp)).background(Brush.linearGradient(listOf(Color(0xFF0A84FF).copy(alpha=0.42f),Color(0xFF7B2CBF).copy(alpha=0.38f),Color(0xFF22283A)))),contentAlignment=Alignment.Center) { Icon(Icons.Default.PlayCircle,null,tint=Color.White,modifier=Modifier.size(25.dp)) }
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.Center) {
                 Text(file.name,color=Color.White,fontSize=13.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
-                Text(if(lecture!=null) "Telegram lecture" else "Now playing",color=Color.White.copy(alpha=0.62f),fontSize=11.sp,maxLines=1)
+                Text(if(lecture!=null) "Telegram • Lecture" else "Now playing",color=Color(0xFFCBD4EA),fontSize=11.sp,maxLines=1)
             }
             IconButton(onClick={if(player.isPlaying) player.pause() else player.play()},modifier=Modifier.size(36.dp)) { Icon(if(playing) Icons.Default.Pause else Icons.Default.PlayArrow,if(playing) "Pause" else "Play",tint=Color.White,modifier=Modifier.size(21.dp)) }
             IconButton(onClick=onClose,modifier=Modifier.size(32.dp)) { Icon(Icons.Default.Close,"Close mini-player",tint=Color.White.copy(alpha=0.7f),modifier=Modifier.size(18.dp)) }
         }
-        Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(2.dp).background(Color.White.copy(alpha=0.12f))) { Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(Color(0xFF0A84FF))) }
+        Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(2.dp).background(Color.White.copy(alpha=0.12f))) { Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(Brush.horizontalGradient(listOf(Color(0xFF38BDF8),Color(0xFF0A84FF))))) }
     }
 }
 
