@@ -224,9 +224,9 @@ fun TelegramStudySourcesSettingsScreen(onBack: () -> Unit, onConnectAccount: () 
     }
     Column(Modifier.fillMaxSize().ambientObsidianCanvas().padding(horizontal = 16.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back") }
+            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = Color.White) }
             Column(Modifier.weight(1f)) {
-                Text("Study library sources", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text("Study library sources", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 Text("Independent Telegram groups for Video, QBank and Notes", color = StudyMuted, fontSize = 12.sp)
             }
             if (busy) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
@@ -245,8 +245,8 @@ fun TelegramStudySourcesSettingsScreen(onBack: () -> Unit, onConnectAccount: () 
                             .medVaultClickable { target = role }
                     ) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(label(role), fontWeight = FontWeight.SemiBold)
-                            Text(repo?.selectedTitle(role) ?: "No group selected", color = StudyMuted, fontSize = 12.sp)
+                            Text(label(role), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                            Text(repo?.selectedTitle(role) ?: "No group selected", color = Color.White.copy(alpha = 0.62f), fontSize = 12.sp)
                         }
                     }
                 }
@@ -258,7 +258,7 @@ fun TelegramStudySourcesSettingsScreen(onBack: () -> Unit, onConnectAccount: () 
                         modifier = Modifier.fillMaxWidth().liquidPanel(StudyAccent, 24.dp)
                     ) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Configure " + label(target), fontWeight = FontWeight.Bold)
+                    Text("Configure " + label(target), color = Color.White, fontWeight = FontWeight.Bold)
                     Button(enabled = !busy, onClick = {
                         busy = true
                         repo?.discoverForumSources { result ->
@@ -266,10 +266,10 @@ fun TelegramStudySourcesSettingsScreen(onBack: () -> Unit, onConnectAccount: () 
                             result.onSuccess { groups = it; status = "Found " + it.size + " eligible groups."; error = null }
                                 .onFailure { error = it.message }
                         }
-                    }) { Icon(Icons.Default.Refresh, null); Spacer(Modifier.width(6.dp)); Text("Find available groups") }
+                    }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0A84FF), contentColor = Color.White)) { Icon(Icons.Default.Refresh, null, tint = Color.White); Spacer(Modifier.width(6.dp)); Text("Find available groups", color = Color.White) }
                     OutlinedButton(enabled = repo?.selectedChatId(target) != null, onClick = {
                         repo?.clearSource(target); status = "Source cleared."
-                    }) { Text("Clear selection") }
+                    }, border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)), colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)) { Text("Clear selection", color = Color.White) }
                 }
             }
             status?.let { Text(it, color = StudyMuted, fontSize = 12.sp) }
@@ -285,7 +285,7 @@ fun TelegramStudySourcesSettingsScreen(onBack: () -> Unit, onConnectAccount: () 
                             modifier = Modifier.fillMaxWidth().liquidGlassCard(22.dp, StudyAccent)
                         ) {
                             Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(group.title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                                Text(group.title, Modifier.weight(1f), color = Color.White, fontWeight = FontWeight.SemiBold)
                                 TextButton(onClick = {
                                     repo?.assignSource(target, group)
                                     status = "Saved " + group.title + " for " + label(target) + "."
