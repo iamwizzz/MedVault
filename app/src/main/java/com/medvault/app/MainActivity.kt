@@ -1934,7 +1934,7 @@ private fun MedVaultRoot(
     val mainTabs = setOf("home", "videos", "qbank", "offline", "settings")
     BackHandler(enabled = screen !in setOf("home", "videos") && !pipMode) {
         when (screen) {
-            "player" -> onMinimizePlayer()
+            "player" -> onPlayerBack()
             "settings", "telegram_settings", "telegram" -> onHome()
             "study_sources" -> onLibraryLockBack()
             "library_lock" -> onLibraryLockBack()
@@ -3988,9 +3988,9 @@ private fun VideoScreen(
                         Spacer(Modifier.weight(1f))
                         Box(Modifier.fillMaxWidth().height(if(fullscreen)150.dp else 104.dp).background(Brush.verticalGradient(listOf(Color.Transparent,Color(0xCC000000)))))
                     }
-                    Surface(Modifier.align(Alignment.TopStart).padding(start=safe,top=safe).size(36.dp).iosPressable(scaleDown = 0.90f, onClick = onMinimize),
+                    Surface(Modifier.align(Alignment.TopStart).padding(start=safe,top=safe).size(36.dp).iosPressable(scaleDown = 0.90f, onClick = onClose),
                         shape=CircleShape,color=Color.White.copy(alpha=0.12f),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=0.16f))) {
-                        Box(contentAlignment=Alignment.Center){Icon(Icons.Default.KeyboardArrowDown,"Minimize player",tint=Color.White,modifier=Modifier.size(24.dp))}
+                        Box(contentAlignment=Alignment.Center){Icon(Icons.Default.ArrowBack,"Back to lecture list",tint=Color.White,modifier=Modifier.size(21.dp))}
                     }
                     Row(Modifier.align(Alignment.Center),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(if(fullscreen)30.dp else 22.dp)){
                         PlayerMinimalTransport(Icons.Default.Replay10,"Back 10 seconds",if(fullscreen)48.dp else 42.dp){
