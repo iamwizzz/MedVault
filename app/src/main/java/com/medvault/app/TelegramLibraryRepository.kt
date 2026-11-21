@@ -1,10 +1,13 @@
 package com.medvault.app
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import org.drinkless.tdlib.TdApi
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Telegram is a private content source only. Source labels are never shown
@@ -12,6 +15,29 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class TelegramLibraryRepository(context: Context, private val auth: TelegramAuthManager) {
     private val prefs = context.applicationContext.getSharedPreferences("telegram_sources", Context.MODE_PRIVATE)
+    private val timeoutHandler = Handler(Looper.getMainLooper())
+
+    companion object {
+        private const val REQUEST_TIMEOUT_MS = 12_000L
+        private val topicCache = ConcurrentHashMap<String, List<TelegramForumTopic>>()
+        private val messageCache = ConcurrentHashMap<String, List<TdApi.Message>>()
+    }
+
+    private fun requestWithTimeout(request: TdApi.Function<*>, callback: (TdApi.Object) -> Unit) {
+        val completed = AtomicBoolean(false)
+        val timeout = Runnable {
+            if (completed.compareAndSet(false, true)) {
+                callback(TdApi.Error(408, "Request timed out. Check your connection and retry."))
+            }
+        }
+        timeoutHandler.postDelayed(timeout, REQUEST_TIMEOUT_MS)
+        auth.sendRequest(request) { result ->
+            if (completed.compareAndSet(false, true)) {
+                timeoutHandler.removeCallbacks(timeout)
+                callback(result)
+            }
+        }
+    }
 
     fun selectedChatId(edition: MedVaultEdition): Long? =
         if (prefs.contains(key(edition))) prefs.getLong(key(edition), 0L).takeIf { it != 0L } else null
@@ -88,13 +114,17 @@ class TelegramLibraryRepository(context: Context, private val auth: TelegramAuth
             callback(Result.failure(IllegalStateException("No source group is assigned to this library.")))
             return
         }
+        val cacheKey = "${edition.name}:$chatId"
+        topicCache[cacheKey]?.let { callback(Result.success(it)) }
         if (!prefs.getBoolean(forumKey(edition), false)) {
-            callback(Result.success(listOf(TelegramForumTopic(chatId, 0, "General", true, false))))
+            val general = listOf(TelegramForumTopic(chatId, 0, "General", true, false))
+            topicCache[cacheKey] = general
+            callback(Result.success(general))
             return
         }
         val collected = linkedMapOf<Int, TelegramForumTopic>()
         fun page(offsetDate: Int, offsetMessageId: Long, offsetThreadId: Int) {
-            auth.sendRequest(TdApi.GetForumTopics(chatId, "", offsetDate, offsetMessageId, offsetThreadId, 100)) { result ->
+            requestWithTimeout(TdApi.GetForumTopics(chatId, "", offsetDate, offsetMessageId, offsetThreadId, 100)) { result ->
                 if (result is TdApi.Error) {
                     callback(Result.failure(IllegalStateException(result.message)))
                     return@sendRequest
@@ -111,11 +141,11 @@ class TelegramLibraryRepository(context: Context, private val auth: TelegramAuth
                         item.lastMessage?.id ?: 0L, item.lastMessage?.date ?: 0
                     )
                 }
-                if (topicPage.size < 100) callback(Result.success(collected.values.toList()))
+                if (topicPage.size < 100) { val fresh = collected.values.toList(); topicCache[cacheKey] = fresh; callback(Result.success(fresh)) }
                 else {
                     val last = topicPage.last()
                     val lastMessage = last.lastMessage
-                    if (lastMessage == null) callback(Result.success(collected.values.toList()))
+                    if (lastMessage == null) { val fresh = collected.values.toList(); topicCache[cacheKey] = fresh; callback(Result.success(fresh)) }
                     else page(lastMessage.date, lastMessage.id, last.info.forumTopicId)
                 }
             }
@@ -134,7 +164,7 @@ class TelegramLibraryRepository(context: Context, private val auth: TelegramAuth
         } else {
             TdApi.GetForumTopicHistory(topic.chatId, topic.topicId, fromMessageId, 0, limit.coerceIn(1, 100))
         }
-        auth.sendRequest(request) { result ->
+        requestWithTimeout(request) { result ->
             when (result) {
                 is TdApi.Messages -> callback(Result.success(result.messages.sortedByDescending { it.id }))
                 is TdApi.Error -> callback(Result.failure(IllegalStateException(result.message)))
@@ -152,6 +182,8 @@ class TelegramLibraryRepository(context: Context, private val auth: TelegramAuth
         topic: TelegramForumTopic,
         callback: (Result<List<TdApi.Message>>) -> Unit
     ) {
+        val cacheKey = "${topic.chatId}:${topic.topicId}"
+        messageCache[cacheKey]?.let { callback(Result.success(it)) }
         val collected = linkedMapOf<Long, TdApi.Message>()
         fun loadPage(fromMessageId: Long) {
             loadTopicMessages(topic, fromMessageId = fromMessageId, limit = 100) { result ->
@@ -160,7 +192,9 @@ class TelegramLibraryRepository(context: Context, private val auth: TelegramAuth
                     page.forEach { collected[it.id] = it }
                     val oldestId = page.minOfOrNull { it.id }
                     if (page.isEmpty() || oldestId == null || oldestId == fromMessageId) {
-                        callback(Result.success(collected.values.sortedByDescending { it.id }))
+                        val fresh = collected.values.sortedByDescending { it.id }
+                        messageCache[cacheKey] = fresh
+                        callback(Result.success(fresh))
                     } else {
                         loadPage(oldestId)
                     }
