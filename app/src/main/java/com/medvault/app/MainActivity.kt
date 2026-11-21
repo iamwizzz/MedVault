@@ -4018,7 +4018,7 @@ private fun VideoScreen(
                         Spacer(Modifier.weight(1f))
                         Box(Modifier.fillMaxWidth().height(if(fullscreen)150.dp else 104.dp).background(Brush.verticalGradient(listOf(Color.Transparent,Color(0xCC000000)))))
                     }
-                    Surface(Modifier.align(Alignment.TopStart).padding(start=safe,top=safe).size(36.dp).clickable(onClick=onMinimize),
+                    Surface(Modifier.align(Alignment.TopStart).padding(start=safe,top=safe).size(36.dp).iosPressable(scaleDown = 0.90f, onClick = onMinimize),
                         shape=CircleShape,color=Color.White.copy(alpha=0.12f),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=0.16f))) {
                         Box(contentAlignment=Alignment.Center){Icon(Icons.Default.KeyboardArrowDown,"Minimize player",tint=Color.White,modifier=Modifier.size(24.dp))}
                     }
@@ -4037,16 +4037,16 @@ private fun VideoScreen(
                         PlayerTimeline(position,duration,{isSeeking=true;position=it},{player.seekTo(it.coerceIn(0L,duration.coerceAtLeast(0L)));position=it;isSeeking=false;MedVaultHaptics.perform(hapticView,MedVaultHaptics.Kind.LIGHT)},Modifier.fillMaxWidth().height(25.dp))
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                             Text("${formatTime(position)} / ${formatTime(duration)}",color=Color.White.copy(alpha=0.94f),fontSize=11.sp,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
-                            Surface(Modifier.height(29.dp).clickable{settingsExpanded=!settingsExpanded;MedVaultHaptics.perform(hapticView, MedVaultHaptics.Kind.LIGHT)},shape=RoundedCornerShape(9.dp),color=Color.White.copy(alpha=0.12f),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=0.12f))){
+                            Surface(Modifier.height(29.dp).iosPressable(scaleDown = 0.94f) { settingsExpanded = !settingsExpanded },shape=RoundedCornerShape(9.dp),color=Color.White.copy(alpha=0.12f),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=0.12f))){
                                 Box(Modifier.padding(horizontal=9.dp),contentAlignment=Alignment.Center){Text(String.format(java.util.Locale.US,"%.1fx",speed),color=Color.White,fontSize=11.sp,fontWeight=FontWeight.SemiBold)}
                             }
-                            IconButton(onClick=onPip,modifier=Modifier.size(34.dp)){Icon(Icons.Default.PictureInPictureAlt,"Picture in picture",tint=Color.White,modifier=Modifier.size(18.dp))}
-                            IconButton(onClick=onFullscreen,modifier=Modifier.size(34.dp)){Icon(if(fullscreen)Icons.Default.FullscreenExit else Icons.Default.Fullscreen,if(fullscreen)"Exit fullscreen" else "Fullscreen",tint=Color.White,modifier=Modifier.size(19.dp))}
+                            Box(Modifier.size(34.dp).iosPressable(scaleDown = 0.90f, onClick = onPip), contentAlignment = Alignment.Center){Icon(Icons.Default.PictureInPictureAlt,"Picture in picture",tint=Color.White,modifier=Modifier.size(18.dp))}
+                            Box(Modifier.size(34.dp).iosPressable(scaleDown = 0.90f, onClick = onFullscreen), contentAlignment = Alignment.Center){Icon(if(fullscreen)Icons.Default.FullscreenExit else Icons.Default.Fullscreen,if(fullscreen)"Exit fullscreen" else "Fullscreen",tint=Color.White,modifier=Modifier.size(19.dp))}
                         }
                     }
                     if(settingsExpanded) Column(Modifier.align(Alignment.BottomEnd).padding(end=safe,bottom=if(fullscreen)82.dp else 66.dp).width(112.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xF21B202A)).border(1.dp,Color.White.copy(alpha=0.12f),RoundedCornerShape(12.dp)).padding(5.dp)){
                         listOf(0.5f,1f,1.5f,2f).forEach{rate->
-                            Row(Modifier.fillMaxWidth().height(32.dp).clip(RoundedCornerShape(8.dp)).background(if(speed==rate)Color.White.copy(alpha=0.10f)else Color.Transparent).clickable{speed=rate;player.setPlaybackSpeed(rate);MedVaultHaptics.perform(hapticView, MedVaultHaptics.Kind.SELECTION);settingsExpanded=false}.padding(horizontal=9.dp),verticalAlignment=Alignment.CenterVertically){
+                            Row(Modifier.fillMaxWidth().height(32.dp).clip(RoundedCornerShape(8.dp)).background(if(speed==rate)Color.White.copy(alpha=0.10f)else Color.Transparent).iosPressable(scaleDown = 0.96f, hapticTick = true) { speed=rate;player.setPlaybackSpeed(rate);MedVaultHaptics.perform(hapticView, MedVaultHaptics.Kind.SELECTION);settingsExpanded=false }.padding(horizontal=9.dp),verticalAlignment=Alignment.CenterVertically){
                                 Text(String.format(java.util.Locale.US,"%.1fx",rate),color=Color.White,fontSize=12.sp);Spacer(Modifier.weight(1f));if(speed==rate)Icon(Icons.Default.Check,null,tint=Color(0xFF8EBBFF),modifier=Modifier.size(14.dp))
                             }
                         }
@@ -4069,7 +4069,7 @@ private fun VideoScreen(
 
 @Composable
 private fun PlayerMinimalTransport(icon: androidx.compose.ui.graphics.vector.ImageVector, description: String, size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
-    Surface(Modifier.size(size).clickable(onClick=onClick),shape=CircleShape,color=Color.Black.copy(alpha=0.28f),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=0.10f))) {
+    Surface(Modifier.size(size).iosPressable(scaleDown = 0.90f, onClick = onClick),shape=CircleShape,color=Color.Black.copy(alpha=0.28f),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=0.10f))) {
         Box(contentAlignment=Alignment.Center){Icon(icon,description,tint=Color.White,modifier=Modifier.size(if(size>50.dp)29.dp else 24.dp))}
     }
 }
@@ -4084,6 +4084,16 @@ private fun PlayerTimeline(
 ) {
     var dragging by remember { mutableStateOf(false) }
     var dragPosition by remember { mutableLongStateOf(position) }
+    val animatedTrackHeight by animateFloatAsState(
+        targetValue = if (dragging) 8f else 4f,
+        animationSpec = MedVaultMotion.SnappySpring,
+        label = "player_timeline_track"
+    )
+    val animatedThumbRadius by animateFloatAsState(
+        targetValue = if (dragging) 5.5f else 3f,
+        animationSpec = MedVaultMotion.SnappySpring,
+        label = "player_timeline_thumb"
+    )
     val currentDuration = duration.coerceAtLeast(1L)
 
     Canvas(
@@ -4123,7 +4133,7 @@ private fun PlayerTimeline(
     ) {
         val fraction = (if (dragging) dragPosition else position).toFloat()
             .div(currentDuration.toFloat()).coerceIn(0f, 1f)
-        val trackHeight = if (dragging) 8.dp.toPx() else 4.dp.toPx()
+        val trackHeight = animatedTrackHeight.dp.toPx()
         val top = (size.height - trackHeight) / 2f
         val radius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
         val progressWidth = size.width * fraction
@@ -4163,12 +4173,12 @@ private fun PlayerTimeline(
             )
             drawCircle(
                 color = Color.Black.copy(alpha = 0.28f),
-                radius = (if (dragging) 5.5.dp else 3.dp).toPx(),
+                radius = animatedThumbRadius.dp.toPx(),
                 center = Offset(progressWidth.coerceIn(0f, size.width), size.height / 2f)
             )
             drawCircle(
                 color = Color(0xFF38BDF8),
-                radius = if (dragging) 5.dp.toPx() else 3.dp.toPx(),
+                radius = (animatedThumbRadius - 0.5f).dp.toPx(),
                 center = Offset(progressWidth.coerceIn(0f, size.width), size.height / 2f)
             )
         }
