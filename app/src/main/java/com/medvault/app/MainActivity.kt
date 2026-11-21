@@ -616,6 +616,20 @@ class MainActivity : ComponentActivity() {
                         }
                     },
 
+                    onPauseResumeActiveDownload = { download ->
+                        val work = download.workInfo
+                        if (work == null) {
+                            if (download.status == DownloadStatus.PAUSED) TelegramPdfStore.resume(download.fileId)
+                            else TelegramPdfStore.pause(download.fileId)
+                        } else if ("medvault_source_telegram" in work.tags) {
+                            if (download.status == DownloadStatus.PAUSED) downloadRepository.resumeTelegram(download.fileId)
+                            else downloadRepository.pauseTelegram(work, download.fileId)
+                        } else {
+                            if (download.status == DownloadStatus.PAUSED) onResumeDownload(work)
+                            else onPauseDownload(work)
+                        }
+                    },
+
                     onCancelActiveDownload = { download ->
                         val work = download.workInfo
                         if (work == null) TelegramPdfStore.cancel(download.fileId)
@@ -1952,6 +1966,7 @@ private fun MedVaultRoot(
     onProgress: (Long, Long) -> Unit, onPauseDownload: (WorkInfo) -> Unit,
     onResumeDownload: (WorkInfo) -> Unit, onCancelDownload: (WorkInfo) -> Unit,
     onCancelActiveDownload: (ActiveDownload) -> Unit,
+    onPauseResumeActiveDownload: (ActiveDownload) -> Unit,
     onRetryDownload: (WorkInfo) -> Unit, onPlayOffline: (DownloadedLecture) -> Unit,
     onDeleteOffline: (DownloadedLecture) -> Unit
 ) {
@@ -2052,7 +2067,7 @@ private fun MedVaultRoot(
                     "bookmarks" -> MedVaultBookmarksScreen(onBack = onHome, onPlayLecture = onPlayTelegramLecture, onOpenPdf = onOpenPdf)
                     "planner" -> MedVaultStudyPlannerScreen(onBack = onHome)
                     "offline" -> MedVaultOfflineScreen(downloadedLectures, activeDownloads,
-                        onCancelActiveDownload = onCancelActiveDownload, onOpenPdf = onOpenPdf, onPlayOffline = onPlayOffline,
+                        onCancelActiveDownload = onCancelActiveDownload, onPauseResumeActiveDownload = onPauseResumeActiveDownload, onOpenPdf = onOpenPdf, onPlayOffline = onPlayOffline,
                         onBack = onHome, onDeleteOffline = onDeleteOffline)
                     "study_sources" -> TelegramStudySourcesSettingsScreen(onBack = onLibraryLockBack, onConnectAccount = onOpenTelegram)
                     "library_lock" -> MedVaultLibraryAccessLockScreen(onBack = onLibraryLockBack, onUnlock = onUnlockLibrarySources)
