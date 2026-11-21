@@ -2346,7 +2346,13 @@ private fun TelegramLoginScreen(onBack: () -> Unit) {
 
 
 internal class TelegramLibraryScreenState {
-    val listState = LazyListState()
+    // Each content mode owns its own scroll position. Sharing one LazyListState
+    // between subjects, search results, groups and lecture rows can leave a list
+    // at an invalid offset after AnimatedContent swaps its dataset.
+    val groupsListState = LazyListState()
+    val subjectsListState = LazyListState()
+    val searchResultsListState = LazyListState()
+    val lecturesListState = LazyListState()
     var loadedEdition: MedVaultEdition? = null
     var loadedRepo: TelegramLibraryRepository? = null
     var topicsLoadedFor: MedVaultEdition? = null
@@ -2521,7 +2527,6 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
         topics.filter { it.name.contains(topicSearch.trim(), ignoreCase = true) }
             .sortedByDescending { subjectPinKey(it) in pinnedSubjectKeys }
     }
-    val libraryListState = state.listState
 
 
     LaunchedEffect(Unit) {
@@ -2594,6 +2599,9 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
             }
         }
         loadTopicAt(0)
+    }
+    LaunchedEffect(topic?.chatId, topic?.topicId) {
+        if (topic != null) state.lecturesListState.scrollToItem(0)
     }
     val backProgress = remember { Animatable(0f) }
     PredictiveBackHandler(enabled = true) { progress ->
@@ -2832,7 +2840,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
             error?.takeUnless(::isTdLibInitializationError)?.let { Text(it, color = Color(0xFFFF8A80), fontSize = 12.sp) }
             if (groups.isNotEmpty()) {
                 Text("FORUM GROUPS", color = AppAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                LazyColumn(state = libraryListState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 104.dp)) {
+                LazyColumn(state = state.groupsListState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 104.dp)) {
                     items(groups, key = { it.chatId }) { group ->
                         Card(colors = CardDefaults.cardColors(containerColor = AppPanel)) {
                             Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2855,7 +2863,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                 }
             } else if (topics.isNotEmpty()) {
                 Text("SUBJECTS", color = AppAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                LazyColumn(state = libraryListState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 104.dp)) {
+                LazyColumn(state = state.subjectsListState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 104.dp)) {
                     items(visibleTopics, key = { it.topicId }) { item ->
                         val accents = listOf(Color(0xFF0A84FF), Color(0xFFFF6B8A), Color(0xFF38BDF8), Color(0xFFBF5AF2), Color(0xFF30D158), Color(0xFFFF9F0A))
                         val accent = accents[(item.name.hashCode().ushr(1)) % accents.size]
@@ -2900,7 +2908,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                     Spacer(Modifier.weight(1f))
                     Text(if (editionSearchLoading) "Searching…" else "${results.size} results", color = Color(0xFF9299AA), fontSize = 11.sp)
                 }
-                LazyColumn(state = libraryListState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp),
+                LazyColumn(state = state.searchResultsListState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 104.dp)) {
                     items(results, key = { it.second.stableId }) { (subjectName, lecture) ->
                         Card(
@@ -2959,7 +2967,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                 Spacer(Modifier.weight(1f))
                 if (!busy) Text("${visibleTopics.size} subjects", color = Color(0xFF9299AA), fontSize = 11.sp)
             }
-            LazyColumn(state = libraryListState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 104.dp)) {
+            LazyColumn(state = state.subjectsListState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 104.dp)) {
                 items(visibleTopics, key = { it.topicId }) { item ->
                     val interactionSource = remember { MutableInteractionSource() }
                     val pressed by interactionSource.collectIsPressedAsState()
@@ -3054,7 +3062,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                 if (!busy && error == null) Text("${filteredLectures.size} lectures", color = Color(0xFF9299AA), fontSize = 11.sp)
                 else if (busy) Text("Loading…", color = Color(0xFF9299AA), fontSize = 11.sp)
             }
-            LazyColumn(state = libraryListState, modifier = Modifier.weight(1f),
+            LazyColumn(state = state.lecturesListState, modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(0.dp),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 104.dp)
             ) {
