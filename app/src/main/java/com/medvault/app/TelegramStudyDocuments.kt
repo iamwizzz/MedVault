@@ -527,7 +527,7 @@ fun TelegramDocumentLibraryScreen(
                 if (topics.isEmpty() && busy) {
                     items(5) { SkeletonBox(Modifier.fillMaxWidth().height(64.dp), cornerRadius = 18.dp) }
                 }
-                if (topics.isEmpty() && !busy) item { Text("No topics found in this source group.", color = StudyMuted) }
+                if (topics.isEmpty() && !busy && error == null) item { Text("No topics found in this source group.", color = StudyMuted) }
             }
         } else {
             val visibleDocuments = if (selectedTopic == null) {
@@ -544,7 +544,30 @@ fun TelegramDocumentLibraryScreen(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(if (selectedTopic == null) "SEARCH RESULTS" else "DOCUMENTS", color = StudyMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
                 Spacer(Modifier.weight(1f))
-                Text(if (allDocumentsLoading) "Searching…" else "${visibleDocuments.size} files", color = StudyMuted, fontSize = 11.sp)
+                if (!busy && !allDocumentsLoading && error == null) Text("${visibleDocuments.size} files", color = StudyMuted, fontSize = 11.sp)
+                else if (busy || allDocumentsLoading) Text("Loading…", color = StudyMuted, fontSize = 11.sp)
+            }
+            if (error != null) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(error.orEmpty(), Modifier.weight(1f), color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                    TextButton(onClick = {
+                        val topic = selectedTopic
+                        if (topic == null) retryGeneration++
+                        else {
+                            busy = true
+                            error = null
+                            repo?.loadAllTopicMessages(topic) { result ->
+                                StudyMain.post {
+                                    busy = false
+                                    result.onSuccess { messages ->
+                                        documents = messages.mapNotNull { TelegramPdfDocument.fromMessage(topic.chatId, topic.topicId, it) }
+                                            .distinctBy { it.stableId }
+                                    }.onFailure { error = it.message ?: "Could not load this topic. Retry." }
+                                }
+                            }
+                        }
+                    }) { Text("Retry") }
+                }
             }
             LazyColumn(state = documentListState, verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 104.dp)) {
                 items(visibleDocuments, key = { it.stableId }) { document ->
@@ -613,7 +636,7 @@ fun TelegramDocumentLibraryScreen(
                 if (visibleDocuments.isEmpty() && busy) {
                     items(4) { SkeletonBox(Modifier.fillMaxWidth().height(112.dp), cornerRadius = 18.dp) }
                 }
-                if (visibleDocuments.isEmpty() && !busy && !allDocumentsLoading) item {
+                if (visibleDocuments.isEmpty() && !busy && !allDocumentsLoading && error == null) item {
                     Text(if (selectedTopic == null) "No PDFs match this search." else "No PDF documents found in this topic.",
                         color = StudyMuted, fontSize = 13.sp,
                         modifier = Modifier.fillMaxWidth().padding(vertical = 22.dp))
