@@ -125,9 +125,9 @@ internal fun TelegramLectureWorkspace(
         } else {
             Text("LECTURE ${lectureNumber(lecture.title)?.toString() ?: (currentIndex+1).toString()} OF ${playlist.size.coerceAtLeast(1)}  •  ${formatWorkspaceDuration(lecture.durationSeconds)}",color=Color(0xFF8993A4),fontSize=11.sp,letterSpacing=0.35.sp)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Surface(Modifier.weight(1f).height(68.dp).liquidGlassCard(14.dp, Color(0xFFBF5AF2)), shape = RoundedCornerShape(14.dp), color = Color(0xFF171C26)) {
+                Surface(Modifier.weight(1f).height(76.dp).liquidGlassCard(14.dp, Color(0xFFBF5AF2)), shape = RoundedCornerShape(14.dp), color = Color(0xFF171C26)) {
                     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                        LiquidBookmarkButton("video:${lecture.stableId}", lecture.title, "video", activeEdition)
+                        LiquidBookmarkButton("video:${lecture.stableId}", lecture.title, "video", activeEdition, workspaceStyle = true)
                         Text("Bookmark", color = Color.White, fontSize = 10.sp)
                     }
                 }
@@ -270,20 +270,26 @@ private fun PlayerWorkspaceAction(
     onClick: () -> Unit
 ) {
     Surface(
-        modifier = modifier.height(68.dp).liquidGlassCard(14.dp, accent)
+        modifier = modifier.height(76.dp).liquidGlassCard(14.dp, accent)
             .iosPressable(scaleDown = 0.94f, onClick = onClick),
         shape = RoundedCornerShape(14.dp),
         color = Color(0xFF171C26)
     ) {
-        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            if (trailingProgress != null) {
-                CircularProgressIndicator(progress = { trailingProgress.coerceIn(0f, 1f) },
-                    modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = accent, trackColor = Color.White.copy(alpha = 0.14f))
-            } else {
-                Icon(icon, null, tint = accent, modifier = Modifier.size(20.dp))
+        Column(Modifier.fillMaxSize().padding(vertical = 7.dp), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically)) {
+            Box(Modifier.size(36.dp).clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.075f))
+                .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape),
+                contentAlignment = Alignment.Center) {
+                if (trailingProgress != null) {
+                    CircularProgressIndicator(progress = { trailingProgress.coerceIn(0f, 1f) },
+                        modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = accent, trackColor = Color.White.copy(alpha = 0.14f))
+                } else {
+                    Icon(icon, null, tint = accent, modifier = Modifier.size(20.dp))
+                }
             }
-            Text(label, color = Color.White, fontSize = 10.sp, maxLines = 1)
+            Text(label, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Medium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
