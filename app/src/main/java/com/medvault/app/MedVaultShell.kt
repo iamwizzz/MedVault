@@ -219,11 +219,11 @@ fun MedVaultHomeScreen(
         val messageId = parts.getOrNull(2)?.toLongOrNull() ?: return@LaunchedEffect
         val auth = TelegramAuthManager.getInstance(homeContext) { }
         auth.start()
-        auth.sendRequest(TdApi.GetMessage(chatId, messageId)) { result ->
-            val message = result as? TdApi.Message ?: return@sendRequest
-            val lecture = TelegramLecture.fromMessage(chatId, parts.getOrNull(1)?.toIntOrNull() ?: 0, message) ?: return@sendRequest
-            val thumbnailId = lecture.thumbnailFileId ?: return@sendRequest
-            auth.sendRequest(TdApi.DownloadFile(thumbnailId, 16, 0L, 0L, true)) { fileResult ->
+        auth.sendRequest(TdApi.GetMessage(chatId, messageId)) getMessageResult@{ result ->
+            val message = result as? TdApi.Message ?: return@getMessageResult
+            val lecture = TelegramLecture.fromMessage(chatId, parts.getOrNull(1)?.toIntOrNull() ?: 0, message) ?: return@getMessageResult
+            val thumbnailId = lecture.thumbnailFileId ?: return@getMessageResult
+            auth.sendRequest(TdApi.DownloadFile(thumbnailId, 16, 0L, 0L, true)) downloadThumbnailResult@{ fileResult ->
                 val path = (fileResult as? TdApi.File)?.local?.path
                 if (!path.isNullOrBlank() && java.io.File(path).isFile) {
                     android.os.Handler(android.os.Looper.getMainLooper()).post { resumeThumbnailPath = path }
