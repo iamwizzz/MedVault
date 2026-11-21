@@ -27,7 +27,7 @@ data class ActiveDownload(
     val totalBytes: Long,
     val progress: Float,
     val status: DownloadStatus,
-    val workInfo: WorkInfo
+    val workInfo: WorkInfo?
 )
 
 class DownloadRepository(context: Context) {
