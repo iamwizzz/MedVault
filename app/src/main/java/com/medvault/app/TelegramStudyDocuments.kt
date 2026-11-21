@@ -392,7 +392,6 @@ fun TelegramDocumentLibraryScreen(
     BackHandler(enabled = selectedTopic != null) { selectedTopic = null; documents = emptyList(); documentSearch = "" }
 
     var noteFilter by remember { mutableStateOf(if (edition == MedVaultEdition.QBANK) "All Questions" else "All Notes") }
-    val motionHaptics = rememberMedVaultHaptics()
     Column(Modifier.fillMaxSize().ambientObsidianCanvas().padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         IosLargeTitleHeader(
@@ -441,7 +440,7 @@ fun TelegramDocumentLibraryScreen(
                         label = "study_filter_color"
                     )
                     Surface(
-                        modifier = Modifier.iosPressable(scaleDown = 0.94f) { noteFilter = filter; motionHaptics.tick() },
+                        modifier = Modifier.iosPressable(scaleDown = 0.94f, hapticTick = true) { noteFilter = filter },
                         shape = CircleShape,
                         color = chipColor,
                         border = if (selected) null else androidx.compose.foundation.BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f))
