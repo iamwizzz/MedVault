@@ -4046,7 +4046,7 @@ private fun VideoScreen(
                     }
                     if(settingsExpanded) Column(Modifier.align(Alignment.BottomEnd).padding(end=safe,bottom=if(fullscreen)82.dp else 66.dp).width(112.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xF21B202A)).border(1.dp,Color.White.copy(alpha=0.12f),RoundedCornerShape(12.dp)).padding(5.dp)){
                         listOf(0.5f,1f,1.5f,2f).forEach{rate->
-                            Row(Modifier.fillMaxWidth().height(32.dp).clip(RoundedCornerShape(8.dp)).background(if(speed==rate)Color.White.copy(alpha=0.10f)else Color.Transparent).iosPressable(scaleDown = 0.96f, hapticTick = true) { speed=rate;player.setPlaybackSpeed(rate);MedVaultHaptics.perform(hapticView, MedVaultHaptics.Kind.SELECTION);settingsExpanded=false }.padding(horizontal=9.dp),verticalAlignment=Alignment.CenterVertically){
+                            Row(Modifier.fillMaxWidth().height(32.dp).clip(RoundedCornerShape(8.dp)).background(if(speed==rate)Color.White.copy(alpha=0.10f)else Color.Transparent).iosPressable(scaleDown = 0.96f, hapticTick = true) { speed=rate;player.setPlaybackSpeed(rate);settingsExpanded=false }.padding(horizontal=9.dp),verticalAlignment=Alignment.CenterVertically){
                                 Text(String.format(java.util.Locale.US,"%.1fx",rate),color=Color.White,fontSize=12.sp);Spacer(Modifier.weight(1f));if(speed==rate)Icon(Icons.Default.Check,null,tint=Color(0xFF8EBBFF),modifier=Modifier.size(14.dp))
                             }
                         }
@@ -4070,7 +4070,15 @@ private fun VideoScreen(
 @Composable
 private fun PlayerMinimalTransport(icon: androidx.compose.ui.graphics.vector.ImageVector, description: String, size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
     Surface(Modifier.size(size).iosPressable(scaleDown = 0.90f, onClick = onClick),shape=CircleShape,color=Color.Black.copy(alpha=0.28f),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=0.10f))) {
-        Box(contentAlignment=Alignment.Center){Icon(icon,description,tint=Color.White,modifier=Modifier.size(if(size>50.dp)29.dp else 24.dp))}
+        Box(contentAlignment=Alignment.Center) {
+            AnimatedContent(
+                targetState = icon,
+                transitionSpec = { fadeIn(tween(110)) togetherWith fadeOut(tween(90)) },
+                label = "player_transport_icon"
+            ) { animatedIcon ->
+                Icon(animatedIcon,description,tint=Color.White,modifier=Modifier.size(if(size>50.dp)29.dp else 24.dp))
+            }
+        }
     }
 }
 
