@@ -447,7 +447,7 @@ fun TelegramDocumentLibraryScreen(
                 Card(Modifier.weight(1f).height(96.dp).tintedGlassTile(Color(0xFF30D158), 20.dp),
                     colors = CardDefaults.cardColors(containerColor = Color.Transparent), border = null) {
                     Column(Modifier.fillMaxSize().padding(13.dp), verticalArrangement = Arrangement.SpaceBetween) {
-                        Icon(Icons.Default.TrackChanges, null, tint = Color(0xFF30D158), modifier = Modifier.size(20.dp))
+                        Icon(Icons.Default.Flag, null, tint = Color(0xFF30D158), modifier = Modifier.size(20.dp))
                         Text(topics.size.toString(), color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                         Text("Subject Collections", color = Color.White.copy(alpha = 0.76f), fontSize = 11.sp)
                     }
@@ -455,7 +455,7 @@ fun TelegramDocumentLibraryScreen(
                 Card(Modifier.weight(1f).height(96.dp).tintedGlassTile(Color(0xFFBF5AF2), 20.dp),
                     colors = CardDefaults.cardColors(containerColor = Color.Transparent), border = null) {
                     Column(Modifier.fillMaxSize().padding(13.dp), verticalArrangement = Arrangement.SpaceBetween) {
-                        Icon(Icons.Default.Insights, null, tint = Color(0xFFBF5AF2), modifier = Modifier.size(20.dp))
+                        Icon(Icons.Default.PieChart, null, tint = Color(0xFFBF5AF2), modifier = Modifier.size(20.dp))
                         Text(documents.size.toString(), color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                         Text("Loaded Documents", color = Color.White.copy(alpha = 0.76f), fontSize = 11.sp)
                     }
