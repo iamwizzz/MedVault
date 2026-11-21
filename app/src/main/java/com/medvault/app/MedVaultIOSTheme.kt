@@ -34,7 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 
 /** Single source of truth for MedVault's Apple-inspired dark visual system. */
 internal object MedVaultIOS {
-    val bgCanvas = Color(0xFF050508)
+    val bgCanvas = Color(0xFF070812)
     val bgSurfacePrimary = Color(0xFF1C1C1E)
     val bgSurfaceSecondary = Color(0xFF2C2C2E)
     val bgGlass = Color(0xCC1C1C1E)
@@ -78,16 +78,16 @@ internal fun Modifier.ambientObsidianCanvas(): Modifier = this
         val w = size.width
         val h = size.height
         drawRect(Brush.radialGradient(
-            colors = listOf(Color(0xFF0A84FF).copy(alpha = 0.20f), Color.Transparent),
-            center = Offset(w * 0.15f, h * 0.06f), radius = w * 0.85f
+            colors = listOf(Color(0xFF0A84FF).copy(alpha = 0.30f), Color.Transparent),
+            center = Offset(w * 0.18f, h * 0.08f), radius = w * 0.95f
         ))
         drawRect(Brush.radialGradient(
-            colors = listOf(Color(0xFF5E5CE6).copy(alpha = 0.16f), Color.Transparent),
-            center = Offset(w * 0.88f, h * 0.14f), radius = w * 0.75f
+            colors = listOf(Color(0xFF7B2CBF).copy(alpha = 0.28f), Color.Transparent),
+            center = Offset(w * 0.90f, h * 0.24f), radius = w * 0.90f
         ))
         drawRect(Brush.radialGradient(
-            colors = listOf(Color(0xFFBF5AF2).copy(alpha = 0.06f), Color.Transparent),
-            center = Offset(w * 0.52f, h * 0.52f), radius = w * 0.55f
+            colors = listOf(Color(0xFF3A0CA3).copy(alpha = 0.18f), Color.Transparent),
+            center = Offset(w * 0.50f, h * 0.92f), radius = w * 0.85f
         ))
     }
 
@@ -96,15 +96,37 @@ internal fun Modifier.liquidGlassCard(cornerRadius: Dp = 22.dp, tint: Color = Co
     val shape = RoundedCornerShape(cornerRadius)
     return this.clip(shape)
         .background(Brush.verticalGradient(listOf(
-            Color(0xFF24242C).copy(alpha = 0.62f),
-            Color(0xFF14141A).copy(alpha = 0.72f)
+            Color(0xFF282B3A).copy(alpha = 0.58f),
+            Color(0xFF141622).copy(alpha = 0.72f)
         )))
         .border(1.dp, Brush.linearGradient(
             colorStops = arrayOf(
-                0.0f to Color.White.copy(alpha = 0.24f),
-                0.35f to Color.White.copy(alpha = 0.09f),
-                1.0f to Color.White.copy(alpha = 0.03f)
+                0.0f to Color.White.copy(alpha = 0.28f),
+                0.35f to Color.White.copy(alpha = 0.10f),
+                1.0f to Color.White.copy(alpha = 0.04f)
             ),
+            start = Offset.Zero,
+            end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)
+        ), shape)
+}
+
+/** Accent-washed glass tile for high-priority actions and statistics. */
+internal fun Modifier.tintedGlassTile(accentColor: Color, cornerRadius: Dp = 18.dp): Modifier {
+    val shape = RoundedCornerShape(cornerRadius)
+    return this.clip(shape)
+        .background(Brush.verticalGradient(listOf(
+            Color(0xFF252A3A).copy(alpha = 0.72f),
+            Color(0xFF111522).copy(alpha = 0.88f)
+        )))
+        .drawBehind {
+            drawRect(Brush.radialGradient(
+                colors = listOf(accentColor.copy(alpha = 0.28f), Color.Transparent),
+                center = Offset(size.width * 0.5f, 0f),
+                radius = size.maxDimension * 0.95f
+            ))
+        }
+        .border(1.dp, Brush.linearGradient(
+            colors = listOf(accentColor.copy(alpha = 0.45f), Color.White.copy(alpha = 0.08f)),
             start = Offset.Zero,
             end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)
         ), shape)
