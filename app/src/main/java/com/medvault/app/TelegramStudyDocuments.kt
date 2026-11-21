@@ -230,7 +230,7 @@ fun TelegramStudySourcesSettingsScreen(onBack: () -> Unit, onConnectAccount: () 
                 }
             }
             status?.let { Text(it, color = StudyMuted, fontSize = 12.sp) }
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
+            error?.takeUnless(::isTdLibInitializationError)?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
             if (groups.isNotEmpty()) {
                 Text("AVAILABLE GROUPS", color = StudyAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -404,7 +404,7 @@ fun TelegramDocumentLibraryScreen(
                 if (edition == MedVaultEdition.QBANK) {
                     TextButton(onClick = onOpenPractice) { Text("Practice", color = MedVaultIOS.accentPrimary, fontWeight = FontWeight.SemiBold) }
                 }
-                if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = MedVaultIOS.accentPrimary)
+                if (busy) SkeletonBox(Modifier.size(20.dp), cornerRadius = 6.dp)
             }
         )
 
@@ -428,7 +428,12 @@ fun TelegramDocumentLibraryScreen(
             )
         }
 
-        if (authState !is TelegramAuthManager.State.Ready) {
+        if (authState == TelegramAuthManager.State.Starting ||
+            (authState is TelegramAuthManager.State.Failed && isTdLibInitializationError(authState.message))) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                repeat(5) { SkeletonBox(Modifier.fillMaxWidth().height(76.dp), cornerRadius = 18.dp) }
+            }
+        } else if (authState !is TelegramAuthManager.State.Ready) {
             Text("Connect your content account to access this library.", color = StudyMuted)
             Button(onClick = onConnectAccount) { Text("Connect account") }
         } else if (repo?.selectedChatId(sourceEdition) == null) {

@@ -2471,7 +2471,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                             color = MedVaultIOS.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
-                if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = MedVaultIOS.accentPrimary)
+                if (busy) SkeletonBox(Modifier.size(20.dp), cornerRadius = 6.dp)
             }
         )
         if (authState is TelegramAuthManager.State.Ready) {
@@ -2519,7 +2519,12 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
             label = "subject_collection_transition"
         ) { targetTopic ->
             Column(Modifier.fillMaxSize()) {
-        if (authState !is TelegramAuthManager.State.Ready) {
+        if (authState == TelegramAuthManager.State.Starting ||
+            (authState is TelegramAuthManager.State.Failed && isTdLibInitializationError(authState.message))) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                repeat(5) { SkeletonBox(Modifier.fillMaxWidth().height(76.dp), cornerRadius = 18.dp) }
+            }
+        } else if (authState !is TelegramAuthManager.State.Ready) {
             Text("Content account is not connected.", color = AppMuted)
             Button(onClick = onConnect) { Text("Connect account") }
         } else if (targetTopic == null && setupMode) {
@@ -2546,7 +2551,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                 }
             }
             status?.let { Text(it, color = AppMuted, fontSize = 12.sp) }
-            error?.let { Text(it, color = Color(0xFFFF8A80), fontSize = 12.sp) }
+            error?.takeUnless(::isTdLibInitializationError)?.let { Text(it, color = Color(0xFFFF8A80), fontSize = 12.sp) }
             if (groups.isNotEmpty()) {
                 Text("FORUM GROUPS", color = AppAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 LazyColumn(state = libraryListState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 104.dp)) {

@@ -48,3 +48,6 @@ internal fun SkeletonBox(
         drawRoundRect(brush = shimmer, cornerRadius = CornerRadius(radius, radius))
     }
 }
+
+internal fun isTdLibInitializationError(message: String?): Boolean =
+    message?.contains("Initialization parameters are needed", ignoreCase = true) == true
