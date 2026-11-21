@@ -210,10 +210,6 @@ fun MedVaultHomeScreen(
     val progress = resume?.let { if (it.durationMs > 0L) (it.positionMs.toFloat() / it.durationMs).coerceIn(0f, 1f) else 0f } ?: 0f
     val homeListState = rememberLazyListState()
     var editionMenuExpanded by remember { mutableStateOf(false) }
-    val homeThreshold = with(androidx.compose.ui.platform.LocalDensity.current) { 44.dp.roundToPx() }
-    val homeCollapsed by remember {
-        derivedStateOf { homeListState.firstVisibleItemIndex > 0 || homeListState.firstVisibleItemScrollOffset > homeThreshold }
-    }
     Box(Modifier.fillMaxSize().ambientObsidianCanvas()) {
         LazyColumn(
             state = homeListState,
@@ -235,8 +231,13 @@ fun MedVaultHomeScreen(
                                 Icon(Icons.Default.ExpandMore, null, tint = MedVaultIOS.textSecondary, modifier = Modifier.size(15.dp))
                             }
                         }
-                        DropdownMenu(expanded = editionMenuExpanded, onDismissRequest = { editionMenuExpanded = false },
-                            containerColor = MedVaultIOS.bgSurfaceSecondary) {
+                        DropdownMenu(
+                            expanded = editionMenuExpanded,
+                            onDismissRequest = { editionMenuExpanded = false },
+                            containerColor = Color(0xF2181A28),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(16.dp))
+                        ) {
                             listOf(MedVaultEdition.M, MedVaultEdition.P, MedVaultEdition.U).forEach { edition ->
                                 DropdownMenuItem(
                                     text = { Text("Edition ${edition.name}", color = MedVaultIOS.textPrimary) },
@@ -330,10 +331,8 @@ fun MedVaultHomeScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
                     Text("QUICK ACCESS", color = Color.White.copy(alpha = 0.68f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        HomeSquareActionTile("Video Library", Icons.Default.PlayCircle, Color(0xFF0A84FF), onVideos, Modifier.weight(1f))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         HomeSquareActionTile("Notes Vault", Icons.Default.MenuBook, Color(0xFF38BDF8), onNotes, Modifier.weight(1f))
-                        HomeSquareActionTile("QBank Practice", Icons.Default.Quiz, Color(0xFF30D158), onQBank, Modifier.weight(1f))
                         HomeSquareActionTile("Study Planner", Icons.Default.CalendarMonth, Color(0xFFFF9F0A), onPlanner, Modifier.weight(1f))
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -378,31 +377,7 @@ fun MedVaultHomeScreen(
                 }
             }
         }
-        IosLargeTitleHeader(
-            title = "Your study space.",
-            collapsed = homeCollapsed,
-            showExpanded = false,
-            trailing = {
-                Surface(
-                    modifier = Modifier.height(32.dp).medVaultClickable { editionMenuExpanded = true },
-                    color = Color(0xCC1C1C22), shape = CircleShape,
-                    border = androidx.compose.foundation.BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f))
-                ) {
-                    Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                        Text("Edition ${activeEdition.name}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-                Surface(
-                    modifier = Modifier.size(34.dp).medVaultClickable(onClick = onSettings),
-                    color = Color(0xCC1C1C22), shape = CircleShape,
-                    border = androidx.compose.foundation.BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f))
-                ) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.PersonOutline, "Profile and settings", tint = Color.White, modifier = Modifier.size(19.dp))
-                    }
-                }
-            }
-        )
+
     }
 }
 
@@ -483,7 +458,7 @@ private fun HomeSquareActionTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(modifier = modifier.height(96.dp).tintedGlassTile(accent, 18.dp)
+    Surface(modifier = modifier.height(104.dp).tintedGlassTile(accent, 18.dp)
             .iosPressable(scaleDown = 0.94f, onClick = onClick),
         shape = RoundedCornerShape(18.dp), color = Color.Transparent) {
         Column(Modifier.fillMaxSize().padding(horizontal = 3.dp, vertical = 10.dp),
@@ -516,8 +491,8 @@ private fun HomePillActionTile(
                 contentAlignment = Alignment.Center) {
                 Icon(icon, null, tint = accent, modifier = Modifier.size(19.dp))
             }
-            Text(title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 2, lineHeight = 14.sp, overflow = TextOverflow.Clip)
         }
     }
 }
