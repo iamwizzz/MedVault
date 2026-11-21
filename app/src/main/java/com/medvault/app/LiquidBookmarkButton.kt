@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
 @Composable
-fun LiquidBookmarkButton(contentId: String, title: String, contentType: String, sourceEdition: MedVaultEdition) {
+fun LiquidBookmarkButton(contentId: String, title: String, contentType: String, sourceEdition: MedVaultEdition, workspaceStyle: Boolean = false) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("medvault_bookmarks", Context.MODE_PRIVATE) }
     var saved by remember(contentId) { mutableStateOf(prefs.contains(contentId)) }
