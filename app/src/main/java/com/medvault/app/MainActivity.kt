@@ -2066,6 +2066,12 @@ private fun MedVaultRoot(
                 Modifier.fillMaxWidth())
         }
     }
+    val statusBarInset = WindowInsets.statusBars.getTop(LocalDensity.current)
+    Box(
+        Modifier.align(Alignment.TopCenter).fillMaxWidth()
+            .height(with(LocalDensity.current) { statusBarInset.toDp() } + 24.dp)
+            .background(Brush.verticalGradient(listOf(Color(0xFF070812).copy(alpha = 0.92f), Color.Transparent)))
+    )
     }
 }
 
