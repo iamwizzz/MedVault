@@ -2306,6 +2306,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
     var status by state.status
     var error by state.error
     var topicSearch by state.topicSearch
+    var subjectFilter by remember { mutableStateOf("All Subjects") }
     var editionSearchResults by state.editionSearchResults
     var editionSearchLoading by state.editionSearchLoading
     var editionSearchLoaded by state.editionSearchLoaded
@@ -2371,8 +2372,17 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
     }
 
     val visibleTopics = remember(topics, topicSearch, pinnedSubjectKeys, activeEdition) {
-        topics.filter { it.name.contains(topicSearch.trim(), ignoreCase = true) }
-            .sortedByDescending { subjectPinKey(it) in pinnedSubjectKeys }
+        topics.filter { subject ->
+            val matchesQuery = subject.name.contains(topicSearch.trim(), ignoreCase = true)
+            val name = subject.name.lowercase()
+            val matchesFilter = when (subjectFilter) {
+                "Pre-Clinical" -> listOf("anatomy", "physiology", "biochemistry").any { it in name }
+                "Para-Clinical" -> listOf("pathology", "pharmacology", "microbiology", "forensic", "community").any { it in name }
+                "Clinical" -> listOf("medicine", "surgery", "obstetric", "paediatric", "pediatrics", "ent", "ophthalm").any { it in name }
+                else -> true
+            }
+            matchesQuery && matchesFilter
+        }.sortedByDescending { subjectPinKey(it) in pinnedSubjectKeys }
     }
     val libraryListState = rememberLazyListState()
     val libraryCollapseThreshold = with(LocalDensity.current) { 44.dp.roundToPx() }
@@ -2537,17 +2547,30 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                         }
                     }
                 },
-                shape = RoundedCornerShape(18.dp),
+                shape = CircleShape,
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Color(0xFF78AFFF).copy(alpha = 0.75f),
-                    unfocusedBorderColor = Color.White.copy(alpha = 0.10f),
-                    focusedContainerColor = Color(0xAA172238),
-                    unfocusedContainerColor = Color(0x88131D30),
+                    focusedBorderColor = Color.White.copy(alpha = 0.24f),
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.16f),
+                    focusedContainerColor = Color.White.copy(alpha = 0.08f),
+                    unfocusedContainerColor = Color.White.copy(alpha = 0.08f),
                     focusedTextColor = Color.White,
                     unfocusedTextColor = Color.White,
                     cursorColor = Color(0xFF78AFFF)
                 )
             )
+        }
+        if (topic == null && !setupMode) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("All Subjects", "Pre-Clinical", "Para-Clinical", "Clinical").forEach { filter ->
+                    val selected = subjectFilter == filter
+                    Surface(onClick = { subjectFilter = filter }, shape = CircleShape,
+                        color = if (selected) Color(0xFF0A84FF) else Color.White.copy(alpha = 0.08f),
+                        border = if (selected) null else androidx.compose.foundation.BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f))) {
+                        Text(filter, Modifier.padding(horizontal = 11.dp, vertical = 8.dp), color = if (selected) Color.White else Color.White.copy(alpha = 0.78f),
+                            fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                }
+            }
         }
         AnimatedContent(
             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -2625,12 +2648,20 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                 Text("SUBJECTS", color = AppAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 LazyColumn(state = libraryListState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 104.dp)) {
                     items(visibleTopics, key = { it.topicId }) { item ->
-                        Card(Modifier.medVaultClickable {
-                            openTopic(item)
-                        }, colors = CardDefaults.cardColors(containerColor = AppPanel)) {
-                            Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(item.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-                                Icon(Icons.Default.ChevronRight, null, tint = AppMuted)
+                        val accents = listOf(Color(0xFF0A84FF), Color(0xFFFF6B8A), Color(0xFF38BDF8), Color(0xFFBF5AF2), Color(0xFF30D158), Color(0xFFFF9F0A))
+                        val accent = accents[(item.name.hashCode().ushr(1)) % accents.size]
+                        Card(Modifier.fillMaxWidth().liquidGlassCard(18.dp).medVaultClickable { openTopic(item) },
+                            colors = CardDefaults.cardColors(containerColor = Color.Transparent), shape = RoundedCornerShape(18.dp), border = null) {
+                            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Box(Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(accent.copy(alpha = 0.16f))
+                                    .border(0.8.dp, accent.copy(alpha = 0.38f), RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.MenuBook, null, tint = accent, modifier = Modifier.size(23.dp))
+                                }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(item.name, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                                    Text("Subject collection", color = Color.White.copy(alpha = 0.62f), fontSize = 12.sp)
+                                }
+                                Icon(Icons.Default.ChevronRight, null, tint = Color.White.copy(alpha = 0.48f), modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -4106,7 +4137,7 @@ private fun PlayerTimeline(
                 cornerRadius = CornerRadius((trackHeight + 2.dp.toPx()) / 2f)
             )
             drawRoundRect(
-                color = Color.White,
+                color = Color(0xFF38BDF8),
                 topLeft = Offset(0f, top),
                 size = androidx.compose.ui.geometry.Size(progressWidth, trackHeight),
                 cornerRadius = radius
@@ -4117,8 +4148,8 @@ private fun PlayerTimeline(
                 center = Offset(progressWidth.coerceIn(0f, size.width), size.height / 2f)
             )
             drawCircle(
-                color = Color.White,
-                radius = if (dragging) 5.dp.toPx() else 2.5.dp.toPx(),
+                color = Color(0xFF38BDF8),
+                radius = if (dragging) 5.dp.toPx() else 3.dp.toPx(),
                 center = Offset(progressWidth.coerceIn(0f, size.width), size.height / 2f)
             )
         }
