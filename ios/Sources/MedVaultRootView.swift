@@ -64,8 +64,24 @@ struct MedVaultRootView: View {
     private var ambientLight: some View {
         GeometryReader { proxy in
             ZStack {
-                RadialGradient(colors: [Color.blue.opacity(0.18), .clear], center: .topLeading, startRadius: 8, endRadius: proxy.size.width * 0.9)
-                RadialGradient(colors: [MedVaultTheme.violet.opacity(0.13), .clear], center: .topTrailing, startRadius: 8, endRadius: proxy.size.width * 0.85)
+                RadialGradient(
+                    colors: [MedVaultTheme.accent.opacity(0.30), .clear],
+                    center: .topLeading,
+                    startRadius: 8,
+                    endRadius: proxy.size.width * 0.95
+                )
+                RadialGradient(
+                    colors: [Color(red: 123.0 / 255.0, green: 44.0 / 255.0, blue: 191.0 / 255.0).opacity(0.28), .clear],
+                    center: .topTrailing,
+                    startRadius: 8,
+                    endRadius: proxy.size.width * 0.90
+                )
+                RadialGradient(
+                    colors: [Color(red: 58.0 / 255.0, green: 12.0 / 255.0, blue: 163.0 / 255.0).opacity(0.18), .clear],
+                    center: .bottom,
+                    startRadius: 8,
+                    endRadius: proxy.size.width * 0.85
+                )
             }
             .ignoresSafeArea()
         }
