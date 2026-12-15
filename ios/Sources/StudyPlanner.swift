@@ -210,8 +210,8 @@ struct StudyPlannerView: View {
             .buttonStyle(.plain)
 
             Menu {
-                Button("Edit", systemImage: "pencil") { editingTask = task }
-                Button("Delete", systemImage: "trash", role: .destructive) { planner.delete(task) }
+                Button { editingTask = task } label: { Label("Edit", systemImage: "pencil") }
+                Button(role: .destructive) { planner.delete(task) } label: { Label("Delete", systemImage: "trash") }
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 15, weight: .semibold))
