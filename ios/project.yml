@@ -32,5 +32,9 @@ targets:
         CODE_SIGN_STYLE: Automatic
         PRODUCT_BUNDLE_IDENTIFIER: com.medvault.ios
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      properties:
+        UIBackgroundModes:
+          - audio
     scheme:
       testTargets: []
