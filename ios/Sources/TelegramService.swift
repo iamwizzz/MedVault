@@ -532,6 +532,31 @@ final class TelegramService: ObservableObject {
         UserDefaults.standard.set(data, forKey: "medvault.offline.lectures")
     }
 
+    func resolveLecture(
+        _ lecture: TelegramLectureItem,
+        completion: @escaping (TelegramLectureItem) -> Void
+    ) {
+        send([
+            "@type": "getMessage",
+            "chat_id": lecture.chatID,
+            "message_id": lecture.messageID
+        ]) { [weak self] response in
+            guard let self,
+                  response["@type"] as? String == "message",
+                  let refreshed = Self.parseLecture(response, chatID: lecture.chatID, topicID: lecture.topicID) else {
+                completion(lecture)
+                return
+            }
+            if let index = self.bookmarkedLectures.firstIndex(where: { $0.id == refreshed.id }) {
+                self.bookmarkedLectures[index] = refreshed
+                if let data = try? JSONEncoder().encode(self.bookmarkedLectures) {
+                    UserDefaults.standard.set(data, forKey: "medvault.bookmarks")
+                }
+            }
+            completion(refreshed)
+        }
+    }
+
     func loadPDFDocuments() {
         guard let source = sources.first(where: { $0.id == selectedSourceID }) else {
             pdfDocuments = []
