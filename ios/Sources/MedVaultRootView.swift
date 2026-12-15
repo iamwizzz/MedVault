@@ -336,20 +336,51 @@ private struct HomeView: View {
                     .font(.system(size: 20, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white)
             }
-            LiquidCard(tint: MedVaultTheme.secondaryText) {
-                HStack(spacing: 12) {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 23))
-                        .foregroundStyle(MedVaultTheme.secondaryText)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Nothing here yet")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.white)
-                        Text("Lectures you watch will appear here.")
-                            .font(.system(size: 12))
+            if library.recentLectures.isEmpty {
+                LiquidCard(tint: MedVaultTheme.secondaryText) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 23))
                             .foregroundStyle(MedVaultTheme.secondaryText)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Nothing here yet")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.white)
+                            Text("Lectures you watch will appear here.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(MedVaultTheme.secondaryText)
+                        }
+                        Spacer(minLength: 0)
                     }
-                    Spacer(minLength: 0)
+                }
+            } else {
+                ForEach(Array(library.recentLectures.prefix(5).enumerated()), id: \.element.id) { index, lecture in
+                    Button(action: onOpenLectures) {
+                        HStack(spacing: 11) {
+                            Text(String(format: "%02d", index + 1))
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .foregroundStyle(MedVaultTheme.secondaryText)
+                                .frame(width: 29, height: 34)
+                                .background(MedVaultTheme.surface, in: RoundedRectangle(cornerRadius: 9))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(lecture.title)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(2)
+                                Text(lecture.durationLabel)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(MedVaultTheme.secondaryText)
+                            }
+                            Spacer()
+                            Image(systemName: "play.circle")
+                                .font(.system(size: 19))
+                                .foregroundStyle(MedVaultTheme.accent)
+                        }
+                        .padding(11)
+                        .background(MedVaultTheme.surface.opacity(0.8), in: RoundedRectangle(cornerRadius: 15))
+                        .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(.white.opacity(0.06)))
+                    }
+                    .buttonStyle(.plain)
                 }
             }
         }
