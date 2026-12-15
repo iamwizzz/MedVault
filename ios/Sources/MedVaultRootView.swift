@@ -471,6 +471,7 @@ private struct TelegramLectureLibraryView: View {
     let onSettings: () -> Void
     @State private var searchText = ""
     @State private var selectedLecture: TelegramLectureItem?
+    @State private var downloadError: String?
 
     private var selectedSource: TelegramSource? {
         telegram.sources.first(where: { $0.id == telegram.selectedSourceID })
@@ -511,6 +512,14 @@ private struct TelegramLectureLibraryView: View {
         .fullScreenCover(item: $selectedLecture) { lecture in
             TelegramPlayerView(lecture: lecture)
                 .environmentObject(telegram)
+        }
+        .alert("Download failed", isPresented: Binding(
+            get: { downloadError != nil },
+            set: { if !$0 { downloadError = nil } }
+        )) {
+            Button("OK") { downloadError = nil }
+        } message: {
+            Text(downloadError ?? "The lecture could not be saved.")
         }
     }
 
@@ -690,32 +699,53 @@ private struct TelegramLectureLibraryView: View {
                 ScrollView {
                     LazyVStack(spacing: 8) {
                         ForEach(Array(visibleLectures.enumerated()), id: \.element.id) { index, lecture in
-                            Button { selectedLecture = lecture } label: {
-                                HStack(spacing: 11) {
-                                    Text(String(format: "%02d", index + 1))
-                                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                        .foregroundStyle(MedVaultTheme.accent)
-                                        .frame(width: 31, height: 36)
-                                        .background(MedVaultTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(lecture.title)
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(.white)
-                                            .lineLimit(2)
-                                        Text("\(lecture.durationLabel) · \(ByteCountFormatter.string(fromByteCount: lecture.fileSize, countStyle: .file))")
-                                            .font(.system(size: 10))
-                                            .foregroundStyle(MedVaultTheme.secondaryText)
+                            HStack(spacing: 8) {
+                                Button { selectedLecture = lecture } label: {
+                                    HStack(spacing: 11) {
+                                        Text(String(format: "%02d", index + 1))
+                                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(MedVaultTheme.accent)
+                                            .frame(width: 31, height: 36)
+                                            .background(MedVaultTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(lecture.title)
+                                                .font(.system(size: 13, weight: .semibold))
+                                                .foregroundStyle(.white)
+                                                .lineLimit(2)
+                                            Text("\(lecture.durationLabel) · \(ByteCountFormatter.string(fromByteCount: lecture.fileSize, countStyle: .file))")
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(MedVaultTheme.secondaryText)
+                                        }
+                                        Spacer(minLength: 0)
+                                        Image(systemName: "play.circle.fill")
+                                            .font(.system(size: 23))
+                                            .foregroundStyle(MedVaultTheme.accent.opacity(0.9))
                                     }
-                                    Spacer(minLength: 0)
-                                    Image(systemName: "play.circle.fill")
-                                        .font(.system(size: 23))
-                                        .foregroundStyle(MedVaultTheme.accent.opacity(0.9))
                                 }
-                                .padding(11)
-                                .background(MedVaultTheme.surface.opacity(0.8), in: RoundedRectangle(cornerRadius: 15))
-                                .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(.white.opacity(0.06)))
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    telegram.downloadLecture(lecture) { result in
+                                        if case .failure(let error) = result {
+                                            downloadError = error.localizedDescription
+                                        }
+                                    }
+                                } label: {
+                                    if telegram.downloadingLectureID == lecture.id {
+                                        ProgressView().tint(MedVaultTheme.accent)
+                                    } else if telegram.offlineLectures.contains(where: { $0.id == lecture.id }) {
+                                        Image(systemName: "checkmark.circle.fill").foregroundStyle(MedVaultTheme.teal)
+                                    } else {
+                                        Image(systemName: "arrow.down.to.line").foregroundStyle(MedVaultTheme.secondaryText)
+                                    }
+                                }
+                                .frame(width: 34, height: 36)
+                                .buttonStyle(.plain)
+                                .disabled(telegram.downloadingLectureID != nil || telegram.offlineLectures.contains(where: { $0.id == lecture.id }))
                             }
-                            .buttonStyle(.plain)
+                            .padding(11)
+                            .background(MedVaultTheme.surface.opacity(0.8), in: RoundedRectangle(cornerRadius: 15))
+                            .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(.white.opacity(0.06)))
                         }
                     }
                     .padding(.bottom, 100)
