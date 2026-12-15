@@ -3,6 +3,51 @@ import Security
 import SwiftUI
 import UIKit
 
+struct TelegramSource: Identifiable, Hashable {
+    let id: Int64
+    let title: String
+    let isForum: Bool
+}
+
+struct TelegramTopic: Identifiable, Hashable {
+    let id: Int
+    let name: String
+    let isGeneral: Bool
+}
+
+struct TelegramLectureItem: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let fileName: String
+    let durationSeconds: Int
+    let fileID: Int32
+    let fileSize: Int64
+    let chatID: Int64
+    let topicID: Int
+    let messageID: Int64
+    let mimeType: String
+
+    var durationLabel: String {
+        let minutes = durationSeconds / 60
+        let seconds = durationSeconds % 60
+        return String(format: "%d:%02d", minutes, seconds)
+    }
+}
+
+private final class TDLibClientHandle: @unchecked Sendable {
+    let pointer: UnsafeMutableRawPointer
+    init(pointer: UnsafeMutableRawPointer) { self.pointer = pointer }
+}
+
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedValue = false
+    var value: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return storedValue }
+        set { lock.lock(); storedValue = newValue; lock.unlock() }
+    }
+}
+
 @MainActor
 final class TelegramService: ObservableObject {
     enum State: Equatable {
@@ -28,12 +73,26 @@ final class TelegramService: ObservableObject {
     }
 
     @Published private(set) var state: State = .idle
+    @Published private(set) var sources: [TelegramSource] = []
+    @Published private(set) var topics: [TelegramTopic] = []
+    @Published private(set) var lectures: [TelegramLectureItem] = []
+    @Published private(set) var selectedSourceID: Int64?
+    @Published private(set) var selectedTopicID: Int?
+    @Published private(set) var isLoadingLibrary = false
 
-    private var client: UnsafeMutableRawPointer?
+    private var client: TDLibClientHandle?
     private let receiveQueue = DispatchQueue(label: "com.medvault.telegram.receive")
-    private var receiveLoopRunning = false
+    private let receiveFlag = LockedFlag()
     private var databasePath = ""
     private var filesPath = ""
+    private var pendingResponses: [String: ([String: Any]) -> Void] = [:]
+
+    init() {
+        selectedSourceID = UserDefaults.standard.object(forKey: "medvault.telegram.source") as? Int64
+        if UserDefaults.standard.object(forKey: "medvault.telegram.topic") != nil {
+            selectedTopicID = UserDefaults.standard.integer(forKey: "medvault.telegram.topic")
+        }
+    }
 
     func start() {
         guard client == nil else { return }
@@ -64,16 +123,18 @@ final class TelegramService: ObservableObject {
             state = .failed("TDLib could not create a client.")
             return
         }
-        client = created
-        receiveLoopRunning = true
+        let handle = TDLibClientHandle(pointer: created)
+        client = handle
+        receiveFlag.value = true
 
-        receiveQueue.async { [weak self] in
-            guard let self, let activeClient = self.client else { return }
-            while self.receiveLoopRunning {
-                guard let response = td_json_client_receive(activeClient, 0.8) else { continue }
+        let flag = receiveFlag
+        receiveQueue.async { [weak self, handle, flag] in
+            while flag.value {
+                guard let response = td_json_client_receive(handle.pointer, 0.8) else { continue }
                 let json = String(cString: response)
                 Task { @MainActor [weak self] in self?.consume(json) }
             }
+            td_json_client_destroy(handle.pointer)
         }
     }
 
@@ -100,22 +161,197 @@ final class TelegramService: ObservableObject {
     func close() {
         guard client != nil else { return }
         send(["@type": "close"])
-        receiveLoopRunning = false
+        sources = []
+        topics = []
+        lectures = []
+        selectedSourceID = nil
+        selectedTopicID = nil
+        UserDefaults.standard.removeObject(forKey: "medvault.telegram.source")
+        UserDefaults.standard.removeObject(forKey: "medvault.telegram.topic")
         state = .idle
     }
 
-    private func send(_ object: [String: Any]) {
-        guard let client else {
-            state = .failed("Telegram client is not running.")
+    func discoverSources() {
+        guard state == .ready else { state = .failed("Connect Telegram before loading your library."); return }
+        isLoadingLibrary = true
+        send([
+            "@type": "getChats",
+            "chat_list": ["@type": "chatListMain"],
+            "limit": 200
+        ]) { [weak self] response in
+            guard let self else { return }
+            guard response["@type"] as? String == "chats" else {
+                self.isLoadingLibrary = false
+                self.state = .failed((response["message"] as? String) ?? "Telegram did not return your chat list.")
+                return
+            }
+            let ids = (response["chat_ids"] as? [NSNumber])?.map(\.int64Value) ?? []
+            guard !ids.isEmpty else {
+                self.sources = []
+                self.isLoadingLibrary = false
+                return
+            }
+
+            var remaining = ids.count
+            var found: [TelegramSource] = []
+            func finish(_ source: TelegramSource?) {
+                if let source { found.append(source) }
+                remaining -= 1
+                if remaining == 0 {
+                    self.sources = found.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+                    self.isLoadingLibrary = false
+                    if let savedID = self.selectedSourceID,
+                       let saved = self.sources.first(where: { $0.id == savedID }) {
+                        self.selectSource(saved)
+                    }
+                }
+            }
+
+            for chatID in ids {
+                self.send(["@type": "getChat", "chat_id": chatID]) { chatResponse in
+                    guard let chat = chatResponse["chat"] as? [String: Any],
+                          let title = chat["title"] as? String,
+                          let type = chat["type"] as? [String: Any],
+                          let typeName = type["@type"] as? String else {
+                        finish(nil)
+                        return
+                    }
+                    if typeName == "chatTypeBasicGroup" {
+                        finish(TelegramSource(id: chatID, title: title, isForum: false))
+                    } else if typeName == "chatTypeSupergroup" {
+                        let isChannel = type["is_channel"] as? Bool ?? false
+                        guard !isChannel, let supergroupID = (type["supergroup_id"] as? NSNumber)?.int64Value else {
+                            finish(nil)
+                            return
+                        }
+                        self.send(["@type": "getSupergroup", "supergroup_id": supergroupID]) { supergroupResponse in
+                            let supergroup = supergroupResponse["supergroup"] as? [String: Any]
+                            finish(TelegramSource(
+                                id: chatID,
+                                title: title,
+                                isForum: supergroup?["is_forum"] as? Bool ?? false
+                            ))
+                        }
+                    } else {
+                        finish(nil)
+                    }
+                }
+            }
+        }
+    }
+
+    func selectSource(_ source: TelegramSource) {
+        selectedSourceID = source.id
+        UserDefaults.standard.set(source.id, forKey: "medvault.telegram.source")
+        topics = []
+        lectures = []
+        if !source.isForum {
+            let general = TelegramTopic(id: 0, name: "General", isGeneral: true)
+            topics = [general]
+            selectedTopicID = 0
+            UserDefaults.standard.set(0, forKey: "medvault.telegram.topic")
+            loadLectures(for: source, topic: general)
             return
         }
+
+        isLoadingLibrary = true
+        send([
+            "@type": "getForumTopics",
+            "chat_id": source.id,
+            "query": "",
+            "offset_date": 0,
+            "offset_message_id": 0,
+            "offset_message_thread_id": 0,
+            "limit": 100
+        ]) { [weak self] response in
+            guard let self else { return }
+            self.isLoadingLibrary = false
+            let values = response["topics"] as? [[String: Any]] ?? []
+            let parsed = values.compactMap { value -> TelegramTopic? in
+                guard let info = value["info"] as? [String: Any],
+                      let topicID = (info["forum_topic_id"] as? NSNumber)?.intValue,
+                      let name = info["name"] as? String else { return nil }
+                return TelegramTopic(id: topicID, name: name, isGeneral: info["is_general"] as? Bool ?? false)
+            }
+            self.topics = parsed.sorted {
+                if $0.isGeneral != $1.isGeneral { return $0.isGeneral }
+                return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+            }
+            if let savedTopic = self.topics.first(where: { $0.id == self.selectedTopicID }) {
+                self.selectTopic(savedTopic)
+            } else if let first = self.topics.first {
+                self.selectTopic(first)
+            }
+        }
+    }
+
+    func selectTopic(_ topic: TelegramTopic) {
+        guard let source = sources.first(where: { $0.id == selectedSourceID }) else { return }
+        selectedTopicID = topic.id
+        UserDefaults.standard.set(topic.id, forKey: "medvault.telegram.topic")
+        loadLectures(for: source, topic: topic)
+    }
+
+    func refreshLibrary() {
+        guard state == .ready else { return }
+        if sources.isEmpty {
+            discoverSources()
+        } else if let source = sources.first(where: { $0.id == selectedSourceID }) {
+            selectSource(source)
+        }
+    }
+
+    private func loadLectures(for source: TelegramSource, topic: TelegramTopic) {
+        isLoadingLibrary = true
+        let request: [String: Any]
+        if topic.id == 0 {
+            request = [
+                "@type": "getChatHistory",
+                "chat_id": source.id,
+                "from_message_id": 0,
+                "offset": 0,
+                "limit": 100,
+                "only_local": false
+            ]
+        } else {
+            request = [
+                "@type": "getForumTopicHistory",
+                "chat_id": source.id,
+                "message_thread_id": topic.id,
+                "from_message_id": 0,
+                "offset": 0,
+                "limit": 100
+            ]
+        }
+        send(request) { [weak self] response in
+            guard let self else { return }
+            self.isLoadingLibrary = false
+            let messages = response["messages"] as? [[String: Any]] ?? []
+            self.lectures = messages.compactMap {
+                Self.parseLecture($0, chatID: source.id, topicID: topic.id)
+            }.sorted { $0.messageID < $1.messageID }
+        }
+    }
+
+    private func send(_ object: [String: Any], completion: (([String: Any]) -> Void)? = nil) {
+        guard let client else {
+            if completion { completion?(["@type": "error", "message": "Telegram client is not running."]) }
+            else { state = .failed("Telegram client is not running.") }
+            return
+        }
+        var request = object
+        if let completion {
+            let extra = UUID().uuidString
+            request["@extra"] = extra
+            pendingResponses[extra] = completion
+        }
         do {
-            let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+            let data = try JSONSerialization.data(withJSONObject: request, options: [.sortedKeys])
             guard let json = String(data: data, encoding: .utf8) else {
                 state = .failed("Could not encode Telegram request.")
                 return
             }
-            json.withCString { td_json_client_send(client, $0) }
+            json.withCString { td_json_client_send(client.pointer, $0) }
         } catch {
             state = .failed("Could not encode Telegram request: \\(error.localizedDescription)")
         }
@@ -126,9 +362,11 @@ final class TelegramService: ObservableObject {
               let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let type = object["@type"] as? String else { return }
 
-        if type == "error" {
-            let message = object["message"] as? String ?? "Telegram request failed."
-            state = .failed(message)
+        if let extra = object["@extra"] as? String,
+           let completion = pendingResponses.removeValue(forKey: extra) {
+            completion(object)
+        } else if type == "error" {
+            state = .failed(object["message"] as? String ?? "Telegram request failed.")
             return
         }
 
@@ -166,11 +404,85 @@ final class TelegramService: ObservableObject {
             state = .waitingForPassword
         case "authorizationStateReady":
             state = .ready
+            refreshLibrary()
         case "authorizationStateLoggingOut", "authorizationStateClosing", "authorizationStateClosed":
             state = .idle
+            receiveFlag.value = false
+            client = nil
         default:
             break
         }
+    }
+
+    private static func parseLecture(_ message: [String: Any], chatID: Int64, topicID: Int) -> TelegramLectureItem? {
+        guard let messageID = (message["id"] as? NSNumber)?.int64Value,
+              let content = message["content"] as? [String: Any],
+              let contentType = content["@type"] as? String else { return nil }
+
+        let media: [String: Any]
+        let file: [String: Any]
+        let fileName: String
+        let mimeType: String
+        var duration = 0
+
+        switch contentType {
+        case "messageVideo":
+            guard let video = content["video"] as? [String: Any],
+                  let videoFile = video["video"] as? [String: Any] else { return nil }
+            media = video
+            file = videoFile
+            fileName = video["file_name"] as? String ?? ""
+            mimeType = video["mime_type"] as? String ?? "video/mp4"
+            duration = (video["duration"] as? NSNumber)?.intValue ?? 0
+        case "messageDocument":
+            guard let document = content["document"] as? [String: Any],
+                  let documentFile = document["document"] as? [String: Any] else { return nil }
+            media = document
+            file = documentFile
+            fileName = document["file_name"] as? String ?? ""
+            mimeType = document["mime_type"] as? String ?? ""
+            let isVideo = mimeType.lowercased().hasPrefix("video/") ||
+                ["mp4", "m4v", "mov", "mkv", "webm", "avi", "mpeg", "mpg", "3gp"].contains(fileName.lowercased().split(separator: ".").last.map(String.init) ?? "")
+            guard isVideo else { return nil }
+        case "messageAnimation":
+            guard let animation = content["animation"] as? [String: Any],
+                  let animationFile = animation["animation"] as? [String: Any] else { return nil }
+            media = animation
+            file = animationFile
+            fileName = animation["file_name"] as? String ?? ""
+            mimeType = animation["mime_type"] as? String ?? "video/mp4"
+            duration = (animation["duration"] as? NSNumber)?.intValue ?? 0
+        case "messageVideoNote":
+            guard let note = content["video_note"] as? [String: Any],
+                  let noteFile = note["video"] as? [String: Any] else { return nil }
+            media = note
+            file = noteFile
+            fileName = "video_note_\\(messageID).mp4"
+            mimeType = "video/mp4"
+            duration = (note["duration"] as? NSNumber)?.intValue ?? 0
+        default:
+            return nil
+        }
+
+        guard let fileID = (file["id"] as? NSNumber)?.int32Value else { return nil }
+        let size = (file["size"] as? NSNumber)?.int64Value ?? 0
+        let captionObject = content["caption"] as? [String: Any]
+        let caption = captionObject?["text"] as? String ?? ""
+        let fallback = fileName.isEmpty ? "lecture_\\(messageID).mp4" : fileName
+        let title = caption.split(separator: "\\n").first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            .flatMap { $0.isEmpty ? nil : $0 } ?? fallback
+        return TelegramLectureItem(
+            id: "\\(chatID):\\(topicID):\\(messageID)",
+            title: title,
+            fileName: fallback,
+            durationSeconds: duration,
+            fileID: fileID,
+            fileSize: size,
+            chatID: chatID,
+            topicID: topicID,
+            messageID: messageID,
+            mimeType: mimeType
+        )
     }
 
     private static func databaseKey() -> String {
