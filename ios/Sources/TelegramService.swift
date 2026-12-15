@@ -128,6 +128,7 @@ final class TelegramService: ObservableObject {
     private var databasePath = ""
     private var filesPath = ""
     private var pendingResponses: [String: ([String: Any]) -> Void] = [:]
+    private var messageCache: [String: [[String: Any]]] = [:]
     private(set) var activeRole: TelegramLibraryRole = .videos
     private(set) var activeEdition: String
 
@@ -402,34 +403,76 @@ final class TelegramService: ObservableObject {
 
     private func loadLectures(for source: TelegramSource, topic: TelegramTopic) {
         isLoadingLibrary = true
-        let request: [String: Any]
-        if topic.id == 0 {
-            request = [
-                "@type": "getChatHistory",
-                "chat_id": source.id,
-                "from_message_id": 0,
-                "offset": 0,
-                "limit": 100,
-                "only_local": false
-            ]
-        } else {
-            request = [
-                "@type": "getForumTopicHistory",
-                "chat_id": source.id,
-                "forum_topic_id": topic.id,
-                "from_message_id": 0,
-                "offset": 0,
-                "limit": 100
-            ]
-        }
-        send(request) { [weak self] response in
+        loadAllMessages(for: source, topicID: topic.id) { [weak self] messages in
             guard let self else { return }
             self.isLoadingLibrary = false
-            let messages = response["messages"] as? [[String: Any]] ?? []
             self.lectures = messages.compactMap {
                 Self.parseLecture($0, chatID: source.id, topicID: topic.id)
             }.sorted { $0.messageID < $1.messageID }
         }
+    }
+
+    private func loadAllMessages(
+        for source: TelegramSource,
+        topicID: Int,
+        completion: @escaping ([[String: Any]]) -> Void
+    ) {
+        let cacheKey = "\(source.id):\(topicID)"
+        if let cached = messageCache[cacheKey] {
+            completion(cached)
+            return
+        }
+
+        var collected: [Int64: [String: Any]] = [:]
+        func loadPage(fromMessageID: Int64) {
+            let request: [String: Any] = topicID == 0 ? [
+                "@type": "getChatHistory",
+                "chat_id": source.id,
+                "from_message_id": fromMessageID,
+                "offset": 0,
+                "limit": 100,
+                "only_local": false
+            ] : [
+                "@type": "getForumTopicHistory",
+                "chat_id": source.id,
+                "forum_topic_id": topicID,
+                "from_message_id": fromMessageID,
+                "offset": 0,
+                "limit": 100
+            ]
+
+            send(request) { [weak self] response in
+                guard let self else { return }
+                guard response["@type"] as? String == "messages" else {
+                    let partial = collected.values.sorted {
+                        (($0["id"] as? NSNumber)?.int64Value ?? 0) >
+                        (($1["id"] as? NSNumber)?.int64Value ?? 0)
+                    }
+                    self.messageCache[cacheKey] = partial
+                    completion(partial)
+                    return
+                }
+
+                let page = response["messages"] as? [[String: Any]] ?? []
+                for message in page {
+                    if let id = (message["id"] as? NSNumber)?.int64Value {
+                        collected[id] = message
+                    }
+                }
+                let oldestID = page.compactMap { ($0["id"] as? NSNumber)?.int64Value }.min()
+                if page.isEmpty || oldestID == nil || oldestID == fromMessageID {
+                    let complete = collected.values.sorted {
+                        (($0["id"] as? NSNumber)?.int64Value ?? 0) >
+                        (($1["id"] as? NSNumber)?.int64Value ?? 0)
+                    }
+                    self.messageCache[cacheKey] = complete
+                    completion(complete)
+                } else if let oldestID {
+                    loadPage(fromMessageID: oldestID)
+                }
+            }
+        }
+        loadPage(fromMessageID: 0)
     }
 
     func requestPlay(_ lecture: TelegramLectureItem) {
@@ -572,26 +615,10 @@ final class TelegramService: ObservableObject {
             return
         }
         let topicID = selectedTopicID ?? 0
-        let request: [String: Any] = topicID == 0 ? [
-            "@type": "getChatHistory",
-            "chat_id": source.id,
-            "from_message_id": 0,
-            "offset": 0,
-            "limit": 100,
-            "only_local": false
-        ] : [
-            "@type": "getForumTopicHistory",
-            "chat_id": source.id,
-            "forum_topic_id": topicID,
-            "from_message_id": 0,
-            "offset": 0,
-            "limit": 100
-        ]
         isLoadingLibrary = true
-        send(request) { [weak self] response in
+        loadAllMessages(for: source, topicID: topicID) { [weak self] messages in
             guard let self else { return }
             self.isLoadingLibrary = false
-            let messages = response["messages"] as? [[String: Any]] ?? []
             self.pdfDocuments = messages.compactMap {
                 Self.parsePDF($0, chatID: source.id, topicID: topicID)
             }.sorted { $0.messageID < $1.messageID }
