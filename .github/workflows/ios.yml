@@ -44,7 +44,7 @@ jobs:
           path: |
             tdlib-cache/libtdjson.xcframework
             tdlib-cache/TDLibHeaders
-          key: tdlib-ios-${{ runner.os }}-c8828d50-v1
+          key: tdlib-ios-${{ runner.os }}-c8828d50-v2
 
       - name: Install TDLib build dependencies
         if: steps.tdlib-cache.outputs.cache-hit != 'true'
@@ -79,12 +79,36 @@ jobs:
           perl -0pi -e 's/platforms="macOS iOS watchOS tvOS visionOS"/platforms="iOS"/' build.sh
           bash build.sh
           rm -rf tdjson/libtdjson.xcframework
+          mkdir -p build/package/device build/package/simulator
+          cp -L build/install-iOS/lib/libtdjson.dylib build/package/device/libtdjson.dylib
+          cp -L build/install-iOS-simulator/lib/libtdjson.dylib build/package/simulator/libtdjson.dylib
+
+          DEVICE_LIB="build/package/device/libtdjson.dylib"
+          SIMULATOR_LIB="build/package/simulator/libtdjson.dylib"
+          test -s "$DEVICE_LIB"
+          test -s "$SIMULATOR_LIB"
+          test "$(stat -f%z "$DEVICE_LIB")" -gt 1000000
+          test "$(stat -f%z "$SIMULATOR_LIB")" -gt 1000000
+          file "$DEVICE_LIB"
+          file "$SIMULATOR_LIB"
+          file "$DEVICE_LIB" | grep -q "Mach-O"
+          file "$SIMULATOR_LIB" | grep -q "Mach-O"
+          xcrun lipo -info "$DEVICE_LIB"
+          xcrun lipo -info "$SIMULATOR_LIB"
+
           xcodebuild -create-xcframework \
-            -library build/install-iOS/lib/libtdjson.dylib \
+            -library "$DEVICE_LIB" \
             -headers build/install-iOS/include \
-            -library build/install-iOS-simulator/lib/libtdjson.dylib \
+            -library "$SIMULATOR_LIB" \
             -headers build/install-iOS-simulator/include \
             -output tdjson/libtdjson.xcframework
+
+          for LIB in tdjson/libtdjson.xcframework/ios-arm64/libtdjson.dylib tdjson/libtdjson.xcframework/ios-arm64_x86_64-simulator/libtdjson.dylib; do
+            test -s "$LIB"
+            test "$(stat -f%z "$LIB")" -gt 1000000
+            file "$LIB" | grep -q "Mach-O"
+          done
+
           mkdir -p "$GITHUB_WORKSPACE/tdlib-cache"
           cp -R tdjson/libtdjson.xcframework "$GITHUB_WORKSPACE/tdlib-cache/"
           mkdir -p "$GITHUB_WORKSPACE/tdlib-cache/TDLibHeaders"
@@ -106,7 +130,7 @@ jobs:
           path: |
             tdlib-cache/libtdjson.xcframework
             tdlib-cache/TDLibHeaders
-          key: tdlib-ios-${{ runner.os }}-c8828d50-v1
+          key: tdlib-ios-${{ runner.os }}-c8828d50-v2
 
       - name: Install XcodeGen
         run: |
