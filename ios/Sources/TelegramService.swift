@@ -360,7 +360,7 @@ final class TelegramService: ObservableObject {
         }
 
         isLoadingLibrary = true
-        loadAllForumTopics(for: source) { [weak self] parsed in
+        loadAllForumTopics(for: source, generation: topicLoadGeneration) { [weak self] parsed in
             guard let self, self.libraryLoadGeneration == topicLoadGeneration else { return }
             self.isLoadingLibrary = false
             self.topics = parsed.sorted {
@@ -397,6 +397,7 @@ final class TelegramService: ObservableObject {
 
     private func loadAllForumTopics(
         for source: TelegramSource,
+        generation: Int,
         completion: @escaping ([TelegramTopic]) -> Void
     ) {
         var collected: [Int: TelegramTopic] = [:]
@@ -409,7 +410,8 @@ final class TelegramService: ObservableObject {
                 "offset_message_id": offsetMessageID,
                 "offset_forum_topic_id": offsetTopicID,
                 "limit": 100
-            ]) { response in
+            ]) { [weak self] response in
+                guard let self, self.libraryLoadGeneration == generation else { return }
                 guard response["@type"] as? String == "forumTopics" else {
                     completion(Array(collected.values))
                     return
