@@ -332,8 +332,11 @@ final class TelegramService: ObservableObject {
             topics = [general]
             selectedTopicID = 0
             UserDefaults.standard.set(0, forKey: Self.topicKey(role: activeRole, edition: activeEdition))
-            loadLectures(for: source, topic: general)
-            loadPDFDocuments()
+            if activeRole == .videos {
+                loadLectures(for: source, topic: general)
+            } else {
+                loadPDFDocuments()
+            }
             return
         }
 
@@ -372,8 +375,11 @@ final class TelegramService: ObservableObject {
         guard let source = sources.first(where: { $0.id == selectedSourceID }) else { return }
         selectedTopicID = topic.id
         UserDefaults.standard.set(topic.id, forKey: Self.topicKey(role: activeRole, edition: activeEdition))
-        loadLectures(for: source, topic: topic)
-        loadPDFDocuments()
+        if activeRole == .videos {
+            loadLectures(for: source, topic: topic)
+        } else {
+            loadPDFDocuments()
+        }
     }
 
     func refreshLibrary() {
