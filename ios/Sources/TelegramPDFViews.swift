@@ -75,7 +75,6 @@ struct TelegramDocumentLibraryView: View {
         .onAppear {
             telegram.setLibraryContext(role: role, edition: library.selectedEdition)
             telegram.start()
-            if telegram.state == .ready { telegram.refreshLibrary() }
         }
         .onChange(of: library.selectedEdition) { edition in
             telegram.setLibraryContext(role: role, edition: edition)
