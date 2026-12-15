@@ -48,6 +48,26 @@ private final class LockedFlag: @unchecked Sendable {
     }
 }
 
+struct TelegramPDFItem: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let fileName: String
+    let fileID: Int32
+    let fileSize: Int64
+    let chatID: Int64
+    let topicID: Int
+    let messageID: Int64
+}
+
+struct TelegramOfflinePDF: Identifiable, Codable, Hashable {
+    let id: String
+    let title: String
+    let fileName: String
+    let localPath: String
+    let fileSize: Int64
+    let downloadedAt: Date
+}
+
 struct TelegramOfflineLecture: Identifiable, Codable, Hashable {
     let id: String
     let title: String
@@ -86,10 +106,12 @@ final class TelegramService: ObservableObject {
     @Published private(set) var sources: [TelegramSource] = []
     @Published private(set) var topics: [TelegramTopic] = []
     @Published private(set) var lectures: [TelegramLectureItem] = []
+    @Published private(set) var pdfDocuments: [TelegramPDFItem] = []
     @Published private(set) var selectedSourceID: Int64?
     @Published private(set) var selectedTopicID: Int?
     @Published private(set) var isLoadingLibrary = false
     @Published private(set) var offlineLectures: [TelegramOfflineLecture] = []
+    @Published private(set) var offlinePDFs: [TelegramOfflinePDF] = []
     @Published private(set) var downloadingLectureID: String?
 
     private var client: TDLibClientHandle?
@@ -107,6 +129,10 @@ final class TelegramService: ObservableObject {
         if let data = UserDefaults.standard.data(forKey: "medvault.offline.lectures"),
            let saved = try? JSONDecoder().decode([TelegramOfflineLecture].self, from: data) {
             offlineLectures = saved.filter { FileManager.default.fileExists(atPath: $0.localPath) }
+        }
+        if let data = UserDefaults.standard.data(forKey: "medvault.offline.pdfs"),
+           let saved = try? JSONDecoder().decode([TelegramOfflinePDF].self, from: data) {
+            offlinePDFs = saved.filter { FileManager.default.fileExists(atPath: $0.localPath) }
         }
     }
 
@@ -432,6 +458,147 @@ final class TelegramService: ObservableObject {
     private func persistOfflineLectures() {
         guard let data = try? JSONEncoder().encode(offlineLectures) else { return }
         UserDefaults.standard.set(data, forKey: "medvault.offline.lectures")
+    }
+
+    func loadPDFDocuments() {
+        guard let source = sources.first(where: { $0.id == selectedSourceID }) else {
+            pdfDocuments = []
+            return
+        }
+        let topicID = selectedTopicID ?? 0
+        let request: [String: Any] = topicID == 0 ? [
+            "@type": "getChatHistory",
+            "chat_id": source.id,
+            "from_message_id": 0,
+            "offset": 0,
+            "limit": 100,
+            "only_local": false
+        ] : [
+            "@type": "getForumTopicHistory",
+            "chat_id": source.id,
+            "forum_topic_id": topicID,
+            "from_message_id": 0,
+            "offset": 0,
+            "limit": 100
+        ]
+        isLoadingLibrary = true
+        send(request) { [weak self] response in
+            guard let self else { return }
+            self.isLoadingLibrary = false
+            let messages = response["messages"] as? [[String: Any]] ?? []
+            self.pdfDocuments = messages.compactMap {
+                Self.parsePDF($0, chatID: source.id, topicID: topicID)
+            }.sorted { $0.messageID < $1.messageID }
+        }
+    }
+
+    func downloadPDF(
+        _ document: TelegramPDFItem,
+        completion: @escaping (Result<TelegramOfflinePDF, Error>) -> Void
+    ) {
+        if let existing = offlinePDFs.first(where: { $0.id == document.id }),
+           FileManager.default.fileExists(atPath: existing.localPath) {
+            completion(.success(existing))
+            return
+        }
+        guard state == .ready else {
+            completion(.failure(NSError(domain: "MedVault.PDF", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Connect Telegram before downloading PDFs."
+            ])))
+            return
+        }
+        send([
+            "@type": "downloadFile",
+            "file_id": Int(document.fileID),
+            "priority": 32,
+            "offset": 0,
+            "limit": 0,
+            "synchronous": true
+        ]) { [weak self] response in
+            guard let self else { return }
+            if response["@type"] as? String == "error" {
+                completion(.failure(NSError(domain: "MedVault.PDF", code: 2, userInfo: [
+                    NSLocalizedDescriptionKey: response["message"] as? String ?? "PDF download failed."
+                ])))
+                return
+            }
+            guard response["@type"] as? String == "file",
+                  let local = response["local"] as? [String: Any],
+                  let sourcePath = local["path"] as? String,
+                  FileManager.default.fileExists(atPath: sourcePath) else {
+                completion(.failure(NSError(domain: "MedVault.PDF", code: 3, userInfo: [
+                    NSLocalizedDescriptionKey: "Telegram did not return a local PDF file."
+                ])))
+                return
+            }
+            do {
+                let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                    .appendingPathComponent("MedVault/PDFs", isDirectory: true)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let safeName = document.fileName.replacingOccurrences(
+                    of: "[\\\\/:*?\"<>|]",
+                    with: "_",
+                    options: .regularExpression
+                )
+                let target = directory.appendingPathComponent("\\(document.chatID)_\\(document.messageID)_\\(safeName)")
+                if FileManager.default.fileExists(atPath: target.path) {
+                    try FileManager.default.removeItem(at: target)
+                }
+                try FileManager.default.copyItem(at: URL(fileURLWithPath: sourcePath), to: target)
+                let saved = TelegramOfflinePDF(
+                    id: document.id,
+                    title: document.title,
+                    fileName: document.fileName,
+                    localPath: target.path,
+                    fileSize: document.fileSize,
+                    downloadedAt: Date()
+                )
+                self.offlinePDFs.removeAll { $0.id == saved.id }
+                self.offlinePDFs.insert(saved, at: 0)
+                self.persistOfflinePDFs()
+                completion(.success(saved))
+            } catch {
+                completion(.failure(error))
+            }
+        }
+    }
+
+    func deleteOfflinePDF(_ document: TelegramOfflinePDF) {
+        try? FileManager.default.removeItem(atPath: document.localPath)
+        offlinePDFs.removeAll { $0.id == document.id }
+        persistOfflinePDFs()
+    }
+
+    private func persistOfflinePDFs() {
+        guard let data = try? JSONEncoder().encode(offlinePDFs) else { return }
+        UserDefaults.standard.set(data, forKey: "medvault.offline.pdfs")
+    }
+
+    private static func parsePDF(_ message: [String: Any], chatID: Int64, topicID: Int) -> TelegramPDFItem? {
+        guard let messageID = (message["id"] as? NSNumber)?.int64Value,
+              let content = message["content"] as? [String: Any],
+              content["@type"] as? String == "messageDocument",
+              let document = content["document"] as? [String: Any],
+              let file = document["document"] as? [String: Any],
+              let fileID = (file["id"] as? NSNumber)?.int32Value else { return nil }
+        let fileName = document["file_name"] as? String ?? "document_\\(messageID).pdf"
+        let mime = document["mime_type"] as? String ?? ""
+        guard mime.caseInsensitiveCompare("application/pdf") == .orderedSame ||
+              fileName.lowercased().hasSuffix(".pdf") else { return nil }
+        let caption = (content["caption"] as? [String: Any])?["text"] as? String ?? ""
+        let firstLine = caption.split(separator: "\\n").first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = firstLine.flatMap { $0.isEmpty ? nil : $0 }
+            ?? URL(fileURLWithPath: fileName).deletingPathExtension().lastPathComponent
+        return TelegramPDFItem(
+            id: "\\(chatID):\\(topicID):\\(messageID)",
+            title: title,
+            fileName: fileName,
+            fileID: fileID,
+            fileSize: (file["size"] as? NSNumber)?.int64Value ?? 0,
+            chatID: chatID,
+            topicID: topicID,
+            messageID: messageID
+        )
     }
 
     func downloadRange(
