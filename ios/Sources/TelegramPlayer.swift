@@ -176,7 +176,7 @@ struct TelegramPlayerView: View {
     }
 }
 
-private struct TelegramPlayerController: UIViewControllerRepresentable {
+struct TelegramPlayerController: UIViewControllerRepresentable {
     let player: AVPlayer
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
