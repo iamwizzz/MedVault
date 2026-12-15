@@ -779,7 +779,9 @@ final class TelegramService: ObservableObject {
         case "authorizationStateReady":
             state = .ready
             refreshLibrary()
-        case "authorizationStateLoggingOut", "authorizationStateClosing", "authorizationStateClosed":
+        case "authorizationStateLoggingOut", "authorizationStateClosing":
+            state = .starting
+        case "authorizationStateClosed":
             state = .idle
             receiveFlag.value = false
             client = nil
