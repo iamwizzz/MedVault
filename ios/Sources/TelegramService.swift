@@ -3,6 +3,12 @@ import Security
 import SwiftUI
 import UIKit
 
+enum TelegramLibraryRole: String {
+    case videos
+    case qbank
+    case notes
+}
+
 struct TelegramSource: Identifiable, Hashable {
     let id: Int64
     let title: String
@@ -120,10 +126,16 @@ final class TelegramService: ObservableObject {
     private var databasePath = ""
     private var filesPath = ""
     private var pendingResponses: [String: ([String: Any]) -> Void] = [:]
+    private(set) var activeRole: TelegramLibraryRole = .videos
+    private(set) var activeEdition: String
 
     init() {
-        selectedSourceID = UserDefaults.standard.object(forKey: "medvault.telegram.source") as? Int64
-        if UserDefaults.standard.object(forKey: "medvault.telegram.topic") != nil {
+        activeEdition = UserDefaults.standard.string(forKey: "medvault.selectedEdition") ?? "M"
+        selectedSourceID = UserDefaults.standard.object(forKey: Self.sourceKey(role: .videos, edition: activeEdition)) as? Int64
+            ?? (UserDefaults.standard.object(forKey: "medvault.telegram.source") as? Int64)
+        if UserDefaults.standard.object(forKey: Self.topicKey(role: .videos, edition: activeEdition)) != nil {
+            selectedTopicID = UserDefaults.standard.integer(forKey: Self.topicKey(role: .videos, edition: activeEdition))
+        } else if UserDefaults.standard.object(forKey: "medvault.telegram.topic") != nil {
             selectedTopicID = UserDefaults.standard.integer(forKey: "medvault.telegram.topic")
         }
         if let data = UserDefaults.standard.data(forKey: "medvault.offline.lectures"),
@@ -134,6 +146,32 @@ final class TelegramService: ObservableObject {
            let saved = try? JSONDecoder().decode([TelegramOfflinePDF].self, from: data) {
             offlinePDFs = saved.filter { FileManager.default.fileExists(atPath: $0.localPath) }
         }
+    }
+
+    func setLibraryContext(role: TelegramLibraryRole, edition: String) {
+        let normalizedEdition = edition.uppercased()
+        guard activeRole != role || activeEdition != normalizedEdition else { return }
+        activeRole = role
+        activeEdition = normalizedEdition
+        selectedSourceID = UserDefaults.standard.object(forKey: Self.sourceKey(role: role, edition: normalizedEdition)) as? Int64
+        selectedTopicID = UserDefaults.standard.object(forKey: Self.topicKey(role: role, edition: normalizedEdition)) as? Int
+        topics = []
+        lectures = []
+        pdfDocuments = []
+        guard state == .ready else { return }
+        if sources.isEmpty {
+            discoverSources()
+        } else if let source = sources.first(where: { $0.id == selectedSourceID }) {
+            selectSource(source)
+        }
+    }
+
+    private static func sourceKey(role: TelegramLibraryRole, edition: String) -> String {
+        "medvault.telegram.source.\\(role.rawValue).\\(edition)"
+    }
+
+    private static func topicKey(role: TelegramLibraryRole, edition: String) -> String {
+        "medvault.telegram.topic.\\(role.rawValue).\\(edition)"
     }
 
     func start() {
@@ -206,11 +244,7 @@ final class TelegramService: ObservableObject {
         sources = []
         topics = []
         lectures = []
-        selectedSourceID = nil
-        selectedTopicID = nil
-        UserDefaults.standard.removeObject(forKey: "medvault.telegram.source")
-        UserDefaults.standard.removeObject(forKey: "medvault.telegram.topic")
-        state = .idle
+        pdfDocuments = []
     }
 
     func discoverSources() {
@@ -283,15 +317,21 @@ final class TelegramService: ObservableObject {
     }
 
     func selectSource(_ source: TelegramSource) {
+        let previousSourceID = selectedSourceID
         selectedSourceID = source.id
-        UserDefaults.standard.set(source.id, forKey: "medvault.telegram.source")
+        UserDefaults.standard.set(source.id, forKey: Self.sourceKey(role: activeRole, edition: activeEdition))
         topics = []
         lectures = []
+        pdfDocuments = []
+        if previousSourceID != source.id {
+            selectedTopicID = nil
+            UserDefaults.standard.removeObject(forKey: Self.topicKey(role: activeRole, edition: activeEdition))
+        }
         if !source.isForum {
             let general = TelegramTopic(id: 0, name: "General", isGeneral: true)
             topics = [general]
             selectedTopicID = 0
-            UserDefaults.standard.set(0, forKey: "medvault.telegram.topic")
+            UserDefaults.standard.set(0, forKey: Self.topicKey(role: activeRole, edition: activeEdition))
             loadLectures(for: source, topic: general)
             loadPDFDocuments()
             return
@@ -331,7 +371,7 @@ final class TelegramService: ObservableObject {
     func selectTopic(_ topic: TelegramTopic) {
         guard let source = sources.first(where: { $0.id == selectedSourceID }) else { return }
         selectedTopicID = topic.id
-        UserDefaults.standard.set(topic.id, forKey: "medvault.telegram.topic")
+        UserDefaults.standard.set(topic.id, forKey: Self.topicKey(role: activeRole, edition: activeEdition))
         loadLectures(for: source, topic: topic)
         loadPDFDocuments()
     }
