@@ -359,11 +359,18 @@ private struct ShortcutSheet: View {
     @EnvironmentObject private var telegram: TelegramService
     let title: String
     let symbol: String
+    @State private var showSettings = false
 
     var body: some View {
         Group {
-            if title == "Settings" {
+            if title == "Settings" || showSettings {
                 TelegramSettingsPanel()
+            } else if title == "Notes Vault" {
+                TelegramDocumentLibraryView(
+                    onSettings: { showSettings = true },
+                    role: .notes,
+                    title: "Notes Vault"
+                )
             } else {
                 VStack(spacing: 14) {
                     Image(systemName: symbol).font(.system(size: 30)).foregroundStyle(MedVaultTheme.accent)
