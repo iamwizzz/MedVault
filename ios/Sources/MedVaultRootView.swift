@@ -484,6 +484,7 @@ private struct LibraryView: View {
 
 private struct TelegramLectureLibraryView: View {
     @EnvironmentObject private var telegram: TelegramService
+    @EnvironmentObject private var library: MedVaultLibrary
     let onSettings: () -> Void
     @State private var searchText = ""
     @State private var selectedLecture: TelegramLectureItem?
@@ -522,8 +523,12 @@ private struct TelegramLectureLibraryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(MedVaultTheme.background)
         .onAppear {
+            telegram.setLibraryContext(role: .videos, edition: library.selectedEdition)
             telegram.start()
             if telegram.state == .ready { telegram.refreshLibrary() }
+        }
+        .onChange(of: library.selectedEdition) { edition in
+            telegram.setLibraryContext(role: .videos, edition: edition)
         }
         .fullScreenCover(item: $selectedLecture) { lecture in
             TelegramPlayerView(lecture: lecture)
