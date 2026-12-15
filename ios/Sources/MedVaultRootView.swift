@@ -340,25 +340,93 @@ private struct HomeView: View {
 }
 
 private struct ShortcutSheet: View {
+    @EnvironmentObject private var telegram: TelegramService
     let title: String
     let symbol: String
 
     var body: some View {
-        VStack(spacing: 14) {
-            Image(systemName: symbol)
-                .font(.system(size: 30))
-                .foregroundStyle(MedVaultTheme.accent)
-            Text(title).font(.system(size: 23, weight: .bold, design: .rounded)).foregroundStyle(.white)
-            Text("This MedVault feature will be ported from Android in the next implementation pass.")
-                .font(.system(size: 13))
-                .foregroundStyle(MedVaultTheme.secondaryText)
-                .multilineTextAlignment(.center)
-            Spacer()
+        Group {
+            if title == "Settings" {
+                TelegramSettingsPanel()
+            } else {
+                VStack(spacing: 14) {
+                    Image(systemName: symbol).font(.system(size: 30)).foregroundStyle(MedVaultTheme.accent)
+                    Text(title).font(.system(size: 23, weight: .bold, design: .rounded)).foregroundStyle(.white)
+                    Text("This feature is being ported from the Android version.")
+                        .font(.system(size: 13)).foregroundStyle(MedVaultTheme.secondaryText).multilineTextAlignment(.center)
+                    Spacer()
+                }
+                .padding(28)
+                .padding(.top, 20)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(MedVaultTheme.background.ignoresSafeArea())
+            }
         }
-        .padding(28)
+    }
+}
+
+private struct TelegramSettingsPanel: View {
+    @EnvironmentObject private var telegram: TelegramService
+    @State private var phone = ""
+    @State private var code = ""
+    @State private var password = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 10) {
+                Image(systemName: "paperplane.fill").foregroundStyle(MedVaultTheme.accent)
+                Text("Telegram source").font(.system(size: 22, weight: .bold, design: .rounded)).foregroundStyle(.white)
+            }
+
+            Text(telegram.state.label)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(telegram.state == .ready ? MedVaultTheme.teal : MedVaultTheme.secondaryText)
+
+            switch telegram.state {
+            case .waitingForCode:
+                TextField("Telegram login code", text: $code)
+                    .keyboardType(.numberPad)
+                    .textContentType(.oneTimeCode)
+                    .textFieldStyle(.roundedBorder)
+                Button("Verify code") { telegram.submitCode(code) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(code.isEmpty)
+
+            case .waitingForPassword:
+                SecureField("Two-step verification password", text: $password)
+                    .textFieldStyle(.roundedBorder)
+                Button("Verify password") { telegram.submitPassword(password) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(password.isEmpty)
+
+            case .ready:
+                Label("Telegram account connected", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(MedVaultTheme.teal)
+                Button("Disconnect") { telegram.close() }
+                    .buttonStyle(.bordered)
+
+            default:
+                TextField("+919876543210", text: $phone)
+                    .keyboardType(.phonePad)
+                    .textContentType(.telephoneNumber)
+                    .textFieldStyle(.roundedBorder)
+                Button("Send login code") { telegram.submitPhoneNumber(phone) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(phone.isEmpty)
+            }
+
+            Text("Your Telegram session stays on this device. MedVault uses Telegram as a private content source.")
+                .font(.system(size: 11))
+                .foregroundStyle(MedVaultTheme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(24)
         .padding(.top, 20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(MedVaultTheme.background.ignoresSafeArea())
+        .onAppear { telegram.start() }
+        .animation(.easeInOut(duration: 0.18), value: telegram.state)
     }
 }
 
