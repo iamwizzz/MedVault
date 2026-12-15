@@ -18,6 +18,7 @@ private enum VaultTab: String, CaseIterable {
 
 struct MedVaultRootView: View {
     @EnvironmentObject private var library: MedVaultLibrary
+    @EnvironmentObject private var telegram: TelegramService
     @State private var selectedTab: VaultTab = .home
     @State private var selectedShortcut: String?
 
@@ -32,6 +33,14 @@ struct MedVaultRootView: View {
                     HomeView(
                         onOpenLectures: { selectedTab = .lectures },
                         onOpenQBank: { selectedTab = .qbank },
+                        onResumeLecture: { lecture in
+                            if telegram.state == .ready {
+                                selectedTab = .lectures
+                                telegram.requestPlay(lecture)
+                            } else {
+                                selectedShortcut = "Settings"
+                            }
+                        },
                         onShortcut: { selectedShortcut = $0 }
                     )
                 case .lectures:
@@ -145,6 +154,7 @@ private struct HomeView: View {
     @EnvironmentObject private var telegram: TelegramService
     let onOpenLectures: () -> Void
     let onOpenQBank: () -> Void
+    let onResumeLecture: (TelegramLectureItem) -> Void
     let onShortcut: (String) -> Void
 
     var body: some View {
@@ -222,7 +232,7 @@ private struct HomeView: View {
             }
 
             if let lecture = library.recentLectures.first {
-                Button(action: onOpenLectures) {
+                Button(action: { onResumeLecture(lecture) }) {
                     ZStack(alignment: .bottomLeading) {
                         RoundedRectangle(cornerRadius: 22, style: .continuous)
                             .fill(LinearGradient(colors: [Color(red: 0.09, green: 0.17, blue: 0.34), Color(red: 0.06, green: 0.08, blue: 0.14), Color(red: 0.15, green: 0.10, blue: 0.23)], startPoint: .topLeading, endPoint: .bottomTrailing))
@@ -355,7 +365,7 @@ private struct HomeView: View {
                 }
             } else {
                 ForEach(Array(library.recentLectures.prefix(5).enumerated()), id: \.element.id) { index, lecture in
-                    Button(action: onOpenLectures) {
+                    Button(action: { onResumeLecture(lecture) }) {
                         HStack(spacing: 11) {
                             Text(String(format: "%02d", index + 1))
                                 .font(.system(size: 10, weight: .bold, design: .monospaced))
@@ -659,6 +669,16 @@ private struct TelegramLectureLibraryView: View {
         .onAppear {
             telegram.setLibraryContext(role: .videos, edition: library.selectedEdition)
             telegram.start()
+            if let pending = telegram.pendingLectureToPlay {
+                selectedLecture = pending
+                telegram.consumePendingLecture()
+            }
+        }
+        .onChange(of: telegram.pendingLectureToPlay) { lecture in
+            if let lecture {
+                selectedLecture = lecture
+                telegram.consumePendingLecture()
+            }
         }
         .onChange(of: library.selectedEdition) { edition in
             telegram.setLibraryContext(role: .videos, edition: edition)
