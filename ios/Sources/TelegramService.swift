@@ -129,6 +129,7 @@ final class TelegramService: ObservableObject {
     private var filesPath = ""
     private var pendingResponses: [String: ([String: Any]) -> Void] = [:]
     private var messageCache: [String: [[String: Any]]] = [:]
+    private var libraryLoadGeneration = 0
     private(set) var activeRole: TelegramLibraryRole = .videos
     private(set) var activeEdition: String
 
@@ -166,6 +167,8 @@ final class TelegramService: ObservableObject {
         activeEdition = normalizedEdition
         selectedSourceID = UserDefaults.standard.object(forKey: Self.sourceKey(role: role, edition: normalizedEdition)) as? Int64
         selectedTopicID = UserDefaults.standard.object(forKey: Self.topicKey(role: role, edition: normalizedEdition)) as? Int
+        libraryLoadGeneration += 1
+        isLoadingLibrary = false
         topics = []
         lectures = []
         pdfDocuments = []
@@ -255,6 +258,8 @@ final class TelegramService: ObservableObject {
         topics = []
         lectures = []
         pdfDocuments = []
+        isLoadingLibrary = false
+        libraryLoadGeneration += 1
         messageCache.removeAll()
     }
 
@@ -328,6 +333,9 @@ final class TelegramService: ObservableObject {
     }
 
     func selectSource(_ source: TelegramSource) {
+        libraryLoadGeneration += 1
+        let topicLoadGeneration = libraryLoadGeneration
+        isLoadingLibrary = false
         let previousSourceID = selectedSourceID
         selectedSourceID = source.id
         UserDefaults.standard.set(source.id, forKey: Self.sourceKey(role: activeRole, edition: activeEdition))
@@ -353,7 +361,7 @@ final class TelegramService: ObservableObject {
 
         isLoadingLibrary = true
         loadAllForumTopics(for: source) { [weak self] parsed in
-            guard let self else { return }
+            guard let self, self.libraryLoadGeneration == topicLoadGeneration else { return }
             self.isLoadingLibrary = false
             self.topics = parsed.sorted {
                 if $0.isGeneral != $1.isGeneral { return $0.isGeneral }
@@ -438,9 +446,11 @@ final class TelegramService: ObservableObject {
     }
 
     private func loadLectures(for source: TelegramSource, topic: TelegramTopic) {
+        libraryLoadGeneration += 1
+        let generation = libraryLoadGeneration
         isLoadingLibrary = true
         loadAllMessages(for: source, topicID: topic.id) { [weak self] messages in
-            guard let self else { return }
+            guard let self, self.libraryLoadGeneration == generation else { return }
             self.isLoadingLibrary = false
             self.lectures = messages.compactMap {
                 Self.parseLecture($0, chatID: source.id, topicID: topic.id)
@@ -651,9 +661,11 @@ final class TelegramService: ObservableObject {
             return
         }
         let topicID = selectedTopicID ?? 0
+        libraryLoadGeneration += 1
+        let generation = libraryLoadGeneration
         isLoadingLibrary = true
         loadAllMessages(for: source, topicID: topicID) { [weak self] messages in
-            guard let self else { return }
+            guard let self, self.libraryLoadGeneration == generation else { return }
             self.isLoadingLibrary = false
             self.pdfDocuments = messages.compactMap {
                 Self.parsePDF($0, chatID: source.id, topicID: topicID)
