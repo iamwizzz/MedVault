@@ -63,7 +63,7 @@ struct TelegramDocumentLibraryView: View {
         .onAppear {
             telegram.setLibraryContext(role: .qbank, edition: library.selectedEdition)
             telegram.start()
-            if telegram.state == .ready { telegram.loadPDFDocuments() }
+            if telegram.state == .ready { telegram.refreshLibrary() }
         }
         .onChange(of: library.selectedEdition) { edition in
             telegram.setLibraryContext(role: .qbank, edition: edition)
