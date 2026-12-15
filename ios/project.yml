@@ -12,13 +12,20 @@ settings:
     TARGETED_DEVICE_FAMILY: "1,2"
     INFOPLIST_KEY_CFBundleDisplayName: MedVault
     INFOPLIST_KEY_UIUserInterfaceStyle: Dark
+    INFOPLIST_KEY_TelegramAPIID: "$(TELEGRAM_API_ID)"
+    INFOPLIST_KEY_TelegramAPIHash: "$(TELEGRAM_API_HASH)"
     GENERATE_INFOPLIST_FILE: YES
+    HEADER_SEARCH_PATHS: "$(SRCROOT)/Vendor/TDLibHeaders"
+    SWIFT_OBJC_BRIDGING_HEADER: "Sources/TDLibBridge.h"
 targets:
   MedVault:
     type: application
     platform: iOS
     sources:
       - path: Sources
+    dependencies:
+      - framework: Vendor/libtdjson.xcframework
+        embed: true
     settings:
       base:
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.education
