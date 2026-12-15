@@ -119,6 +119,7 @@ final class TelegramService: ObservableObject {
     @Published private(set) var offlineLectures: [TelegramOfflineLecture] = []
     @Published private(set) var offlinePDFs: [TelegramOfflinePDF] = []
     @Published private(set) var bookmarkedLectures: [TelegramLectureItem] = []
+    @Published var pendingLectureToPlay: TelegramLectureItem?
     @Published private(set) var downloadingLectureID: String?
 
     private var client: TDLibClientHandle?
@@ -429,6 +430,14 @@ final class TelegramService: ObservableObject {
                 Self.parseLecture($0, chatID: source.id, topicID: topic.id)
             }.sorted { $0.messageID < $1.messageID }
         }
+    }
+
+    func requestPlay(_ lecture: TelegramLectureItem) {
+        pendingLectureToPlay = lecture
+    }
+
+    func consumePendingLecture() {
+        pendingLectureToPlay = nil
     }
 
     func isBookmarked(_ lecture: TelegramLectureItem) -> Bool {
