@@ -35,7 +35,7 @@ struct MedVaultRootView: View {
                         onShortcut: { selectedShortcut = $0 }
                     )
                 case .lectures:
-                    LibraryView(title: "Lectures", subtitle: "Your lecture library", icon: "play.rectangle.on.rectangle")
+                    TelegramLectureLibraryView(onSettings: { selectedShortcut = "Settings" })
                 case .qbank:
                     LibraryView(title: "QBank", subtitle: "Question bank", icon: "square.stack.3d.up")
                 case .offline:
@@ -462,5 +462,257 @@ private struct LibraryView: View {
         }
         .padding(.horizontal, 20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+
+private struct TelegramLectureLibraryView: View {
+    @EnvironmentObject private var telegram: TelegramService
+    let onSettings: () -> Void
+    @State private var searchText = ""
+
+    private var selectedSource: TelegramSource? {
+        telegram.sources.first(where: { $0.id == telegram.selectedSourceID })
+    }
+
+    private var visibleLectures: [TelegramLectureItem] {
+        guard !searchText.isEmpty else { return telegram.lectures }
+        return telegram.lectures.filter {
+            $0.title.localizedCaseInsensitiveContains(searchText) ||
+            $0.fileName.localizedCaseInsensitiveContains(searchText)
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            if telegram.state != .ready {
+                disconnectedState
+            } else if telegram.isLoadingLibrary {
+                ProgressView("Loading your Telegram library…")
+                    .tint(MedVaultTheme.accent)
+                    .foregroundStyle(MedVaultTheme.secondaryText)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if selectedSource == nil {
+                sourcePicker
+            } else {
+                lectureBrowser
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(MedVaultTheme.background)
+        .onAppear {
+            telegram.start()
+            if telegram.state == .ready { telegram.refreshLibrary() }
+        }
+    }
+
+    private var header: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Lectures")
+                    .font(.system(size: 28, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                Text(selectedSource?.title ?? "Your lecture library")
+                    .font(.system(size: 12))
+                    .foregroundStyle(MedVaultTheme.secondaryText)
+                    .lineLimit(1)
+            }
+            Spacer()
+            Button {
+                if telegram.state == .ready { telegram.discoverSources() } else { onSettings() }
+            } label: {
+                Image(systemName: telegram.state == .ready ? "arrow.clockwise" : "person.crop.circle")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background(MedVaultTheme.surface, in: Circle())
+                    .overlay(Circle().strokeBorder(.white.opacity(0.08)))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.bottom, 18)
+    }
+
+    private var disconnectedState: some View {
+        VStack(spacing: 14) {
+            Spacer()
+            Image(systemName: "paperplane.circle")
+                .font(.system(size: 48, weight: .light))
+                .foregroundStyle(MedVaultTheme.accent)
+            Text("Connect your Telegram")
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(.white)
+            Text(telegram.state.label)
+                .font(.system(size: 12))
+                .foregroundStyle(MedVaultTheme.secondaryText)
+                .multilineTextAlignment(.center)
+            Button("Connect Telegram", action: onSettings)
+                .buttonStyle(.borderedProminent)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var sourcePicker: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("CONTENT SOURCES")
+                    .font(.system(size: 10, weight: .bold))
+                    .tracking(1.3)
+                    .foregroundStyle(MedVaultTheme.secondaryText)
+                Spacer()
+                Button("Discover") { telegram.discoverSources() }
+                    .font(.system(size: 12, weight: .semibold))
+                    .disabled(telegram.isLoadingLibrary)
+            }
+
+            if telegram.sources.isEmpty {
+                LiquidCard(tint: MedVaultTheme.accent) {
+                    VStack(spacing: 10) {
+                        Image(systemName: "tray").font(.system(size: 27)).foregroundStyle(MedVaultTheme.secondaryText)
+                        Text("No lecture groups found")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                        Text("Discover your Telegram groups to choose the source for MedVault.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(MedVaultTheme.secondaryText)
+                            .multilineTextAlignment(.center)
+                        Button("Find Telegram groups") { telegram.discoverSources() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 9) {
+                        ForEach(telegram.sources) { source in
+                            Button { telegram.selectSource(source) } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: source.isForum ? "bubble.left.and.bubble.right.fill" : "person.3.fill")
+                                        .font(.system(size: 17))
+                                        .foregroundStyle(MedVaultTheme.accent)
+                                        .frame(width: 40, height: 40)
+                                        .background(MedVaultTheme.accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 12))
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(source.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+                                        Text(source.isForum ? "Forum · Topics available" : "Group")
+                                            .font(.system(size: 11)).foregroundStyle(MedVaultTheme.secondaryText)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(MedVaultTheme.secondaryText)
+                                }
+                                .padding(12)
+                                .background(MedVaultTheme.surface.opacity(0.85), in: RoundedRectangle(cornerRadius: 17))
+                                .overlay(RoundedRectangle(cornerRadius: 17).strokeBorder(.white.opacity(0.07)))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            Spacer(minLength: 100)
+        }
+    }
+
+    private var lectureBrowser: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Menu {
+                    ForEach(telegram.sources) { source in
+                        Button(source.title) { telegram.selectSource(source) }
+                    }
+                } label: {
+                    Label("Change source", systemImage: "arrow.left.arrow.right")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                Spacer()
+                if let source = selectedSource, source.isForum, !telegram.topics.isEmpty {
+                    Menu {
+                        ForEach(telegram.topics) { topic in
+                            Button(topic.name) { telegram.selectTopic(topic) }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(telegram.topics.first(where: { $0.id == telegram.selectedTopicID })?.name ?? "Topic")
+                            Image(systemName: "chevron.down")
+                        }
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 8)
+                        .background(MedVaultTheme.raised, in: Capsule())
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(MedVaultTheme.secondaryText)
+                TextField("Search lectures", text: $searchText)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 11)
+            .background(MedVaultTheme.surface, in: RoundedRectangle(cornerRadius: 13))
+            .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(.white.opacity(0.07)))
+
+            HStack {
+                Text("LECTURE LIST")
+                    .font(.system(size: 10, weight: .bold))
+                    .tracking(1.2)
+                    .foregroundStyle(MedVaultTheme.secondaryText)
+                Spacer()
+                Text("\(visibleLectures.count) items")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(MedVaultTheme.secondaryText)
+            }
+
+            if visibleLectures.isEmpty {
+                LiquidCard(tint: MedVaultTheme.secondaryText) {
+                    VStack(spacing: 8) {
+                        Image(systemName: "play.rectangle").font(.system(size: 26)).foregroundStyle(MedVaultTheme.secondaryText)
+                        Text("No video lectures found")
+                            .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                        Text("Choose another topic or refresh the source.")
+                            .font(.system(size: 11)).foregroundStyle(MedVaultTheme.secondaryText)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(Array(visibleLectures.enumerated()), id: \.element.id) { index, lecture in
+                            HStack(spacing: 11) {
+                                Text(String(format: "%02d", index + 1))
+                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(MedVaultTheme.accent)
+                                    .frame(width: 31, height: 36)
+                                    .background(MedVaultTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(lecture.title)
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(2)
+                                    Text("\(lecture.durationLabel) · \(ByteCountFormatter.string(fromByteCount: lecture.fileSize, countStyle: .file))")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(MedVaultTheme.secondaryText)
+                                }
+                                Spacer(minLength: 0)
+                                Image(systemName: "play.circle.fill")
+                                    .font(.system(size: 23))
+                                    .foregroundStyle(MedVaultTheme.accent.opacity(0.9))
+                            }
+                            .padding(11)
+                            .background(MedVaultTheme.surface.opacity(0.8), in: RoundedRectangle(cornerRadius: 15))
+                            .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(.white.opacity(0.06)))
+                        }
+                    }
+                    .padding(.bottom, 100)
+                }
+            }
+        }
     }
 }
