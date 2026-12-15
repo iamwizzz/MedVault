@@ -131,6 +131,20 @@ struct TelegramPlayerView: View {
             .padding(.leading, 16)
             .padding(.top, 12)
         }
+        .overlay(alignment: .topTrailing) {
+            Button {
+                telegram.toggleBookmark(lecture)
+            } label: {
+                Image(systemName: telegram.isBookmarked(lecture) ? "bookmark.fill" : "bookmark")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(telegram.isBookmarked(lecture) ? MedVaultTheme.accent : .white)
+                    .frame(width: 38, height: 38)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .padding(.trailing, 16)
+            .padding(.top, 12)
+        }
         .onAppear(perform: preparePlayer)
         .onDisappear(perform: stopPlayer)
         .statusBarHidden()
