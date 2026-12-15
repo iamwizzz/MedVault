@@ -449,7 +449,7 @@ final class TelegramService: ObservableObject {
         libraryLoadGeneration += 1
         let generation = libraryLoadGeneration
         isLoadingLibrary = true
-        loadAllMessages(for: source, topicID: topic.id) { [weak self] messages in
+        loadAllMessages(for: source, topicID: topic.id, generation: generation) { [weak self] messages in
             guard let self, self.libraryLoadGeneration == generation else { return }
             self.isLoadingLibrary = false
             self.lectures = messages.compactMap {
@@ -461,6 +461,7 @@ final class TelegramService: ObservableObject {
     private func loadAllMessages(
         for source: TelegramSource,
         topicID: Int,
+        generation: Int,
         completion: @escaping ([[String: Any]]) -> Void
     ) {
         let cacheKey = "\(source.id):\(topicID)"
@@ -488,7 +489,7 @@ final class TelegramService: ObservableObject {
             ]
 
             send(request) { [weak self] response in
-                guard let self else { return }
+                guard let self, self.libraryLoadGeneration == generation else { return }
                 guard response["@type"] as? String == "messages" else {
                     let partial = collected.values.sorted {
                         (($0["id"] as? NSNumber)?.int64Value ?? 0) >
@@ -664,7 +665,7 @@ final class TelegramService: ObservableObject {
         libraryLoadGeneration += 1
         let generation = libraryLoadGeneration
         isLoadingLibrary = true
-        loadAllMessages(for: source, topicID: topicID) { [weak self] messages in
+        loadAllMessages(for: source, topicID: topicID, generation: generation) { [weak self] messages in
             guard let self, self.libraryLoadGeneration == generation else { return }
             self.isLoadingLibrary = false
             self.pdfDocuments = messages.compactMap {
