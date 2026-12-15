@@ -470,6 +470,7 @@ private struct TelegramLectureLibraryView: View {
     @EnvironmentObject private var telegram: TelegramService
     let onSettings: () -> Void
     @State private var searchText = ""
+    @State private var selectedLecture: TelegramLectureItem?
 
     private var selectedSource: TelegramSource? {
         telegram.sources.first(where: { $0.id == telegram.selectedSourceID })
@@ -506,6 +507,10 @@ private struct TelegramLectureLibraryView: View {
         .onAppear {
             telegram.start()
             if telegram.state == .ready { telegram.refreshLibrary() }
+        }
+        .fullScreenCover(item: $selectedLecture) { lecture in
+            TelegramPlayerView(lecture: lecture)
+                .environmentObject(telegram)
         }
     }
 
@@ -685,29 +690,32 @@ private struct TelegramLectureLibraryView: View {
                 ScrollView {
                     LazyVStack(spacing: 8) {
                         ForEach(Array(visibleLectures.enumerated()), id: \.element.id) { index, lecture in
-                            HStack(spacing: 11) {
-                                Text(String(format: "%02d", index + 1))
-                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                    .foregroundStyle(MedVaultTheme.accent)
-                                    .frame(width: 31, height: 36)
-                                    .background(MedVaultTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(lecture.title)
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(.white)
-                                        .lineLimit(2)
-                                    Text("\(lecture.durationLabel) · \(ByteCountFormatter.string(fromByteCount: lecture.fileSize, countStyle: .file))")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(MedVaultTheme.secondaryText)
+                            Button { selectedLecture = lecture } label: {
+                                HStack(spacing: 11) {
+                                    Text(String(format: "%02d", index + 1))
+                                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(MedVaultTheme.accent)
+                                        .frame(width: 31, height: 36)
+                                        .background(MedVaultTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(lecture.title)
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                            .lineLimit(2)
+                                        Text("\(lecture.durationLabel) · \(ByteCountFormatter.string(fromByteCount: lecture.fileSize, countStyle: .file))")
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(MedVaultTheme.secondaryText)
+                                    }
+                                    Spacer(minLength: 0)
+                                    Image(systemName: "play.circle.fill")
+                                        .font(.system(size: 23))
+                                        .foregroundStyle(MedVaultTheme.accent.opacity(0.9))
                                 }
-                                Spacer(minLength: 0)
-                                Image(systemName: "play.circle.fill")
-                                    .font(.system(size: 23))
-                                    .foregroundStyle(MedVaultTheme.accent.opacity(0.9))
+                                .padding(11)
+                                .background(MedVaultTheme.surface.opacity(0.8), in: RoundedRectangle(cornerRadius: 15))
+                                .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(.white.opacity(0.06)))
                             }
-                            .padding(11)
-                            .background(MedVaultTheme.surface.opacity(0.8), in: RoundedRectangle(cornerRadius: 15))
-                            .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(.white.opacity(0.06)))
+                            .buttonStyle(.plain)
                         }
                     }
                     .padding(.bottom, 100)
