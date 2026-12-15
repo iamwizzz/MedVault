@@ -103,6 +103,8 @@ struct TelegramPlayerView: View {
     @State private var player: AVPlayer?
     @State private var resourceLoader: TelegramResourceLoader?
     @State private var timeObserver: Any?
+    @State private var activeLecture: TelegramLectureItem?
+    @State private var isResolvingLecture = false
 
     private var progressKey: String { "medvault.progress.\(lecture.id)" }
 
@@ -134,11 +136,12 @@ struct TelegramPlayerView: View {
         }
         .overlay(alignment: .topTrailing) {
             Button {
-                telegram.toggleBookmark(lecture)
+                telegram.toggleBookmark(activeLecture ?? lecture)
             } label: {
-                Image(systemName: telegram.isBookmarked(lecture) ? "bookmark.fill" : "bookmark")
+                let current = activeLecture ?? lecture
+                Image(systemName: telegram.isBookmarked(current) ? "bookmark.fill" : "bookmark")
                     .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(telegram.isBookmarked(lecture) ? MedVaultTheme.accent : .white)
+                    .foregroundStyle(telegram.isBookmarked(current) ? MedVaultTheme.accent : .white)
                     .frame(width: 38, height: 38)
                     .background(.ultraThinMaterial, in: Circle())
             }
@@ -152,31 +155,36 @@ struct TelegramPlayerView: View {
     }
 
     private func preparePlayer() {
-        guard player == nil else { return }
-        library.recordLecture(lecture)
-        let loader = TelegramResourceLoader(service: telegram, lecture: lecture)
-        let asset = AVURLAsset(url: loader.assetURL)
-        asset.resourceLoader.setDelegate(loader, queue: loader.delegateQueue)
+        guard player == nil, !isResolvingLecture else { return }
+        isResolvingLecture = true
+        telegram.resolveLecture(lecture) { resolved in
+            activeLecture = resolved
+            library.recordLecture(resolved)
+            let loader = TelegramResourceLoader(service: telegram, lecture: resolved)
+            let asset = AVURLAsset(url: loader.assetURL)
+            asset.resourceLoader.setDelegate(loader, queue: loader.delegateQueue)
 
-        let item = AVPlayerItem(asset: asset)
-        let newPlayer = AVPlayer(playerItem: item)
-        newPlayer.automaticallyWaitsToMinimizeStalling = true
-        resourceLoader = loader
-        player = newPlayer
+            let item = AVPlayerItem(asset: asset)
+            let newPlayer = AVPlayer(playerItem: item)
+            newPlayer.automaticallyWaitsToMinimizeStalling = true
+            resourceLoader = loader
+            player = newPlayer
+            isResolvingLecture = false
 
-        let saved = UserDefaults.standard.double(forKey: progressKey)
-        if saved > 0 {
-            newPlayer.seek(to: CMTime(seconds: saved, preferredTimescale: 600))
+            let saved = UserDefaults.standard.double(forKey: progressKey)
+            if saved > 0 {
+                newPlayer.seek(to: CMTime(seconds: saved, preferredTimescale: 600))
+            }
+
+            timeObserver = newPlayer.addPeriodicTimeObserver(
+                forInterval: CMTime(seconds: 5, preferredTimescale: 600),
+                queue: .main
+            ) { time in
+                guard time.seconds.isFinite else { return }
+                UserDefaults.standard.set(time.seconds, forKey: progressKey)
+            }
+            newPlayer.play()
         }
-
-        timeObserver = newPlayer.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 5, preferredTimescale: 600),
-            queue: .main
-        ) { time in
-            guard time.seconds.isFinite else { return }
-            UserDefaults.standard.set(time.seconds, forKey: progressKey)
-        }
-        newPlayer.play()
     }
 
     private func stopPlayer() {
