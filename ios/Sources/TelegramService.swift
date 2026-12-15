@@ -115,7 +115,7 @@ final class TelegramService: ObservableObject {
             try FileManager.default.createDirectory(atPath: databasePath, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(atPath: filesPath, withIntermediateDirectories: true)
         } catch {
-            state = .failed("Could not create Telegram storage: \\(error.localizedDescription)")
+            state = .failed("Could not create Telegram storage: \(error.localizedDescription)")
             return
         }
 
@@ -209,9 +209,9 @@ final class TelegramService: ObservableObject {
 
             for chatID in ids {
                 self.send(["@type": "getChat", "chat_id": chatID]) { chatResponse in
-                    guard let chat = chatResponse["chat"] as? [String: Any],
-                          let title = chat["title"] as? String,
-                          let type = chat["type"] as? [String: Any],
+                    guard chatResponse["@type"] as? String == "chat",
+                          let title = chatResponse["title"] as? String,
+                          let type = chatResponse["type"] as? [String: Any],
                           let typeName = type["@type"] as? String else {
                         finish(nil)
                         return
@@ -225,7 +225,7 @@ final class TelegramService: ObservableObject {
                             return
                         }
                         self.send(["@type": "getSupergroup", "supergroup_id": supergroupID]) { supergroupResponse in
-                            let supergroup = supergroupResponse["supergroup"] as? [String: Any]
+                            let supergroup = supergroupResponse["@type"] as? String == "supergroup" ? supergroupResponse : nil
                             finish(TelegramSource(
                                 id: chatID,
                                 title: title,
@@ -261,7 +261,7 @@ final class TelegramService: ObservableObject {
             "query": "",
             "offset_date": 0,
             "offset_message_id": 0,
-            "offset_message_thread_id": 0,
+            "offset_forum_topic_id": 0,
             "limit": 100
         ]) { [weak self] response in
             guard let self else { return }
@@ -317,7 +317,7 @@ final class TelegramService: ObservableObject {
             request = [
                 "@type": "getForumTopicHistory",
                 "chat_id": source.id,
-                "message_thread_id": topic.id,
+                "forum_topic_id": topic.id,
                 "from_message_id": 0,
                 "offset": 0,
                 "limit": 100
@@ -335,8 +335,11 @@ final class TelegramService: ObservableObject {
 
     private func send(_ object: [String: Any], completion: (([String: Any]) -> Void)? = nil) {
         guard let client else {
-            if completion { completion?(["@type": "error", "message": "Telegram client is not running."]) }
-            else { state = .failed("Telegram client is not running.") }
+            if let completion {
+                completion(["@type": "error", "message": "Telegram client is not running."])
+            } else {
+                state = .failed("Telegram client is not running.")
+            }
             return
         }
         var request = object
@@ -353,7 +356,7 @@ final class TelegramService: ObservableObject {
             }
             json.withCString { td_json_client_send(client.pointer, $0) }
         } catch {
-            state = .failed("Could not encode Telegram request: \\(error.localizedDescription)")
+            state = .failed("Could not encode Telegram request: \(error.localizedDescription)")
         }
     }
 
@@ -419,7 +422,6 @@ final class TelegramService: ObservableObject {
               let content = message["content"] as? [String: Any],
               let contentType = content["@type"] as? String else { return nil }
 
-        let media: [String: Any]
         let file: [String: Any]
         let fileName: String
         let mimeType: String
@@ -429,7 +431,6 @@ final class TelegramService: ObservableObject {
         case "messageVideo":
             guard let video = content["video"] as? [String: Any],
                   let videoFile = video["video"] as? [String: Any] else { return nil }
-            media = video
             file = videoFile
             fileName = video["file_name"] as? String ?? ""
             mimeType = video["mime_type"] as? String ?? "video/mp4"
@@ -437,7 +438,6 @@ final class TelegramService: ObservableObject {
         case "messageDocument":
             guard let document = content["document"] as? [String: Any],
                   let documentFile = document["document"] as? [String: Any] else { return nil }
-            media = document
             file = documentFile
             fileName = document["file_name"] as? String ?? ""
             mimeType = document["mime_type"] as? String ?? ""
@@ -447,7 +447,6 @@ final class TelegramService: ObservableObject {
         case "messageAnimation":
             guard let animation = content["animation"] as? [String: Any],
                   let animationFile = animation["animation"] as? [String: Any] else { return nil }
-            media = animation
             file = animationFile
             fileName = animation["file_name"] as? String ?? ""
             mimeType = animation["mime_type"] as? String ?? "video/mp4"
@@ -455,9 +454,8 @@ final class TelegramService: ObservableObject {
         case "messageVideoNote":
             guard let note = content["video_note"] as? [String: Any],
                   let noteFile = note["video"] as? [String: Any] else { return nil }
-            media = note
             file = noteFile
-            fileName = "video_note_\\(messageID).mp4"
+            fileName = "video_note_\(messageID).mp4"
             mimeType = "video/mp4"
             duration = (note["duration"] as? NSNumber)?.intValue ?? 0
         default:
@@ -468,11 +466,11 @@ final class TelegramService: ObservableObject {
         let size = (file["size"] as? NSNumber)?.int64Value ?? 0
         let captionObject = content["caption"] as? [String: Any]
         let caption = captionObject?["text"] as? String ?? ""
-        let fallback = fileName.isEmpty ? "lecture_\\(messageID).mp4" : fileName
-        let title = caption.split(separator: "\\n").first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = fileName.isEmpty ? "lecture_\(messageID).mp4" : fileName
+        let title = caption.split(separator: "\n").first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines)
             .flatMap { $0.isEmpty ? nil : $0 } ?? fallback
         return TelegramLectureItem(
-            id: "\\(chatID):\\(topicID):\\(messageID)",
+            id: "\(chatID):\(topicID):\(messageID)",
             title: title,
             fileName: fallback,
             durationSeconds: duration,
