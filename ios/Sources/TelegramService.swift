@@ -167,11 +167,11 @@ final class TelegramService: ObservableObject {
     }
 
     private static func sourceKey(role: TelegramLibraryRole, edition: String) -> String {
-        "medvault.telegram.source.\\(role.rawValue).\\(edition)"
+        "medvault.telegram.source.\(role.rawValue).\(edition)"
     }
 
     private static func topicKey(role: TelegramLibraryRole, edition: String) -> String {
-        "medvault.telegram.topic.\\(role.rawValue).\\(edition)"
+        "medvault.telegram.topic.\(role.rawValue).\(edition)"
     }
 
     func start() {
@@ -467,7 +467,7 @@ final class TelegramService: ObservableObject {
                     with: "_",
                     options: .regularExpression
                 )
-                let target = documents.appendingPathComponent("\\(lecture.chatID)_\\(lecture.messageID)_\\(safeName)")
+                let target = documents.appendingPathComponent("\(lecture.chatID)_\(lecture.messageID)_\(safeName)")
                 if FileManager.default.fileExists(atPath: target.path) {
                     try FileManager.default.removeItem(at: target)
                 }
@@ -582,7 +582,7 @@ final class TelegramService: ObservableObject {
                     with: "_",
                     options: .regularExpression
                 )
-                let target = directory.appendingPathComponent("\\(document.chatID)_\\(document.messageID)_\\(safeName)")
+                let target = directory.appendingPathComponent("\(document.chatID)_\(document.messageID)_\(safeName)")
                 if FileManager.default.fileExists(atPath: target.path) {
                     try FileManager.default.removeItem(at: target)
                 }
@@ -623,7 +623,7 @@ final class TelegramService: ObservableObject {
               let document = content["document"] as? [String: Any],
               let file = document["document"] as? [String: Any],
               let fileID = (file["id"] as? NSNumber)?.int32Value else { return nil }
-        let fileName = document["file_name"] as? String ?? "document_\\(messageID).pdf"
+        let fileName = document["file_name"] as? String ?? "document_\(messageID).pdf"
         let mime = document["mime_type"] as? String ?? ""
         guard mime.caseInsensitiveCompare("application/pdf") == .orderedSame ||
               fileName.lowercased().hasSuffix(".pdf") else { return nil }
@@ -632,7 +632,7 @@ final class TelegramService: ObservableObject {
         let title = firstLine.flatMap { $0.isEmpty ? nil : $0 }
             ?? URL(fileURLWithPath: fileName).deletingPathExtension().lastPathComponent
         return TelegramPDFItem(
-            id: "\\(chatID):\\(topicID):\\(messageID)",
+            id: "\(chatID):\(topicID):\(messageID)",
             title: title,
             fileName: fileName,
             fileID: fileID,
