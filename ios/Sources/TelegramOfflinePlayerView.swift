@@ -1,0 +1,43 @@
+import AVFoundation
+import SwiftUI
+
+struct TelegramOfflinePlayerView: View {
+    @Environment(\.dismiss) private var dismiss
+    let lecture: TelegramOfflineLecture
+    @State private var player: AVPlayer?
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Color.black.ignoresSafeArea()
+            if let player {
+                TelegramPlayerController(player: player).ignoresSafeArea()
+            } else {
+                ProgressView("Opening offline lecture…")
+                    .tint(.white)
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            Button { dismiss() } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 38, height: 38)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 16)
+            .padding(.top, 12)
+        }
+        .onAppear {
+            guard player == nil else { return }
+            let localPlayer = AVPlayer(url: URL(fileURLWithPath: lecture.localPath))
+            player = localPlayer
+            localPlayer.play()
+        }
+        .onDisappear {
+            player?.pause()
+            player = nil
+        }
+        .statusBarHidden()
+    }
+}
