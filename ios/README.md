@@ -1,31 +1,39 @@
 # MedVault iOS
 
-Native SwiftUI client for the existing MedVault Android product.
+Native SwiftUI client for the existing MedVault Android product. The iOS client uses the same Telegram account and private content sources; it does not expose Telegram channels as the learner-facing interface.
 
-## Build
+## Implemented
 
-The GitHub Actions workflow uses a macOS runner, Xcode and XcodeGen. No local Mac is required.
+- Native SwiftUI Obsidian dark theme and glass-like surfaces, matching Android semantic colors.
+- Home screen with M/P/U edition selection, continue-learning area, quick access and recent activity structure.
+- Four-tab navigation: Home, Lectures, QBank and Offline.
+- TDLib JSON client for Telegram phone, OTP and two-step verification.
+- Keychain-backed TDLib database encryption key and app-private Telegram storage.
+- Telegram group discovery, forum topic discovery and per-role/per-edition source assignments.
+- Video lecture metadata extraction from Telegram messages.
+- AVPlayer playback through a custom AVAssetResourceLoader using bounded Telegram byte-range downloads.
+- Native AVPlayerViewController controls, Picture-in-Picture and playback-position persistence.
+- Offline video downloads, local playback, saved PDF downloads and native PDFKit reader.
+- Separate source roles for Videos, QBank and Notes across M/P/U editions.
 
-The first milestone builds an unsigned iOS app bundle and packages it as an IPA-shaped artifact for SideStore signing. It is not yet a functional Telegram client.
+## Build without a Mac
 
-## Current implementation
+GitHub Actions uses a macOS runner and Xcode to build the iOS app. The workflow builds the pinned TDLib revision as an iOS device/simulator XCFramework, caches it, links it into the app and packages an unsigned IPA. SideStore signs the IPA with a free Apple Account.
 
-- Native SwiftUI app shell
-- Dark MedVault visual system
-- Four-tab navigation: Home, Lectures, QBank, Offline
-- iOS app target generated with XcodeGen
-- GitHub Actions unsigned build
+## Required GitHub Actions secrets
 
-## Next milestones
+- `TELEGRAM_API_ID`
+- `TELEGRAM_API_HASH`
 
-1. Build TDLib for iOS as an XCFramework (do not reuse Android JNI binaries).
-2. Add Telegram authorization (phone, code, 2FA).
-3. Port source discovery, forum topics and lecture metadata.
-4. Implement AVPlayer streaming and seek/range handling.
-5. Add resume progress, autoplay, PiP and offline downloads.
+The app reads these from its generated Info.plist. Do not commit the credentials to source.
 
-Telegram API credentials must be supplied through GitHub Actions secrets or another private configuration mechanism. Never commit them to this repository.
+## Current limitations
 
-## SideStore
+- Telegram downloads are initiated while the app is active; robust background download continuation still needs a BGProcessingTask/background execution design.
+- Playlist autoplay, bookmark persistence, planner and rapid-revision screens remain to be ported.
+- Cross-device playback progress sync is not implemented; resume progress is currently local to each device.
+- The first TDLib iOS build is intentionally expensive. Subsequent GitHub Actions builds restore the XCFramework from cache.
 
-The IPA artifact is unsigned. SideStore must sign it with the user's Apple Account before installation. Free signing has Apple's short provisioning validity and app/device limits.
+## Build workflow
+
+See [Build MedVault iOS IPA](../.github/workflows/ios.yml). The generated IPA is unsigned and must be signed by SideStore before installation.
