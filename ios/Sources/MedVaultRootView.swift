@@ -37,7 +37,7 @@ struct MedVaultRootView: View {
                 case .lectures:
                     TelegramLectureLibraryView(onSettings: { selectedShortcut = "Settings" })
                 case .qbank:
-                    LibraryView(title: "QBank", subtitle: "Question bank", icon: "square.stack.3d.up")
+                    TelegramDocumentLibraryView(onSettings: { selectedShortcut = "Settings" })
                 case .offline:
                     OfflineLibraryView()
                 }
