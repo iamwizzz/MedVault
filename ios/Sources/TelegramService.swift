@@ -192,16 +192,16 @@ final class TelegramService: ObservableObject {
 
         let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("MedVaultTelegram", isDirectory: true)
-        var protectedRoot = root
-        var backupValues = URLResourceValues()
-        backupValues.isExcludedFromBackup = true
-        try? protectedRoot.setResourceValues(backupValues)
         databasePath = root.appendingPathComponent("database", isDirectory: true).path
         filesPath = root.appendingPathComponent("files", isDirectory: true).path
 
         do {
             try FileManager.default.createDirectory(atPath: databasePath, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(atPath: filesPath, withIntermediateDirectories: true)
+            var protectedRoot = root
+            var backupValues = URLResourceValues()
+            backupValues.isExcludedFromBackup = true
+            try? protectedRoot.setResourceValues(backupValues)
         } catch {
             state = .failed("Could not create Telegram storage: \(error.localizedDescription)")
             return
