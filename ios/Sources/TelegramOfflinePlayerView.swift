@@ -6,6 +6,8 @@ struct TelegramOfflinePlayerView: View {
     let lecture: TelegramOfflineLecture
     @State private var player: AVPlayer?
     @State private var timeObserver: Any?
+    @State private var completionObserver: NSObjectProtocol?
+    @State private var hasFinished = false
 
     private var progressKey: String { "medvault.progress.\(lecture.id)" }
 
@@ -35,6 +37,14 @@ struct TelegramOfflinePlayerView: View {
             guard player == nil else { return }
             let localPlayer = AVPlayer(url: URL(fileURLWithPath: lecture.localPath))
             player = localPlayer
+            completionObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime,
+                object: localPlayer.currentItem,
+                queue: .main
+            ) { _ in
+                hasFinished = true
+                UserDefaults.standard.removeObject(forKey: progressKey)
+            }
             let saved = UserDefaults.standard.double(forKey: progressKey)
             if saved > 0 {
                 localPlayer.seek(to: CMTime(seconds: saved, preferredTimescale: 600))
@@ -51,11 +61,17 @@ struct TelegramOfflinePlayerView: View {
         .onDisappear {
             if let player {
                 let current = player.currentTime().seconds
-                if current.isFinite { UserDefaults.standard.set(current, forKey: progressKey) }
+                if hasFinished {
+                    UserDefaults.standard.removeObject(forKey: progressKey)
+                } else if current.isFinite {
+                    UserDefaults.standard.set(current, forKey: progressKey)
+                }
                 player.pause()
                 if let timeObserver { player.removeTimeObserver(timeObserver) }
             }
             timeObserver = nil
+            if let completionObserver { NotificationCenter.default.removeObserver(completionObserver) }
+            completionObserver = nil
             player = nil
         }
         .statusBarHidden()
