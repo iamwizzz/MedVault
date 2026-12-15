@@ -6,9 +6,21 @@ struct TelegramDocumentLibraryView: View {
     @EnvironmentObject private var telegram: TelegramService
     @EnvironmentObject private var library: MedVaultLibrary
     let onSettings: () -> Void
+    let role: TelegramLibraryRole
+    let title: String
     @State private var searchText = ""
     @State private var selectedPDF: TelegramOfflinePDF?
     @State private var downloadError: String?
+
+    init(
+        onSettings: @escaping () -> Void,
+        role: TelegramLibraryRole = .qbank,
+        title: String = "QBank"
+    ) {
+        self.onSettings = onSettings
+        self.role = role
+        self.title = title
+    }
 
     private var visibleDocuments: [TelegramPDFItem] {
         guard !searchText.isEmpty else { return telegram.pdfDocuments }
@@ -61,12 +73,12 @@ struct TelegramDocumentLibraryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(MedVaultTheme.background)
         .onAppear {
-            telegram.setLibraryContext(role: .qbank, edition: library.selectedEdition)
+            telegram.setLibraryContext(role: role, edition: library.selectedEdition)
             telegram.start()
             if telegram.state == .ready { telegram.refreshLibrary() }
         }
         .onChange(of: library.selectedEdition) { edition in
-            telegram.setLibraryContext(role: .qbank, edition: edition)
+            telegram.setLibraryContext(role: role, edition: edition)
         }
         .fullScreenCover(item: $selectedPDF) { pdf in
             TelegramPDFReaderView(document: pdf)
@@ -84,10 +96,10 @@ struct TelegramDocumentLibraryView: View {
     private var header: some View {
         HStack {
             VStack(alignment: .leading, spacing: 3) {
-                Text("QBank")
+                Text(title)
                     .font(.system(size: 28, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
-                Text("QUESTION PAPERS & STUDY PDFs")
+                Text(role == .notes ? "NOTES & REFERENCE PDFs" : "QUESTION PAPERS & STUDY PDFs")
                     .font(.system(size: 10, weight: .bold))
                     .tracking(1.2)
                     .foregroundStyle(MedVaultTheme.secondaryText)
