@@ -21,7 +21,7 @@ struct TelegramTopic: Identifiable, Hashable {
     let isGeneral: Bool
 }
 
-struct TelegramLectureItem: Identifiable, Hashable {
+struct TelegramLectureItem: Identifiable, Hashable, Codable {
     let id: String
     let title: String
     let fileName: String
@@ -118,6 +118,7 @@ final class TelegramService: ObservableObject {
     @Published private(set) var isLoadingLibrary = false
     @Published private(set) var offlineLectures: [TelegramOfflineLecture] = []
     @Published private(set) var offlinePDFs: [TelegramOfflinePDF] = []
+    @Published private(set) var bookmarkedLectures: [TelegramLectureItem] = []
     @Published private(set) var downloadingLectureID: String?
 
     private var client: TDLibClientHandle?
@@ -145,6 +146,10 @@ final class TelegramService: ObservableObject {
         if let data = UserDefaults.standard.data(forKey: "medvault.offline.pdfs"),
            let saved = try? JSONDecoder().decode([TelegramOfflinePDF].self, from: data) {
             offlinePDFs = saved.filter { FileManager.default.fileExists(atPath: $0.localPath) }
+        }
+        if let data = UserDefaults.standard.data(forKey: "medvault.bookmarks"),
+           let saved = try? JSONDecoder().decode([TelegramLectureItem].self, from: data) {
+            bookmarkedLectures = saved
         }
     }
 
@@ -420,6 +425,21 @@ final class TelegramService: ObservableObject {
             self.lectures = messages.compactMap {
                 Self.parseLecture($0, chatID: source.id, topicID: topic.id)
             }.sorted { $0.messageID < $1.messageID }
+        }
+    }
+
+    func isBookmarked(_ lecture: TelegramLectureItem) -> Bool {
+        bookmarkedLectures.contains(where: { $0.id == lecture.id })
+    }
+
+    func toggleBookmark(_ lecture: TelegramLectureItem) {
+        if isBookmarked(lecture) {
+            bookmarkedLectures.removeAll { $0.id == lecture.id }
+        } else {
+            bookmarkedLectures.insert(lecture, at: 0)
+        }
+        if let data = try? JSONEncoder().encode(bookmarkedLectures) {
+            UserDefaults.standard.set(data, forKey: "medvault.bookmarks")
         }
     }
 
