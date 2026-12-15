@@ -5,6 +5,9 @@ struct TelegramOfflinePlayerView: View {
     @Environment(\.dismiss) private var dismiss
     let lecture: TelegramOfflineLecture
     @State private var player: AVPlayer?
+    @State private var timeObserver: Any?
+
+    private var progressKey: String { "medvault.progress.\\(lecture.id)" }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -32,10 +35,27 @@ struct TelegramOfflinePlayerView: View {
             guard player == nil else { return }
             let localPlayer = AVPlayer(url: URL(fileURLWithPath: lecture.localPath))
             player = localPlayer
+            let saved = UserDefaults.standard.double(forKey: progressKey)
+            if saved > 0 {
+                localPlayer.seek(to: CMTime(seconds: saved, preferredTimescale: 600))
+            }
+            timeObserver = localPlayer.addPeriodicTimeObserver(
+                forInterval: CMTime(seconds: 5, preferredTimescale: 600),
+                queue: .main
+            ) { time in
+                guard time.seconds.isFinite else { return }
+                UserDefaults.standard.set(time.seconds, forKey: progressKey)
+            }
             localPlayer.play()
         }
         .onDisappear {
-            player?.pause()
+            if let player {
+                let current = player.currentTime().seconds
+                if current.isFinite { UserDefaults.standard.set(current, forKey: progressKey) }
+                player.pause()
+                if let timeObserver { player.removeTimeObserver(timeObserver) }
+            }
+            timeObserver = nil
             player = nil
         }
         .statusBarHidden()
