@@ -3,7 +3,7 @@ import Security
 import SwiftUI
 import UIKit
 
-enum TelegramLibraryRole: String {
+enum TelegramLibraryRole: String, Equatable {
     case videos
     case qbank
     case notes
