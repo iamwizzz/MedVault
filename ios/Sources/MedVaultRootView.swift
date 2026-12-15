@@ -610,7 +610,7 @@ private struct LibraryView: View {
             LiquidCard {
                 VStack(spacing: 12) {
                     Image(systemName: "tray").font(.system(size: 30, weight: .light)).foregroundStyle(MedVaultTheme.secondaryText)
-                    Text("Your \\(title.lowercased()) will appear here")
+                    Text("Your \(title.lowercased()) will appear here")
                         .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
                     Text("Telegram library integration is the next build milestone.")
                         .font(.system(size: 12)).foregroundStyle(MedVaultTheme.secondaryText).multilineTextAlignment(.center)
