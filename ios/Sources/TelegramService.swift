@@ -255,6 +255,7 @@ final class TelegramService: ObservableObject {
         topics = []
         lectures = []
         pdfDocuments = []
+        messageCache.removeAll()
     }
 
     func discoverSources() {
