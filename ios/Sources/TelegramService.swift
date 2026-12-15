@@ -333,6 +333,36 @@ final class TelegramService: ObservableObject {
         }
     }
 
+    func downloadRange(
+        fileID: Int32,
+        offset: Int64,
+        limit: Int64,
+        completion: @escaping (Result<String, Error>) -> Void
+    ) {
+        send([
+            "@type": "downloadFile",
+            "file_id": Int(fileID),
+            "priority": 32,
+            "offset": offset,
+            "limit": limit,
+            "synchronous": true
+        ]) { response in
+            if response["@type"] as? String == "error" {
+                let message = response["message"] as? String ?? "Telegram could not load this video segment."
+                completion(.failure(NSError(domain: "MedVault.Telegram", code: 1, userInfo: [NSLocalizedDescriptionKey: message])))
+                return
+            }
+            guard response["@type"] as? String == "file",
+                  let local = response["local"] as? [String: Any],
+                  let path = local["path"] as? String,
+                  !path.isEmpty else {
+                completion(.failure(NSError(domain: "MedVault.Telegram", code: 2, userInfo: [NSLocalizedDescriptionKey: "Telegram did not return a local video segment."])))
+                return
+            }
+            completion(.success(path))
+        }
+    }
+
     private func send(_ object: [String: Any], completion: (([String: Any]) -> Void)? = nil) {
         guard let client else {
             if let completion {
