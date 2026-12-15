@@ -223,6 +223,9 @@ struct TelegramPlayerController: UIViewControllerRepresentable {
         let controller = AVPlayerViewController()
         controller.player = player
         controller.showsPlaybackControls = true
+        controller.speeds = [0.75, 1.0, 1.25, 1.5, 2.0].map { rate in
+            AVPlaybackSpeed(rate: Float(rate), localizedName: String(format: "%.2gx", rate))
+        }
         controller.videoGravity = .resizeAspect
         controller.allowsPictureInPicturePlayback = true
         controller.canStartPictureInPictureAutomaticallyFromInline = true
