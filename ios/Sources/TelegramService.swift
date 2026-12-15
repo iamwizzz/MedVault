@@ -192,6 +192,10 @@ final class TelegramService: ObservableObject {
 
         let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("MedVaultTelegram", isDirectory: true)
+        var protectedRoot = root
+        var backupValues = URLResourceValues()
+        backupValues.isExcludedFromBackup = true
+        try? protectedRoot.setResourceValues(backupValues)
         databasePath = root.appendingPathComponent("database", isDirectory: true).path
         filesPath = root.appendingPathComponent("files", isDirectory: true).path
 
@@ -873,6 +877,7 @@ final class TelegramService: ObservableObject {
         add.removeValue(forKey: kSecReturnData as String)
         add.removeValue(forKey: kSecMatchLimit as String)
         add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         SecItemAdd(add as CFDictionary, nil)
         return data.base64EncodedString()
     }
