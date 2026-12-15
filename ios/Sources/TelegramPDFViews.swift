@@ -1,5 +1,6 @@
 import PDFKit
 import SwiftUI
+import UIKit
 
 struct TelegramDocumentLibraryView: View {
     @EnvironmentObject private var telegram: TelegramService
