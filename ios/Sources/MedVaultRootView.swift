@@ -659,7 +659,6 @@ private struct TelegramLectureLibraryView: View {
         .onAppear {
             telegram.setLibraryContext(role: .videos, edition: library.selectedEdition)
             telegram.start()
-            if telegram.state == .ready { telegram.refreshLibrary() }
         }
         .onChange(of: library.selectedEdition) { edition in
             telegram.setLibraryContext(role: .videos, edition: edition)
