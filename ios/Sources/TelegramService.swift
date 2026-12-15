@@ -351,24 +351,9 @@ final class TelegramService: ObservableObject {
         }
 
         isLoadingLibrary = true
-        send([
-            "@type": "getForumTopics",
-            "chat_id": source.id,
-            "query": "",
-            "offset_date": 0,
-            "offset_message_id": 0,
-            "offset_forum_topic_id": 0,
-            "limit": 100
-        ]) { [weak self] response in
+        loadAllForumTopics(for: source) { [weak self] parsed in
             guard let self else { return }
             self.isLoadingLibrary = false
-            let values = response["topics"] as? [[String: Any]] ?? []
-            let parsed = values.compactMap { value -> TelegramTopic? in
-                guard let info = value["info"] as? [String: Any],
-                      let topicID = (info["forum_topic_id"] as? NSNumber)?.intValue,
-                      let name = info["name"] as? String else { return nil }
-                return TelegramTopic(id: topicID, name: name, isGeneral: info["is_general"] as? Bool ?? false)
-            }
             self.topics = parsed.sorted {
                 if $0.isGeneral != $1.isGeneral { return $0.isGeneral }
                 return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
@@ -399,6 +384,56 @@ final class TelegramService: ObservableObject {
         } else if let source = sources.first(where: { $0.id == selectedSourceID }) {
             selectSource(source)
         }
+    }
+
+    private func loadAllForumTopics(
+        for source: TelegramSource,
+        completion: @escaping ([TelegramTopic]) -> Void
+    ) {
+        var collected: [Int: TelegramTopic] = [:]
+        func loadPage(offsetDate: Int, offsetMessageID: Int64, offsetTopicID: Int) {
+            send([
+                "@type": "getForumTopics",
+                "chat_id": source.id,
+                "query": "",
+                "offset_date": offsetDate,
+                "offset_message_id": offsetMessageID,
+                "offset_forum_topic_id": offsetTopicID,
+                "limit": 100
+            ]) { response in
+                guard response["@type"] as? String == "forumTopics" else {
+                    completion(Array(collected.values))
+                    return
+                }
+                let page = response["topics"] as? [[String: Any]] ?? []
+                for item in page {
+                    guard let info = item["info"] as? [String: Any],
+                          let id = (info["forum_topic_id"] as? NSNumber)?.intValue,
+                          let name = info["name"] as? String else { continue }
+                    collected[id] = TelegramTopic(
+                        id: id,
+                        name: name,
+                        isGeneral: info["is_general"] as? Bool ?? false
+                    )
+                }
+                guard page.count == 100,
+                      let last = page.last,
+                      let info = last["info"] as? [String: Any],
+                      let lastTopicID = (info["forum_topic_id"] as? NSNumber)?.intValue,
+                      let lastMessage = last["last_message"] as? [String: Any],
+                      let lastMessageID = (lastMessage["id"] as? NSNumber)?.int64Value,
+                      let lastMessageDate = (lastMessage["date"] as? NSNumber)?.intValue else {
+                    completion(Array(collected.values))
+                    return
+                }
+                loadPage(
+                    offsetDate: lastMessageDate,
+                    offsetMessageID: lastMessageID,
+                    offsetTopicID: lastTopicID
+                )
+            }
+        }
+        loadPage(offsetDate: 0, offsetMessageID: 0, offsetTopicID: 0)
     }
 
     private func loadLectures(for source: TelegramSource, topic: TelegramTopic) {
