@@ -405,6 +405,10 @@ private struct ShortcutSheet: View {
                 )
             } else if title == "Bookmarks" {
                 BookmarksLibraryView()
+            } else if title == "Study Planner" {
+                StudyPlannerView()
+            } else if title == "Rapid Revision" {
+                RevisionQueueView()
             } else {
                 VStack(spacing: 14) {
                     Image(systemName: symbol).font(.system(size: 30)).foregroundStyle(MedVaultTheme.accent)
