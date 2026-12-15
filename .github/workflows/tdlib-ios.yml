@@ -1,0 +1,80 @@
+name: Build TDLib iOS XCFramework
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - ios
+    paths:
+      - ".github/workflows/tdlib-ios.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: medvault-tdlib-ios-c8828d50
+  cancel-in-progress: false
+
+jobs:
+  build-tdlib-ios:
+    runs-on: macos-15
+    timeout-minutes: 360
+    env:
+      TD_LIB_COMMIT: c8828d50f5eac2fc7089ce1089d7ce9095c61b5e
+    steps:
+      - name: Install build dependencies
+        run: brew install gperf cmake coreutils
+
+      - name: Checkout pinned official TDLib
+        run: |
+          git clone https://github.com/tdlib/td.git tdlib-source
+          git -C tdlib-source checkout "$TD_LIB_COMMIT"
+
+      - name: Generate TDLib source files
+        working-directory: tdlib-source
+        run: |
+          mkdir native-build
+          cd native-build
+          cmake -DTD_GENERATE_SOURCE_FILES=ON ..
+          cmake --build . --parallel 3
+
+      - name: Build OpenSSL for iOS device and simulator
+        working-directory: tdlib-source/example/ios
+        run: |
+          perl -0pi -e 's/platforms="macOS iOS watchOS tvOS visionOS"/platforms="iOS"/' build-openssl.sh
+          ./build-openssl.sh
+
+      - name: Build TDLib iOS device and simulator libraries
+        working-directory: tdlib-source/example/ios
+        run: |
+          perl -0pi -e 's/platforms="macOS iOS watchOS tvOS visionOS"/platforms="iOS"/' build.sh
+          ./build.sh
+
+      - name: Repackage XCFramework with public headers
+        working-directory: tdlib-source/example/ios
+        run: |
+          rm -rf tdjson/libtdjson.xcframework
+          xcodebuild -create-xcframework \
+            -library build/install-iOS/lib/libtdjson.dylib \
+            -headers build/install-iOS/include \
+            -library build/install-iOS-simulator/lib/libtdjson.dylib \
+            -headers build/install-iOS-simulator/include \
+            -output tdjson/libtdjson.xcframework
+          test -d tdjson/libtdjson.xcframework
+          test -s build/install-iOS/include/td/telegram/td_json_client.h
+          mkdir -p "$GITHUB_WORKSPACE/tdlib-ios-package"
+          cp -R tdjson/libtdjson.xcframework "$GITHUB_WORKSPACE/tdlib-ios-package/"
+          cp build/install-iOS/include/td/telegram/td_json_client.h "$GITHUB_WORKSPACE/tdlib-ios-package/"
+          ditto -c -k --sequesterRsrc --keepParent "$GITHUB_WORKSPACE/tdlib-ios-package" "$GITHUB_WORKSPACE/tdlib-ios-xcframework.zip"
+          shasum -a 256 "$GITHUB_WORKSPACE/tdlib-ios-xcframework.zip" > "$GITHUB_WORKSPACE/tdlib-ios-xcframework.zip.sha256"
+          cat "$GITHUB_WORKSPACE/tdlib-ios-xcframework.zip.sha256"
+
+      - name: Upload TDLib iOS XCFramework
+        uses: actions/upload-artifact@v4
+        with:
+          name: TDLib-iOS-c8828d50
+          path: |
+            tdlib-ios-xcframework.zip
+            tdlib-ios-xcframework.zip.sha256
+          if-no-files-found: error
+          retention-days: 30
