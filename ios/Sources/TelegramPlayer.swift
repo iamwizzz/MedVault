@@ -103,6 +103,7 @@ struct TelegramPlayerView: View {
     @State private var player: AVPlayer?
     @State private var resourceLoader: TelegramResourceLoader?
     @State private var timeObserver: Any?
+    @State private var completionObserver: NSObjectProtocol?
     @State private var activeLecture: TelegramLectureItem?
     @State private var isResolvingLecture = false
 
@@ -167,6 +168,13 @@ struct TelegramPlayerView: View {
             let item = AVPlayerItem(asset: asset)
             let newPlayer = AVPlayer(playerItem: item)
             newPlayer.automaticallyWaitsToMinimizeStalling = true
+            completionObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime,
+                object: item,
+                queue: .main
+            ) { _ in
+                UserDefaults.standard.removeObject(forKey: progressKey)
+            }
             resourceLoader = loader
             player = newPlayer
             isResolvingLecture = false
@@ -195,6 +203,8 @@ struct TelegramPlayerView: View {
             if let timeObserver { player.removeTimeObserver(timeObserver) }
         }
         timeObserver = nil
+        if let completionObserver { NotificationCenter.default.removeObserver(completionObserver) }
+        completionObserver = nil
         player = nil
         resourceLoader = nil
     }
