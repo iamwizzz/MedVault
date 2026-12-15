@@ -7,7 +7,7 @@ struct TelegramOfflinePlayerView: View {
     @State private var player: AVPlayer?
     @State private var timeObserver: Any?
 
-    private var progressKey: String { "medvault.progress.\\(lecture.id)" }
+    private var progressKey: String { "medvault.progress.\(lecture.id)" }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
