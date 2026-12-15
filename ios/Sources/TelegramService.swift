@@ -457,6 +457,7 @@ final class TelegramService: ObservableObject {
             }
             guard response["@type"] as? String == "file",
                   let local = response["local"] as? [String: Any],
+                  local["is_downloading_completed"] as? Bool == true,
                   let sourcePath = local["path"] as? String,
                   FileManager.default.fileExists(atPath: sourcePath) else {
                 completion(.failure(NSError(domain: "MedVault.Offline", code: 3, userInfo: [
@@ -572,6 +573,7 @@ final class TelegramService: ObservableObject {
             }
             guard response["@type"] as? String == "file",
                   let local = response["local"] as? [String: Any],
+                  local["is_downloading_completed"] as? Bool == true,
                   let sourcePath = local["path"] as? String,
                   FileManager.default.fileExists(atPath: sourcePath) else {
                 completion(.failure(NSError(domain: "MedVault.PDF", code: 3, userInfo: [
