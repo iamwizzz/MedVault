@@ -35,6 +35,8 @@ struct TelegramOfflinePlayerView: View {
         }
         .onAppear {
             guard player == nil else { return }
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [])
+            try? AVAudioSession.sharedInstance().setActive(true)
             let localPlayer = AVPlayer(url: URL(fileURLWithPath: lecture.localPath))
             player = localPlayer
             completionObserver = NotificationCenter.default.addObserver(
