@@ -4,6 +4,7 @@ import UIKit
 
 struct TelegramDocumentLibraryView: View {
     @EnvironmentObject private var telegram: TelegramService
+    @EnvironmentObject private var library: MedVaultLibrary
     let onSettings: () -> Void
     @State private var searchText = ""
     @State private var selectedPDF: TelegramOfflinePDF?
@@ -60,11 +61,13 @@ struct TelegramDocumentLibraryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(MedVaultTheme.background)
         .onAppear {
+            telegram.setLibraryContext(role: .qbank, edition: library.selectedEdition)
             telegram.start()
             if telegram.state == .ready { telegram.loadPDFDocuments() }
         }
-        .onChange(of: telegram.selectedSourceID) { _ in telegram.loadPDFDocuments() }
-        .onChange(of: telegram.selectedTopicID) { _ in telegram.loadPDFDocuments() }
+        .onChange(of: library.selectedEdition) { edition in
+            telegram.setLibraryContext(role: .qbank, edition: edition)
+        }
         .fullScreenCover(item: $selectedPDF) { pdf in
             TelegramPDFReaderView(document: pdf)
         }
