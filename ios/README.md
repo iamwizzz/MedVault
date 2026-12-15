@@ -15,6 +15,8 @@ Native SwiftUI client for the existing MedVault Android product. The iOS client 
 - Native AVPlayerViewController controls, Picture-in-Picture and playback-position persistence.
 - Offline video downloads, local playback, saved PDF downloads and native PDFKit reader.
 - Separate source roles for Videos, QBank and Notes across M/P/U editions.
+- Persistent local bookmarks and recently watched lecture history.
+- Lightweight local Study Planner task list and Rapid Revision queue.
 
 ## Build without a Mac
 
@@ -30,8 +32,8 @@ The app reads these from its generated Info.plist. Do not commit the credentials
 ## Current limitations
 
 - Telegram downloads are initiated while the app is active; robust background download continuation still needs a BGProcessingTask/background execution design.
-- Playlist autoplay, bookmark persistence, planner and rapid-revision screens remain to be ported.
-- Cross-device playback progress sync is not implemented; resume progress is currently local to each device.
+- Advanced planner modules (calendar sessions, subject/topic hierarchy, exams and insights) remain to be ported.
+- Playlist autoplay and cross-device playback progress sync are not implemented; resume progress is currently local to each device.
 - The first TDLib iOS build is intentionally expensive. Subsequent GitHub Actions builds restore the XCFramework from cache.
 
 ## Build workflow
