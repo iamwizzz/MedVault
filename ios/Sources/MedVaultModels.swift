@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 struct Lecture: Identifiable, Hashable {
     let id: String
@@ -21,11 +22,17 @@ final class MedVaultLibrary: ObservableObject {
     @Published var recentLectures: [Lecture] = []
     @Published var isTelegramConnected = false
     @Published var statusMessage = "Telegram connection will be configured in the next integration step."
+    @Published var selectedEdition: String {
+        didSet { UserDefaults.standard.set(selectedEdition, forKey: "medvault.selectedEdition") }
+    }
+
+    init() {
+        selectedEdition = UserDefaults.standard.string(forKey: "medvault.selectedEdition") ?? "M"
+    }
 
     func connectTelegram() {
-        // Native TDLib iOS bridge is intentionally isolated behind this entry point.
-        // The Android implementation uses TDLib's Android JNI package; that binary
-        // cannot be linked into iOS. A TDLib iOS XCFramework must be built first.
+        // Native TDLib iOS bridge is isolated behind this entry point.
+        // Android's TDLib JNI binary cannot be linked into iOS.
         statusMessage = "Telegram iOS engine is not linked yet."
     }
 
