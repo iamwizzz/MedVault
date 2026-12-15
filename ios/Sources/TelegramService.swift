@@ -212,7 +212,7 @@ final class TelegramService: ObservableObject {
             while flag.value {
                 guard let response = td_json_client_receive(handle.pointer, 0.8) else { continue }
                 let json = String(cString: response)
-                Task { @MainActor [weak self] in self?.consume(json) }
+                DispatchQueue.main.async { [weak self] in self?.consume(json) }
             }
             td_json_client_destroy(handle.pointer)
         }
