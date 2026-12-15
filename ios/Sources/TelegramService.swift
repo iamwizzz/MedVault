@@ -48,6 +48,16 @@ private final class LockedFlag: @unchecked Sendable {
     }
 }
 
+struct TelegramOfflineLecture: Identifiable, Codable, Hashable {
+    let id: String
+    let title: String
+    let fileName: String
+    let localPath: String
+    let durationSeconds: Int
+    let fileSize: Int64
+    let downloadedAt: Date
+}
+
 @MainActor
 final class TelegramService: ObservableObject {
     enum State: Equatable {
@@ -79,6 +89,8 @@ final class TelegramService: ObservableObject {
     @Published private(set) var selectedSourceID: Int64?
     @Published private(set) var selectedTopicID: Int?
     @Published private(set) var isLoadingLibrary = false
+    @Published private(set) var offlineLectures: [TelegramOfflineLecture] = []
+    @Published private(set) var downloadingLectureID: String?
 
     private var client: TDLibClientHandle?
     private let receiveQueue = DispatchQueue(label: "com.medvault.telegram.receive")
@@ -91,6 +103,10 @@ final class TelegramService: ObservableObject {
         selectedSourceID = UserDefaults.standard.object(forKey: "medvault.telegram.source") as? Int64
         if UserDefaults.standard.object(forKey: "medvault.telegram.topic") != nil {
             selectedTopicID = UserDefaults.standard.integer(forKey: "medvault.telegram.topic")
+        }
+        if let data = UserDefaults.standard.data(forKey: "medvault.offline.lectures"),
+           let saved = try? JSONDecoder().decode([TelegramOfflineLecture].self, from: data) {
+            offlineLectures = saved.filter { FileManager.default.fileExists(atPath: $0.localPath) }
         }
     }
 
@@ -331,6 +347,91 @@ final class TelegramService: ObservableObject {
                 Self.parseLecture($0, chatID: source.id, topicID: topic.id)
             }.sorted { $0.messageID < $1.messageID }
         }
+    }
+
+    func downloadLecture(
+        _ lecture: TelegramLectureItem,
+        completion: @escaping (Result<TelegramOfflineLecture, Error>) -> Void
+    ) {
+        if let existing = offlineLectures.first(where: { $0.id == lecture.id }),
+           FileManager.default.fileExists(atPath: existing.localPath) {
+            completion(.success(existing))
+            return
+        }
+        guard state == .ready else {
+            completion(.failure(NSError(domain: "MedVault.Offline", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Connect Telegram before downloading lectures."
+            ])))
+            return
+        }
+        downloadingLectureID = lecture.id
+        send([
+            "@type": "downloadFile",
+            "file_id": Int(lecture.fileID),
+            "priority": 32,
+            "offset": 0,
+            "limit": 0,
+            "synchronous": true
+        ]) { [weak self] response in
+            guard let self else { return }
+            self.downloadingLectureID = nil
+            if response["@type"] as? String == "error" {
+                completion(.failure(NSError(domain: "MedVault.Offline", code: 2, userInfo: [
+                    NSLocalizedDescriptionKey: response["message"] as? String ?? "Telegram download failed."
+                ])))
+                return
+            }
+            guard response["@type"] as? String == "file",
+                  let local = response["local"] as? [String: Any],
+                  let sourcePath = local["path"] as? String,
+                  FileManager.default.fileExists(atPath: sourcePath) else {
+                completion(.failure(NSError(domain: "MedVault.Offline", code: 3, userInfo: [
+                    NSLocalizedDescriptionKey: "Telegram did not return a completed local file."
+                ])))
+                return
+            }
+            do {
+                let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                    .appendingPathComponent("MedVault/Offline", isDirectory: true)
+                try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+                let safeName = lecture.fileName.replacingOccurrences(
+                    of: "[\\\\/:*?\"<>|]",
+                    with: "_",
+                    options: .regularExpression
+                )
+                let target = documents.appendingPathComponent("\\(lecture.chatID)_\\(lecture.messageID)_\\(safeName)")
+                if FileManager.default.fileExists(atPath: target.path) {
+                    try FileManager.default.removeItem(at: target)
+                }
+                try FileManager.default.copyItem(at: URL(fileURLWithPath: sourcePath), to: target)
+                let saved = TelegramOfflineLecture(
+                    id: lecture.id,
+                    title: lecture.title,
+                    fileName: lecture.fileName,
+                    localPath: target.path,
+                    durationSeconds: lecture.durationSeconds,
+                    fileSize: (try? target.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? lecture.fileSize,
+                    downloadedAt: Date()
+                )
+                self.offlineLectures.removeAll { $0.id == saved.id }
+                self.offlineLectures.insert(saved, at: 0)
+                self.persistOfflineLectures()
+                completion(.success(saved))
+            } catch {
+                completion(.failure(error))
+            }
+        }
+    }
+
+    func deleteOfflineLecture(_ lecture: TelegramOfflineLecture) {
+        try? FileManager.default.removeItem(atPath: lecture.localPath)
+        offlineLectures.removeAll { $0.id == lecture.id }
+        persistOfflineLectures()
+    }
+
+    private func persistOfflineLectures() {
+        guard let data = try? JSONEncoder().encode(offlineLectures) else { return }
+        UserDefaults.standard.set(data, forKey: "medvault.offline.lectures")
     }
 
     func downloadRange(
