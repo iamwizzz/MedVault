@@ -39,7 +39,7 @@ struct MedVaultRootView: View {
                 case .qbank:
                     LibraryView(title: "QBank", subtitle: "Question bank", icon: "square.stack.3d.up")
                 case .offline:
-                    LibraryView(title: "Offline", subtitle: "Saved for offline study", icon: "arrow.down.circle")
+                    OfflineLibraryView()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -721,6 +721,133 @@ private struct TelegramLectureLibraryView: View {
                     .padding(.bottom, 100)
                 }
             }
+        }
+    }
+}
+
+
+private struct OfflineLibraryView: View {
+    @EnvironmentObject private var telegram: TelegramService
+    @State private var selectedLecture: TelegramOfflineLecture?
+    @State private var pendingDelete: TelegramOfflineLecture?
+    @State private var showDeleteConfirmation = false
+
+    private var storageUsed: Int64 {
+        telegram.offlineLectures.reduce(0) { $0 + $1.fileSize }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Offline")
+                        .font(.system(size: 28, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                    Text("YOUR SAVED LECTURES")
+                        .font(.system(size: 10, weight: .bold))
+                        .tracking(1.3)
+                        .foregroundStyle(MedVaultTheme.secondaryText)
+                }
+                Spacer()
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 25))
+                    .foregroundStyle(MedVaultTheme.accent)
+            }
+            .padding(.top, 12)
+
+            LiquidCard(tint: MedVaultTheme.accent) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Offline storage")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(MedVaultTheme.secondaryText)
+                        Text(ByteCountFormatter.string(fromByteCount: storageUsed, countStyle: .file))
+                            .font(.system(size: 22, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                    }
+                    Spacer()
+                    Text("\(telegram.offlineLectures.count) saved")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(MedVaultTheme.accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(MedVaultTheme.accent.opacity(0.12), in: Capsule())
+                }
+            }
+
+            if telegram.offlineLectures.isEmpty {
+                Spacer()
+                LiquidCard(tint: MedVaultTheme.secondaryText) {
+                    VStack(spacing: 10) {
+                        Image(systemName: "tray").font(.system(size: 30, weight: .light)).foregroundStyle(MedVaultTheme.secondaryText)
+                        Text("No offline lectures")
+                            .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                        Text("Save lectures from the library to watch them without an internet connection.")
+                            .font(.system(size: 12)).foregroundStyle(MedVaultTheme.secondaryText).multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 9) {
+                        ForEach(telegram.offlineLectures) { lecture in
+                            HStack(spacing: 10) {
+                                Button { selectedLecture = lecture } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "play.fill")
+                                            .font(.system(size: 13, weight: .bold))
+                                            .foregroundStyle(MedVaultTheme.accent)
+                                            .frame(width: 38, height: 38)
+                                            .background(MedVaultTheme.accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 11))
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(lecture.title)
+                                                .font(.system(size: 13, weight: .semibold))
+                                                .foregroundStyle(.white)
+                                                .lineLimit(2)
+                                            Text("\(ByteCountFormatter.string(fromByteCount: lecture.fileSize, countStyle: .file)) · \(lecture.downloadedAt.formatted(date: .abbreviated, time: .omitted))")
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(MedVaultTheme.secondaryText)
+                                        }
+                                        Spacer(minLength: 0)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    pendingDelete = lecture
+                                    showDeleteConfirmation = true
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(.red.opacity(0.85))
+                                        .frame(width: 34, height: 34)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(11)
+                            .background(MedVaultTheme.surface.opacity(0.85), in: RoundedRectangle(cornerRadius: 15))
+                            .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(.white.opacity(0.06)))
+                        }
+                    }
+                    .padding(.bottom, 100)
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(MedVaultTheme.background)
+        .fullScreenCover(item: $selectedLecture) { lecture in
+            TelegramOfflinePlayerView(lecture: lecture)
+        }
+        .alert("Delete offline lecture?", isPresented: $showDeleteConfirmation) {
+            Button("Delete", role: .destructive) {
+                if let pendingDelete { telegram.deleteOfflineLecture(pendingDelete) }
+                pendingDelete = nil
+            }
+            Button("Cancel", role: .cancel) { pendingDelete = nil }
+        } message: {
+            Text("This removes the saved copy from this device. The Telegram source remains unchanged.")
         }
     }
 }
