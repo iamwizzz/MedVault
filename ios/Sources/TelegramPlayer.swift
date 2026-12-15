@@ -169,6 +169,13 @@ struct TelegramPlayerView: View {
             asset.resourceLoader.setDelegate(loader, queue: loader.delegateQueue)
 
             let item = AVPlayerItem(asset: asset)
+            let titleMetadata = AVMutableMetadataItem()
+            titleMetadata.identifier = .commonIdentifierTitle
+            titleMetadata.value = resolved.title as NSString
+            let albumMetadata = AVMutableMetadataItem()
+            albumMetadata.identifier = .commonIdentifierAlbumName
+            albumMetadata.value = "MedVault" as NSString
+            item.externalMetadata = [titleMetadata, albumMetadata]
             let newPlayer = AVPlayer(playerItem: item)
             newPlayer.automaticallyWaitsToMinimizeStalling = true
             completionObserver = NotificationCenter.default.addObserver(
@@ -225,6 +232,7 @@ struct TelegramPlayerController: UIViewControllerRepresentable {
         let controller = AVPlayerViewController()
         controller.player = player
         controller.showsPlaybackControls = true
+        controller.updatesNowPlayingInfoCenter = true
         controller.speeds = [0.75, 1.0, 1.25, 1.5, 2.0].map { rate in
             AVPlaybackSpeed(rate: Float(rate), localizedName: String(format: "%.2gx", rate))
         }
