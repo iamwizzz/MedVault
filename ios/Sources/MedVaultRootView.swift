@@ -371,6 +371,8 @@ private struct ShortcutSheet: View {
                     role: .notes,
                     title: "Notes Vault"
                 )
+            } else if title == "Bookmarks" {
+                BookmarksLibraryView()
             } else {
                 VStack(spacing: 14) {
                     Image(systemName: symbol).font(.system(size: 30)).foregroundStyle(MedVaultTheme.accent)
@@ -384,6 +386,95 @@ private struct ShortcutSheet: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(MedVaultTheme.background.ignoresSafeArea())
             }
+        }
+    }
+}
+
+private struct BookmarksLibraryView: View {
+    @EnvironmentObject private var telegram: TelegramService
+    @State private var selectedLecture: TelegramLectureItem?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Bookmarks")
+                        .font(.system(size: 27, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                    Text("YOUR SAVED LECTURES")
+                        .font(.system(size: 10, weight: .bold))
+                        .tracking(1.2)
+                        .foregroundStyle(MedVaultTheme.secondaryText)
+                }
+                Spacer()
+                Image(systemName: "bookmark.fill")
+                    .font(.system(size: 22))
+                    .foregroundStyle(MedVaultTheme.violet)
+            }
+            .padding(.top, 16)
+
+            if telegram.bookmarkedLectures.isEmpty {
+                Spacer()
+                LiquidCard(tint: MedVaultTheme.violet) {
+                    VStack(spacing: 9) {
+                        Image(systemName: "bookmark").font(.system(size: 28)).foregroundStyle(MedVaultTheme.violet)
+                        Text("No bookmarks yet")
+                            .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                        Text("Bookmark lectures from the player to keep them here.")
+                            .font(.system(size: 12)).foregroundStyle(MedVaultTheme.secondaryText).multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 9) {
+                        ForEach(telegram.bookmarkedLectures) { lecture in
+                            HStack(spacing: 10) {
+                                Button { selectedLecture = lecture } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "play.fill")
+                                            .font(.system(size: 13, weight: .bold))
+                                            .foregroundStyle(MedVaultTheme.accent)
+                                            .frame(width: 38, height: 38)
+                                            .background(MedVaultTheme.accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 11))
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(lecture.title)
+                                                .font(.system(size: 13, weight: .semibold))
+                                                .foregroundStyle(.white)
+                                                .lineLimit(2)
+                                            Text(lecture.durationLabel)
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(MedVaultTheme.secondaryText)
+                                        }
+                                        Spacer(minLength: 0)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+
+                                Button { telegram.toggleBookmark(lecture) } label: {
+                                    Image(systemName: "bookmark.slash")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(MedVaultTheme.secondaryText)
+                                        .frame(width: 34, height: 34)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(11)
+                            .background(MedVaultTheme.surface.opacity(0.85), in: RoundedRectangle(cornerRadius: 15))
+                            .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(.white.opacity(0.06)))
+                        }
+                    }
+                    .padding(.bottom, 100)
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(MedVaultTheme.background)
+        .fullScreenCover(item: $selectedLecture) { lecture in
+            TelegramPlayerView(lecture: lecture)
+                .environmentObject(telegram)
         }
     }
 }
