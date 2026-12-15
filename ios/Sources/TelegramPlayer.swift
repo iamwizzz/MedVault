@@ -106,6 +106,7 @@ struct TelegramPlayerView: View {
     @State private var completionObserver: NSObjectProtocol?
     @State private var activeLecture: TelegramLectureItem?
     @State private var isResolvingLecture = false
+    @State private var hasFinished = false
 
     private var progressKey: String { "medvault.progress.\(lecture.id)" }
 
@@ -173,6 +174,7 @@ struct TelegramPlayerView: View {
                 object: item,
                 queue: .main
             ) { _ in
+                hasFinished = true
                 UserDefaults.standard.removeObject(forKey: progressKey)
             }
             resourceLoader = loader
@@ -198,7 +200,11 @@ struct TelegramPlayerView: View {
     private func stopPlayer() {
         if let player {
             let current = player.currentTime().seconds
-            if current.isFinite { UserDefaults.standard.set(current, forKey: progressKey) }
+            if hasFinished {
+                UserDefaults.standard.removeObject(forKey: progressKey)
+            } else if current.isFinite {
+                UserDefaults.standard.set(current, forKey: progressKey)
+            }
             player.pause()
             if let timeObserver { player.removeTimeObserver(timeObserver) }
         }
