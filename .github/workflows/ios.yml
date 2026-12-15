@@ -99,6 +99,15 @@ jobs:
           cp -R tdlib-cache/libtdjson.xcframework ios/Vendor/
           cp -R tdlib-cache/TDLibHeaders ios/Vendor/
 
+      - name: Save TDLib cache before Swift compilation
+        if: steps.tdlib-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            tdlib-cache/libtdjson.xcframework
+            tdlib-cache/TDLibHeaders
+          key: tdlib-ios-${{ runner.os }}-c8828d50-v1
+
       - name: Install XcodeGen
         run: |
           brew install xcodegen
