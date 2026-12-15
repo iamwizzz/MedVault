@@ -155,7 +155,11 @@ final class TelegramService: ObservableObject {
 
     func setLibraryContext(role: TelegramLibraryRole, edition: String) {
         let normalizedEdition = edition.uppercased()
-        guard activeRole != role || activeEdition != normalizedEdition else { return }
+        let contextChanged = activeRole != role || activeEdition != normalizedEdition
+        if !contextChanged {
+            if state == .ready { refreshLibrary() }
+            return
+        }
         activeRole = role
         activeEdition = normalizedEdition
         selectedSourceID = UserDefaults.standard.object(forKey: Self.sourceKey(role: role, edition: normalizedEdition)) as? Int64
@@ -163,12 +167,7 @@ final class TelegramService: ObservableObject {
         topics = []
         lectures = []
         pdfDocuments = []
-        guard state == .ready else { return }
-        if sources.isEmpty {
-            discoverSources()
-        } else if let source = sources.first(where: { $0.id == selectedSourceID }) {
-            selectSource(source)
-        }
+        if state == .ready { refreshLibrary() }
     }
 
     private static func sourceKey(role: TelegramLibraryRole, edition: String) -> String {
