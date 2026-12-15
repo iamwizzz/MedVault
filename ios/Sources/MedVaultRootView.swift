@@ -759,11 +759,18 @@ private struct TelegramLectureLibraryView: View {
 private struct OfflineLibraryView: View {
     @EnvironmentObject private var telegram: TelegramService
     @State private var selectedLecture: TelegramOfflineLecture?
-    @State private var pendingDelete: TelegramOfflineLecture?
+    @State private var selectedPDF: TelegramOfflinePDF?
+    @State private var pendingDeleteLecture: TelegramOfflineLecture?
+    @State private var pendingDeletePDF: TelegramOfflinePDF?
     @State private var showDeleteConfirmation = false
 
     private var storageUsed: Int64 {
-        telegram.offlineLectures.reduce(0) { $0 + $1.fileSize }
+        telegram.offlineLectures.reduce(0) { $0 + $1.fileSize } +
+        telegram.offlinePDFs.reduce(0) { $0 + $1.fileSize }
+    }
+
+    private var savedCount: Int {
+        telegram.offlineLectures.count + telegram.offlinePDFs.count
     }
 
     var body: some View {
@@ -773,7 +780,7 @@ private struct OfflineLibraryView: View {
                     Text("Offline")
                         .font(.system(size: 28, weight: .bold, design: .rounded))
                         .foregroundStyle(.white)
-                    Text("YOUR SAVED LECTURES")
+                    Text("YOUR SAVED MATERIAL")
                         .font(.system(size: 10, weight: .bold))
                         .tracking(1.3)
                         .foregroundStyle(MedVaultTheme.secondaryText)
@@ -796,7 +803,7 @@ private struct OfflineLibraryView: View {
                             .foregroundStyle(.white)
                     }
                     Spacer()
-                    Text("\(telegram.offlineLectures.count) saved")
+                    Text("\(savedCount) saved")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(MedVaultTheme.accent)
                         .padding(.horizontal, 10)
@@ -805,14 +812,14 @@ private struct OfflineLibraryView: View {
                 }
             }
 
-            if telegram.offlineLectures.isEmpty {
+            if savedCount == 0 {
                 Spacer()
                 LiquidCard(tint: MedVaultTheme.secondaryText) {
                     VStack(spacing: 10) {
                         Image(systemName: "tray").font(.system(size: 30, weight: .light)).foregroundStyle(MedVaultTheme.secondaryText)
-                        Text("No offline lectures")
+                        Text("Nothing saved offline")
                             .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
-                        Text("Save lectures from the library to watch them without an internet connection.")
+                        Text("Save lectures and PDFs from the library to access them without an internet connection.")
                             .font(.system(size: 12)).foregroundStyle(MedVaultTheme.secondaryText).multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity)
@@ -820,44 +827,69 @@ private struct OfflineLibraryView: View {
                 Spacer()
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 9) {
-                        ForEach(telegram.offlineLectures) { lecture in
-                            HStack(spacing: 10) {
-                                Button { selectedLecture = lecture } label: {
-                                    HStack(spacing: 10) {
-                                        Image(systemName: "play.fill")
-                                            .font(.system(size: 13, weight: .bold))
-                                            .foregroundStyle(MedVaultTheme.accent)
-                                            .frame(width: 38, height: 38)
-                                            .background(MedVaultTheme.accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 11))
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text(lecture.title)
-                                                .font(.system(size: 13, weight: .semibold))
-                                                .foregroundStyle(.white)
-                                                .lineLimit(2)
-                                            Text("\(ByteCountFormatter.string(fromByteCount: lecture.fileSize, countStyle: .file)) · \(lecture.downloadedAt.formatted(date: .abbreviated, time: .omitted))")
-                                                .font(.system(size: 10))
-                                                .foregroundStyle(MedVaultTheme.secondaryText)
+                    LazyVStack(alignment: .leading, spacing: 9) {
+                        if !telegram.offlineLectures.isEmpty {
+                            sectionTitle("VIDEO LECTURES")
+                            ForEach(telegram.offlineLectures) { lecture in
+                                HStack(spacing: 10) {
+                                    Button { selectedLecture = lecture } label: {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: "play.fill")
+                                                .font(.system(size: 13, weight: .bold))
+                                                .foregroundStyle(MedVaultTheme.accent)
+                                                .frame(width: 38, height: 38)
+                                                .background(MedVaultTheme.accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 11))
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                Text(lecture.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(2)
+                                                Text(ByteCountFormatter.string(fromByteCount: lecture.fileSize, countStyle: .file))
+                                                    .font(.system(size: 10)).foregroundStyle(MedVaultTheme.secondaryText)
+                                            }
+                                            Spacer(minLength: 0)
                                         }
-                                        Spacer(minLength: 0)
+                                    }
+                                    .buttonStyle(.plain)
+                                    deleteButton {
+                                        pendingDeleteLecture = lecture
+                                        pendingDeletePDF = nil
+                                        showDeleteConfirmation = true
                                     }
                                 }
-                                .buttonStyle(.plain)
-
-                                Button {
-                                    pendingDelete = lecture
-                                    showDeleteConfirmation = true
-                                } label: {
-                                    Image(systemName: "trash")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(.red.opacity(0.85))
-                                        .frame(width: 34, height: 34)
-                                }
-                                .buttonStyle(.plain)
+                                .padding(11)
+                                .background(MedVaultTheme.surface.opacity(0.85), in: RoundedRectangle(cornerRadius: 15))
+                                .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(.white.opacity(0.06)))
                             }
-                            .padding(11)
-                            .background(MedVaultTheme.surface.opacity(0.85), in: RoundedRectangle(cornerRadius: 15))
-                            .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(.white.opacity(0.06)))
+                        }
+
+                        if !telegram.offlinePDFs.isEmpty {
+                            sectionTitle("PDF DOCUMENTS")
+                            ForEach(telegram.offlinePDFs) { pdf in
+                                HStack(spacing: 10) {
+                                    Button { selectedPDF = pdf } label: {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: "doc.richtext.fill")
+                                                .font(.system(size: 17))
+                                                .foregroundStyle(MedVaultTheme.violet)
+                                                .frame(width: 38, height: 38)
+                                                .background(MedVaultTheme.violet.opacity(0.13), in: RoundedRectangle(cornerRadius: 11))
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                Text(pdf.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(2)
+                                                Text(ByteCountFormatter.string(fromByteCount: pdf.fileSize, countStyle: .file))
+                                                    .font(.system(size: 10)).foregroundStyle(MedVaultTheme.secondaryText)
+                                            }
+                                            Spacer(minLength: 0)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                    deleteButton {
+                                        pendingDeletePDF = pdf
+                                        pendingDeleteLecture = nil
+                                        showDeleteConfirmation = true
+                                    }
+                                }
+                                .padding(11)
+                                .background(MedVaultTheme.surface.opacity(0.85), in: RoundedRectangle(cornerRadius: 15))
+                                .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(.white.opacity(0.06)))
+                            }
                         }
                     }
                     .padding(.bottom, 100)
@@ -870,14 +902,40 @@ private struct OfflineLibraryView: View {
         .fullScreenCover(item: $selectedLecture) { lecture in
             TelegramOfflinePlayerView(lecture: lecture)
         }
-        .alert("Delete offline lecture?", isPresented: $showDeleteConfirmation) {
-            Button("Delete", role: .destructive) {
-                if let pendingDelete { telegram.deleteOfflineLecture(pendingDelete) }
-                pendingDelete = nil
-            }
-            Button("Cancel", role: .cancel) { pendingDelete = nil }
-        } message: {
-            Text("This removes the saved copy from this device. The Telegram source remains unchanged.")
+        .fullScreenCover(item: $selectedPDF) { pdf in
+            TelegramPDFReaderView(document: pdf)
         }
+        .alert("Delete saved item?", isPresented: $showDeleteConfirmation) {
+            Button("Delete", role: .destructive) {
+                if let pendingDeleteLecture { telegram.deleteOfflineLecture(pendingDeleteLecture) }
+                if let pendingDeletePDF { telegram.deleteOfflinePDF(pendingDeletePDF) }
+                pendingDeleteLecture = nil
+                pendingDeletePDF = nil
+            }
+            Button("Cancel", role: .cancel) {
+                pendingDeleteLecture = nil
+                pendingDeletePDF = nil
+            }
+        } message: {
+            Text("This removes only the local copy from this device.")
+        }
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 10, weight: .bold))
+            .tracking(1.2)
+            .foregroundStyle(MedVaultTheme.secondaryText)
+            .padding(.top, 7)
+    }
+
+    private func deleteButton(action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "trash")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.red.opacity(0.85))
+                .frame(width: 34, height: 34)
+        }
+        .buttonStyle(.plain)
     }
 }
