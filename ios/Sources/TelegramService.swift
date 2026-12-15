@@ -293,6 +293,7 @@ final class TelegramService: ObservableObject {
             selectedTopicID = 0
             UserDefaults.standard.set(0, forKey: "medvault.telegram.topic")
             loadLectures(for: source, topic: general)
+            loadPDFDocuments()
             return
         }
 
@@ -332,6 +333,7 @@ final class TelegramService: ObservableObject {
         selectedTopicID = topic.id
         UserDefaults.standard.set(topic.id, forKey: "medvault.telegram.topic")
         loadLectures(for: source, topic: topic)
+        loadPDFDocuments()
     }
 
     func refreshLibrary() {
@@ -436,7 +438,7 @@ final class TelegramService: ObservableObject {
                     fileName: lecture.fileName,
                     localPath: target.path,
                     durationSeconds: lecture.durationSeconds,
-                    fileSize: (try? target.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? lecture.fileSize,
+                    fileSize: Int64((try? target.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0),
                     downloadedAt: Date()
                 )
                 self.offlineLectures.removeAll { $0.id == saved.id }
