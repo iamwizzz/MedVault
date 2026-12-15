@@ -142,6 +142,7 @@ private struct ShortcutRoute: Identifiable {
 
 private struct HomeView: View {
     @EnvironmentObject private var library: MedVaultLibrary
+    @EnvironmentObject private var telegram: TelegramService
     let onOpenLectures: () -> Void
     let onOpenQBank: () -> Void
     let onShortcut: (String) -> Void
