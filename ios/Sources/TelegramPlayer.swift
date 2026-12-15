@@ -96,6 +96,7 @@ final class TelegramResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
 
 struct TelegramPlayerView: View {
     @EnvironmentObject private var telegram: TelegramService
+    @EnvironmentObject private var library: MedVaultLibrary
     @Environment(\.dismiss) private var dismiss
     let lecture: TelegramLectureItem
 
@@ -152,6 +153,7 @@ struct TelegramPlayerView: View {
 
     private func preparePlayer() {
         guard player == nil else { return }
+        library.recordLecture(lecture)
         let loader = TelegramResourceLoader(service: telegram, lecture: lecture)
         let asset = AVURLAsset(url: loader.assetURL)
         asset.resourceLoader.setDelegate(loader, queue: loader.delegateQueue)
