@@ -159,6 +159,8 @@ struct TelegramPlayerView: View {
     private func preparePlayer() {
         guard player == nil, !isResolvingLecture else { return }
         isResolvingLecture = true
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [])
+        try? AVAudioSession.sharedInstance().setActive(true)
         telegram.resolveLecture(lecture) { resolved in
             activeLecture = resolved
             library.recordLecture(resolved)
