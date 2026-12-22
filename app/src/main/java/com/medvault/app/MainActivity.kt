@@ -47,6 +47,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -175,7 +176,9 @@ class MainActivity : ComponentActivity() {
     private var selectedTelegramLecture by mutableStateOf<TelegramLecture?>(null)
     private var selectedPdfFile by mutableStateOf<File?>(null)
     private var selectedPdfTitle by mutableStateOf("Document")
+    private var selectedPdfInitialPage by mutableStateOf<Int?>(null)
     private var pdfReturnScreen by mutableStateOf("qbank")
+    private var pendingSeekOverrideMs: Long? = null
     private var screen by mutableStateOf("home")
     private var libraryLockReturnScreen by mutableStateOf("settings")
     private var playerReturnScreen by mutableStateOf("videos")
@@ -347,6 +350,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val liquidToastController = remember { LiquidToastController() }
+            androidx.compose.runtime.CompositionLocalProvider(LocalLiquidToast provides liquidToastController) {
             MaterialTheme(
                 colorScheme = darkColorScheme(
                     background = AppBg,
@@ -393,9 +398,25 @@ class MainActivity : ComponentActivity() {
                     onOpenNotes = { screen = "notes" },
                     onOpenBookmarks = { screen = "bookmarks" },
                     onOpenPlanner = { screen = "planner" },
+                    onOpenSpotlight = { screen = "spotlight" },
                     selectedPdfFile = selectedPdfFile,
                     selectedPdfTitle = selectedPdfTitle,
+                    selectedPdfInitialPage = selectedPdfInitialPage,
                     onOpenPdf = { file, title ->
+                        if (screen != "pdf_viewer") pdfReturnScreen = screen
+                        selectedPdfFile = file
+                        selectedPdfTitle = title
+                        selectedPdfInitialPage = null
+                        screen = "pdf_viewer"
+                    },
+                    onOpenPdfAtPage = { file, title, initialPage ->
+                        if (screen != "pdf_viewer") pdfReturnScreen = screen
+                        selectedPdfFile = file
+                        selectedPdfTitle = title
+                        selectedPdfInitialPage = initialPage
+                        screen = "pdf_viewer"
+                    },
+                    onOpenPdfExternal = { file, _ ->
                         try {
                             val uri = FileProvider.getUriForFile(this@MainActivity, "${BuildConfig.APPLICATION_ID}.fileprovider", file)
                             val viewIntent = Intent(Intent.ACTION_VIEW).apply {
@@ -404,14 +425,20 @@ class MainActivity : ComponentActivity() {
                             }
                             startActivity(Intent.createChooser(viewIntent, "Open PDF with"))
                         } catch (error: Exception) {
-                            Toast.makeText(this@MainActivity, "No compatible PDF viewer found: " + (error.message ?: "unknown error"), Toast.LENGTH_LONG).show()
+                            liquidToastController.show("No external PDF viewer found", LiquidToastKind.WARNING)
                         }
                     },
-                    onClosePdf = { selectedPdfFile = null; screen = pdfReturnScreen },
+                    onClosePdf = { selectedPdfFile = null; selectedPdfInitialPage = null; screen = pdfReturnScreen },
                     onOpenTelegram = { screen = "telegram" },
                     onOpenTelegramLibrary = { screen = "videos" },
                     onPlayTelegramLecture = { startTelegramVideo(it) },
                     onDownloadTelegramLecture = { enqueueTelegramDownload(it) },
+                    onMarkTelegramComplete = { lecture, completed -> markTelegramLectureComplete(lecture, completed) },
+                    onOpenLectureAt = { record, seekMs ->
+                        pendingSeekOverrideMs = seekMs
+                        reopenTelegramHistoryRecord(record)
+                    },
+                    onLocalImportChanged = { downloadedLectures = DownloadStore.getAll(this@MainActivity) },
                     onSettings = { screen = "settings" },
                     onGoogleSettings = { screen = "google_settings" },
                     onTelegramSettings = { screen = "telegram_settings" },
@@ -421,7 +448,7 @@ class MainActivity : ComponentActivity() {
                     fullscreen = fullscreen,
                     player = player,
                     miniPlayerVisible = miniPlayerVisible,
-                    onMinimizePlayer = { miniPlayerVisible = true; screen = playerReturnScreen },
+                    onMinimizePlayer = { saveCurrentProgress(); miniPlayerVisible = true; screen = playerReturnScreen },
                     onExpandMiniPlayer = { miniPlayerVisible = false; screen = "player" },
                     onCloseMiniPlayer = { saveCurrentProgress(); leavePlayer(); miniPlayerVisible = false },
                     history = (watchRecords.values + telegramWatchRecords.values).sortedByDescending { it.updatedAt },
@@ -672,7 +699,15 @@ class MainActivity : ComponentActivity() {
                 ) {
                     MedVaultBrandSplash()
                 }
+                LiquidGlassToastHost(
+                    controller = liquidToastController,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 92.dp)
+                        .navigationBarsPadding()
+                )
                 }
+            }
             }
         }
 
@@ -942,11 +977,17 @@ class MainActivity : ComponentActivity() {
 
     private fun retryDownload(work: WorkInfo) {
         if ("medvault_source_telegram" in work.tags) {
-            Toast.makeText(
-                this,
-                "Retry this Telegram download from its lecture listing.",
-                Toast.LENGTH_LONG
-            ).show()
+            val stableId = work.tags.firstOrNull { it.startsWith("medvault_telegram_id_") }
+                ?.removePrefix("medvault_telegram_id_")
+            if (!stableId.isNullOrBlank() && downloadRepository.resumeTelegram(stableId) != null) {
+                Toast.makeText(this, "Telegram download queued again.", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(
+                    this,
+                    "Retry this Telegram download from its lecture listing.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
             return
         }
 
@@ -1037,7 +1078,7 @@ class MainActivity : ComponentActivity() {
     private fun startOfflineVideo(
         lecture: DownloadedLecture
     ) {
-        if (lecture.source == "telegram") {
+        if (lecture.source == "telegram" || lecture.source == "local") {
             val telegramLecture = TelegramLecture(
                 stableId = lecture.fileId,
                 chatId = lecture.chatId,
@@ -1765,14 +1806,101 @@ class MainActivity : ComponentActivity() {
         newPlayer.playWhenReady = true
     }
 
+    private fun markTelegramLectureComplete(lecture: TelegramLecture, completed: Boolean) {
+        val currentDuration = player?.duration?.takeIf { it > 0L }
+            ?: (lecture.durationSeconds.toLong() * 1000L)
+        val existing = telegramWatchRecords[lecture.stableId]
+        val finalDuration = currentDuration.coerceAtLeast(existing?.durationMs ?: 0L).coerceAtLeast(1L)
+        val position = if (completed) finalDuration else (existing?.positionMs ?: 0L).coerceAtMost((finalDuration * 0.5f).toLong())
+        getSharedPreferences("telegram_playback_local", MODE_PRIVATE).edit()
+            .putLong(lecture.stableId, position)
+            .apply()
+        val record = WatchRecord(
+            fileId = lecture.stableId,
+            name = lecture.title,
+            positionMs = position,
+            durationMs = finalDuration,
+            updatedAt = System.currentTimeMillis(),
+            completed = completed,
+            accountId = "telegram-local"
+        )
+        telegramWatchRecords[lecture.stableId] = record
+        getSharedPreferences("telegram_watch_history", MODE_PRIVATE).edit()
+            .putString(
+                lecture.stableId,
+                JSONObject()
+                    .put("name", record.name)
+                    .put("positionMs", record.positionMs)
+                    .put("durationMs", record.durationMs)
+                    .put("updatedAt", record.updatedAt)
+                    .put("completed", record.completed)
+                    .toString()
+            )
+            .apply()
+        telegramProgressRevision++
+    }
+
+    private fun reopenTelegramHistoryRecord(record: WatchRecord) {
+        val parts = record.fileId.split(":", limit = 3)
+        val chatId = parts.getOrNull(0)?.toLongOrNull()
+        val topicId = parts.getOrNull(1)?.toIntOrNull()
+        val messageId = parts.getOrNull(2)?.toLongOrNull()
+        if (chatId == null || topicId == null || messageId == null) {
+            Toast.makeText(this, "This lecture's saved Telegram reference is invalid.", Toast.LENGTH_LONG).show()
+            return
+        }
+        lateinit var manager: TelegramAuthManager
+        val requestStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+        manager = TelegramAuthManager.getInstance(this) { state ->
+            when (state) {
+                is TelegramAuthManager.State.Ready -> {
+                    if (requestStarted.compareAndSet(false, true)) {
+                        manager.sendRequest(TdApi.GetMessage(chatId, messageId)) { result ->
+                            when (result) {
+                                is TdApi.Message -> {
+                                    val lecture = TelegramLecture.fromMessage(chatId, topicId, result)
+                                    runOnUiThread {
+                                        if (lecture != null) startTelegramVideo(lecture)
+                                        else Toast.makeText(this, "The saved message is no longer a playable lecture.", Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                                is TdApi.Error -> runOnUiThread {
+                                    TelegramTdLibGuard.recordErrorIfFloodWait(result)
+                                    Toast.makeText(this, "Could not reopen lecture: ${result.message}", Toast.LENGTH_LONG).show()
+                                }
+                                else -> runOnUiThread {
+                                    Toast.makeText(this, "Could not reopen this lecture.", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    }
+                }
+                is TelegramAuthManager.State.Failed -> runOnUiThread {
+                    Toast.makeText(this, "Telegram is unavailable: ${state.message}", Toast.LENGTH_LONG).show()
+                }
+                else -> Unit
+            }
+        }
+        manager.start()
+    }
+
     private fun startTelegramVideo(lecture: TelegramLecture) {
         saveCurrentProgress()
+        val auth = TelegramAuthManager.getInstance(this) { }
+        selectedTelegramLecture?.fileId?.let { prevId ->
+            if (prevId != lecture.fileId) TelegramTdLibGuard.releaseStream(auth, prevId)
+        }
         player?.release()
 
-        val resumePosition = getSharedPreferences("telegram_playback_local", MODE_PRIVATE)
+        val seekOverride = pendingSeekOverrideMs
+        pendingSeekOverrideMs = null
+        val resumePosition = seekOverride ?: getSharedPreferences("telegram_playback_local", MODE_PRIVATE)
             .getLong(lecture.stableId, 0L)
-        val auth = TelegramAuthManager.getInstance(this) { }
-        val offlineCopy = DownloadStore.find(this, lecture.stableId, "telegram")
+        val savedSpeed = getSharedPreferences("medvault_app_settings", MODE_PRIVATE)
+            .getFloat("playback_speed", 1f)
+            .coerceIn(0.5f, 2f)
+        val offlineCopy = (DownloadStore.find(this, lecture.stableId, "telegram")
+            ?: DownloadStore.find(this, lecture.stableId, "local"))
             ?.localPath?.let(::File)?.takeIf { it.isFile }
         val sourceFactory = TelegramRangeDataSource.Factory(auth, lecture.fileId, lecture.fileSizeBytes)
         val newPlayer = if (offlineCopy != null) {
@@ -1782,6 +1910,7 @@ class MainActivity : ComponentActivity() {
                 .setMediaSourceFactory(DefaultMediaSourceFactory(sourceFactory))
                 .build()
         }
+        newPlayer.setPlaybackSpeed(savedSpeed)
 
         player = newPlayer
         selectedTelegramLecture = lecture
@@ -1789,18 +1918,33 @@ class MainActivity : ComponentActivity() {
             id = lecture.stableId,
             name = lecture.title,
             mimeType = lecture.mimeType,
-            accountId = "telegram-local"
+            accountId = if (lecture.stableId.startsWith("local:")) "local" else "telegram-local"
         )
         if (screen != "player") playerReturnScreen = screen
         screen = "player"
+        miniPlayerVisible = false
 
         var resumeApplied = false
         newPlayer.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_READY && !resumeApplied && resumePosition > 0L) {
-                    newPlayer.seekTo(resumePosition)
+                    val dur = newPlayer.duration
+                    val target = if (dur > 0L && seekOverride == null && resumePosition >= (dur * 0.96f).toLong()) 0L else resumePosition
+                    if (target > 0L) newPlayer.seekTo(target)
                     resumeApplied = true
+                } else if (state == Player.STATE_ENDED) {
+                    saveCurrentProgress()
                 }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!isPlaying) saveCurrentProgress()
+            }
+
+            override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) {
+                getSharedPreferences("medvault_app_settings", MODE_PRIVATE).edit()
+                    .putFloat("playback_speed", playbackParameters.speed)
+                    .apply()
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
@@ -1823,6 +1967,11 @@ class MainActivity : ComponentActivity() {
 
     private fun leavePlayer() {
         saveCurrentProgress()
+        val prevFileId = selectedTelegramLecture?.fileId
+        if (prevFileId != null && prevFileId > 0) {
+            val auth = TelegramAuthManager.getInstance(this) { }
+            TelegramTdLibGuard.releaseStream(auth, prevFileId)
+        }
 
         selectedVideo = null
         selectedTelegramLecture = null
@@ -1960,9 +2109,17 @@ private fun MedVaultRoot(
     onCancelActiveDownload: (ActiveDownload) -> Unit,
     onPauseResumeActiveDownload: (ActiveDownload) -> Unit,
     onRetryDownload: (WorkInfo) -> Unit, onPlayOffline: (DownloadedLecture) -> Unit,
-    onDeleteOffline: (DownloadedLecture) -> Unit
+    onDeleteOffline: (DownloadedLecture) -> Unit,
+    onOpenSpotlight: () -> Unit = {},
+    selectedPdfInitialPage: Int? = null,
+    onOpenPdfAtPage: (File, String, Int?) -> Unit = { file, title, _ -> onOpenPdf(file, title) },
+    onOpenPdfExternal: (File, String) -> Unit = { _, _ -> },
+    onMarkTelegramComplete: (TelegramLecture, Boolean) -> Unit = { _, _ -> },
+    onOpenLectureAt: (WatchRecord, Long?) -> Unit = { rec, _ -> onHistoryFile(rec) },
+    onLocalImportChanged: () -> Unit = {}
 ) {
     val telegramLibraryState = remember { TelegramLibraryScreenState() }
+    val reducedMotion = rememberReducedMotion()
     var dockCompact by remember { mutableStateOf(false) }
     var dockScrollAccumulator by remember { mutableFloatStateOf(0f) }
     val dockScrollThreshold = with(LocalDensity.current) { 28.dp.toPx() }
@@ -1988,11 +2145,14 @@ private fun MedVaultRoot(
         dockScrollAccumulator = 0f
     }
     val qbankLibraryState = remember { TelegramDocumentLibraryState() }
+    val notesLibraryState = remember { TelegramDocumentLibraryState() }
+    val rapidRevisionState = remember { TelegramLibraryScreenState() }
     val mainTabs = setOf("home", "videos", "qbank", "offline", "settings")
     BackHandler(enabled = screen !in setOf("home", "videos") && !pipMode) {
         when (screen) {
             "player" -> onPlayerBack()
-            "settings", "telegram_settings", "telegram" -> onHome()
+            "pdf_viewer" -> onClosePdf()
+            "settings", "telegram_settings", "telegram", "spotlight" -> onHome()
             "study_sources" -> onLibraryLockBack()
             "library_lock" -> onLibraryLockBack()
             "drive" -> onFolderBack()
@@ -2018,7 +2178,7 @@ private fun MedVaultRoot(
             targetState = screen,
             modifier = Modifier.weight(1f).fillMaxWidth().padding(bottom = if (miniPlayerVisible && screen != "player") 68.dp else 0.dp).nestedScroll(dockScrollConnection),
             transitionSpec = {
-                if (initialState == "player" || targetState == "player") {
+                if (reducedMotion || initialState == "player" || targetState == "player" || initialState == "pdf_viewer" || targetState == "pdf_viewer") {
                     EnterTransition.None togetherWith ExitTransition.None
                 } else if (initialState in mainTabs && targetState in mainTabs) {
                     (fadeIn(animationSpec = tween(180)) +
@@ -2038,7 +2198,33 @@ private fun MedVaultRoot(
                     "home" -> MedVaultHomeScreen(onVideos = onOpenTelegramLibrary, onQBank = onOpenQBank,
                         onRapidRevision = onOpenRapidRevision, onNotes = onOpenNotes, onBookmarks = onOpenBookmarks, onPlanner = onOpenPlanner, onSettings = onSettings,
                         onHistory = onHistory, history = history.filter { it.accountId == "telegram-local" }, onResumeLecture = onHistoryFile,
-                        activeEdition = activeEdition, onEditionChange = onEditionChange)
+                        activeEdition = activeEdition, onEditionChange = onEditionChange, onSpotlight = onOpenSpotlight)
+                    "spotlight" -> MedVaultSpotlightScreen(
+                        history = history,
+                        onBack = onHome,
+                        onOpenLectureAt = onOpenLectureAt,
+                        onOpenCachedLecture = onPlayTelegramLecture,
+                        onOpenPdfAt = onOpenPdfAtPage,
+                        onOpenPlanner = onOpenPlanner,
+                        onOpenPractice = onOpenPractice
+                    )
+                    "pdf_viewer" -> {
+                        val pdfFile = selectedPdfFile
+                        if (pdfFile != null && pdfFile.isFile) {
+                            MedVaultPdfViewerScreen(
+                                file = pdfFile,
+                                title = selectedPdfTitle,
+                                initialPage = selectedPdfInitialPage,
+                                activeEdition = activeEdition,
+                                onBack = onClosePdf,
+                                onOpenExternal = onOpenPdfExternal
+                            )
+                        } else {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text("PDF file not found.", color = Color.White)
+                            }
+                        }
+                    }
                     "videos", "telegram_library" -> TelegramLibraryScreen(onBack = onHome, onConnect = onOpenTelegram,
                         onPlayLecture = onPlayTelegramLecture, onDownloadLecture = onDownloadTelegramLecture,
                         downloadedLectures = downloadedLectures, downloadWorkItems = downloadWorkItems,
@@ -2059,21 +2245,34 @@ private fun MedVaultRoot(
                         },
                         activeEdition = activeEdition, onEditionChange = onEditionChange,
                         state = telegramLibraryState, progressRevision = telegramProgressRevision,
-                        onDeleteOffline = onDeleteOffline)
+                        onDeleteOffline = onDeleteOffline,
+                        watchRecords = history)
                     "telegram_setup" -> TelegramStudySourcesSettingsScreen(onBack = onHome, onConnectAccount = onOpenTelegram)
                     "qbank" -> TelegramDocumentLibraryScreen(MedVaultEdition.QBANK, onHome, onOpenPdf, onOpenStudySources, onOpenTelegram, activeEdition = activeEdition, onOpenPractice = onOpenPractice, state = qbankLibraryState)
-                    "notes" -> TelegramDocumentLibraryScreen(MedVaultEdition.NOTES, onHome, onOpenPdf, onOpenStudySources, onOpenTelegram, activeEdition = MedVaultEdition.NOTES, state = remember { TelegramDocumentLibraryState() })
+                    "notes" -> TelegramDocumentLibraryScreen(MedVaultEdition.NOTES, onHome, onOpenPdf, onOpenStudySources, onOpenTelegram, activeEdition = MedVaultEdition.NOTES, state = notesLibraryState)
                     "rapid_revision" -> TelegramLibraryScreen(onBack = onHome, onConnect = onOpenTelegram,
                         onPlayLecture = onPlayTelegramLecture, onDownloadLecture = onDownloadTelegramLecture,
                         downloadedLectures = downloadedLectures, downloadWorkItems = downloadWorkItems,
                         setupMode = false, onManageSources = onOpenStudySources,
-                        activeEdition = MedVaultEdition.REVISION, state = remember { TelegramLibraryScreenState() }, progressRevision = telegramProgressRevision,
-                        onDeleteOffline = onDeleteOffline)
-                    "bookmarks" -> MedVaultBookmarksScreen(onBack = onHome, onPlayLecture = onPlayTelegramLecture, onOpenPdf = onOpenPdf)
+                        activeEdition = MedVaultEdition.REVISION, state = rapidRevisionState, progressRevision = telegramProgressRevision,
+                        onDeleteOffline = onDeleteOffline,
+                        watchRecords = history)
+                    "bookmarks" -> MedVaultBookmarksScreen(
+                        onBack = onHome,
+                        onPlayLecture = onPlayTelegramLecture,
+                        onOpenPdf = onOpenPdf,
+                        onOpenPdfAtPage = onOpenPdfAtPage,
+                        onOpenLectureAt = { rec, seekMs -> onOpenLectureAt(rec, seekMs) }
+                    )
                     "planner" -> MedVaultStudyPlannerScreen(onBack = onHome)
                     "offline" -> MedVaultOfflineScreen(downloadedLectures, activeDownloads,
                         onCancelActiveDownload = onCancelActiveDownload, onPauseResumeActiveDownload = onPauseResumeActiveDownload, onOpenPdf = onOpenPdf, onPlayOffline = onPlayOffline,
-                        onBack = onHome, onDeleteOffline = onDeleteOffline)
+                        onBack = onHome, onDeleteOffline = onDeleteOffline,
+                        watchRecords = history,
+                        onRetryActiveDownload = { dl ->
+                            dl.workInfo?.let(onRetryDownload) ?: onPauseResumeActiveDownload(dl)
+                        },
+                        onLocalImportChanged = onLocalImportChanged)
                     "study_sources" -> TelegramStudySourcesSettingsScreen(onBack = onLibraryLockBack, onConnectAccount = onOpenTelegram)
                     "library_lock" -> MedVaultLibraryAccessLockScreen(onBack = onLibraryLockBack, onUnlock = onUnlockLibrarySources)
                     "settings" -> MedVaultSettingsScreen(onBack = onHome, onStudySources = onOpenStudySources, onConnectAccount = onOpenTelegram)
@@ -2084,7 +2283,8 @@ private fun MedVaultRoot(
                         if (selectedVideo != null && player != null) VideoScreen(selectedVideo, player, fullscreen, pipMode,
                             onPlayerBack, onMinimizePlayer, onFullscreen, onPip, onProgress, selectedTelegramLecture, onPlayTelegramLecture, history,
                             activeEdition = activeEdition, onDownloadLecture = onDownloadTelegramLecture,
-                            activeDownloads = activeDownloads, downloadedLectures = downloadedLectures)
+                            activeDownloads = activeDownloads, downloadedLectures = downloadedLectures,
+                            onMarkComplete = onMarkTelegramComplete, onOpenPdf = onOpenPdf)
                         else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No video selected.", color = Color.White) }
                     }
                     "telegram_settings" -> TelegramSettingsScreen(onBack = onSettings, onConnect = onOpenTelegram, onManageGroups = onManageTelegramGroups)
@@ -2102,7 +2302,7 @@ private fun MedVaultRoot(
                     else -> MedVaultHomeScreen(onVideos = onOpenTelegramLibrary, onQBank = onOpenQBank,
                         onRapidRevision = onOpenRapidRevision, onNotes = onOpenNotes, onBookmarks = onOpenBookmarks, onPlanner = onOpenPlanner, onSettings = onSettings,
                         onHistory = onHistory, history = history.filter { it.accountId == "telegram-local" }, onResumeLecture = onHistoryFile,
-                        activeEdition = activeEdition, onEditionChange = onEditionChange)
+                        activeEdition = activeEdition, onEditionChange = onEditionChange, onSpotlight = onOpenSpotlight)
                 }
             }
         }
@@ -2218,26 +2418,19 @@ private fun TabletNavigationRail(
 @Composable
 private fun MiniPlayerOverlay(file: DriveItem, lecture: TelegramLecture?, player: ExoPlayer, onExpand: () -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier) {
     var thumbnailPath by remember(lecture?.stableId) { mutableStateOf<String?>(null) }
-    var subjectName by remember(lecture?.stableId) { mutableStateOf(if (lecture?.topicId == 0) "General" else "Subject") }
+    val subjectName = lecture?.subjectName?.takeIf { it.isNotBlank() } ?: if (lecture?.topicId == 0) "General" else "Lecture"
     val miniContext = androidx.compose.ui.platform.LocalContext.current
+    val haptics = rememberMedVaultHaptics()
+    val reducedMotion = rememberReducedMotion()
+    val scope = rememberCoroutineScope()
+    val swipeOffsetX = remember { Animatable(0f) }
+
     LaunchedEffect(lecture?.stableId) {
         val activeLecture = lecture ?: return@LaunchedEffect
+        val thumbnailId = activeLecture.thumbnailFileId ?: return@LaunchedEffect
         val manager = TelegramAuthManager.getInstance(miniContext) { }
-        manager.start()
-        activeLecture.thumbnailFileId?.let { fileId ->
-            manager.sendRequest(TdApi.DownloadFile(fileId, 16, 0L, 0L, true)) { result ->
-                val path = (result as? TdApi.File)?.local?.path
-                if (!path.isNullOrBlank() && File(path).isFile) {
-                    android.os.Handler(android.os.Looper.getMainLooper()).post { thumbnailPath = path }
-                }
-            }
-        }
-        if (activeLecture.topicId != 0) {
-            manager.sendRequest(TdApi.GetForumTopics(activeLecture.chatId, "", 0, 0L, 0, 100)) { result ->
-                val topics = result as? TdApi.ForumTopics
-                val name = topics?.topics?.firstOrNull { it.info.forumTopicId == activeLecture.topicId }?.info?.name
-                if (!name.isNullOrBlank()) android.os.Handler(android.os.Looper.getMainLooper()).post { subjectName = name }
-            }
+        TelegramTdLibGuard.requestThumbnail(manager, thumbnailId) { path ->
+            thumbnailPath = path
         }
     }
     var playing by remember(player) { mutableStateOf(player.isPlaying) }
@@ -2252,22 +2445,60 @@ private fun MiniPlayerOverlay(file: DriveItem, lecture: TelegramLecture?, player
     }
     LaunchedEffect(player) { while (true) { playing = player.isPlaying; position = player.currentPosition.coerceAtLeast(0L); duration = player.duration.takeIf { it > 0L } ?: 0L; kotlinx.coroutines.delay(350) } }
     val shape = RoundedCornerShape(16.dp)
-    val fraction = if (duration > 0L) (position.toFloat() / duration.toFloat()).coerceIn(0f,1f) else 0f
-    Box(modifier.fillMaxWidth().height(60.dp).shadow(14.dp,shape,clip=false).clip(shape).background(Brush.verticalGradient(listOf(Color(0xF0222940),Color(0xF0181A28)))).border(1.dp,Brush.linearGradient(listOf(Color.White.copy(alpha=0.28f),Color(0xFF6B78FF).copy(alpha=0.16f),Color.White.copy(alpha=0.06f))),shape).iosPressable(scaleDown = 0.985f, onClick = onExpand)) {
-        Row(Modifier.fillMaxSize().padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.size(58.dp,34.dp).clip(RoundedCornerShape(8.dp)).background(Brush.linearGradient(listOf(Color(0xFF0A84FF).copy(alpha=0.42f),Color(0xFF7B2CBF).copy(alpha=0.38f),Color(0xFF22283A)))),contentAlignment=Alignment.Center) {
+    val fraction = if (duration > 0L) (position.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
+    val dismissAlpha = (1f - kotlin.math.abs(swipeOffsetX.value) / 380f).coerceIn(0.2f, 1f)
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(60.dp)
+            .graphicsLayer {
+                translationX = swipeOffsetX.value
+                alpha = dismissAlpha
+            }
+            .pointerInput(onClose) {
+                detectHorizontalDragGestures(
+                    onDragEnd = {
+                        if (kotlin.math.abs(swipeOffsetX.value) > size.width * 0.32f) {
+                            haptics(MedVaultHaptics.Kind.LIGHT)
+                            onClose()
+                        } else {
+                            scope.launch {
+                                if (reducedMotion) swipeOffsetX.snapTo(0f)
+                                else swipeOffsetX.animateTo(0f, MedVaultMotion.SnappySpring)
+                            }
+                        }
+                    },
+                    onDragCancel = {
+                        scope.launch {
+                            if (reducedMotion) swipeOffsetX.snapTo(0f)
+                            else swipeOffsetX.animateTo(0f, MedVaultMotion.SnappySpring)
+                        }
+                    }
+                ) { change, dragAmount ->
+                    change.consume()
+                    scope.launch { swipeOffsetX.snapTo(swipeOffsetX.value + dragAmount) }
+                }
+            }
+            .shadow(14.dp, shape, clip = false)
+            .clip(shape)
+            .background(Brush.verticalGradient(listOf(Color(0xF0222940), Color(0xF0181A28))))
+            .border(1.dp, Brush.linearGradient(listOf(Color.White.copy(alpha = 0.28f), Color(0xFF6B78FF).copy(alpha = 0.16f), Color.White.copy(alpha = 0.06f))), shape)
+            .iosPressable(scaleDown = 0.985f, onClick = onExpand)
+    ) {
+        Row(Modifier.fillMaxSize().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.size(58.dp, 34.dp).clip(RoundedCornerShape(8.dp)).background(Brush.linearGradient(listOf(Color(0xFF0A84FF).copy(alpha = 0.42f), Color(0xFF7B2CBF).copy(alpha = 0.38f), Color(0xFF22283A)))), contentAlignment = Alignment.Center) {
                 if (thumbnailPath != null) AsyncImage(model = File(thumbnailPath!!), contentDescription = "Lecture thumbnail",
                     modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                else Icon(Icons.Default.PlayCircle,null,tint=Color.White,modifier=Modifier.size(25.dp))
+                else Icon(Icons.Default.PlayCircle, null, tint = Color.White, modifier = Modifier.size(25.dp))
             }
-            Column(Modifier.weight(1f),verticalArrangement=Arrangement.Center) {
-                Text(file.name,color=Color.White,fontSize=13.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
-                Text(if(lecture!=null) subjectName else "Now playing",color=Color(0xFFCBD4EA),fontSize=11.sp,maxLines=1)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+                Text(file.name, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (lecture != null) subjectName else "Now playing", color = Color(0xFFCBD4EA), fontSize = 11.sp, maxLines = 1)
             }
-            IconButton(onClick={if(player.isPlaying) player.pause() else player.play()},modifier=Modifier.size(36.dp)) { Icon(if(playing) Icons.Default.Pause else Icons.Default.PlayArrow,if(playing) "Pause" else "Play",tint=Color.White,modifier=Modifier.size(21.dp)) }
-            IconButton(onClick=onClose,modifier=Modifier.size(32.dp)) { Icon(Icons.Default.Close,"Close mini-player",tint=Color.White.copy(alpha=0.7f),modifier=Modifier.size(18.dp)) }
+            IconButton(onClick = { if (player.isPlaying) player.pause() else player.play() }, modifier = Modifier.size(36.dp)) { Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (playing) "Pause" else "Play", tint = Color.White, modifier = Modifier.size(21.dp)) }
+            IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Close, "Close mini-player", tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(18.dp)) }
         }
-        Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(2.dp).background(Color.White.copy(alpha=0.12f))) { Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(Brush.horizontalGradient(listOf(Color(0xFF38BDF8),Color(0xFF0A84FF))))) }
+        Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(2.dp).background(Color.White.copy(alpha = 0.12f))) { Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(Brush.horizontalGradient(listOf(Color(0xFF38BDF8), Color(0xFF0A84FF))))) }
     }
 }
 
@@ -2456,6 +2687,8 @@ internal class TelegramLibraryScreenState {
     val editionSearchResults = mutableStateOf<Map<MedVaultEdition, List<Pair<String, TelegramLecture>>>>(emptyMap())
     val editionSearchLoading = mutableStateOf(false)
     val editionSearchLoaded = mutableStateOf<MedVaultEdition?>(null)
+    val lectureFilter = mutableStateOf("all")
+    var lastScrolledTopicKey: String? = null
 
     private val topicRequestGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private val editionSearchGeneration = java.util.concurrent.atomic.AtomicLong(0L)
@@ -2514,8 +2747,18 @@ internal class TelegramLibraryScreenState {
 }
 
 @Composable
-private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onPlayLecture: (TelegramLecture) -> Unit, onDownloadLecture: (TelegramLecture) -> Unit, downloadedLectures: List<DownloadedLecture>, downloadWorkItems: List<WorkInfo>, setupMode: Boolean, onManageSources: () -> Unit = {}, onProfile: () -> Unit = onManageSources, activeEdition: MedVaultEdition, onEditionChange: (MedVaultEdition) -> Unit = {}, state: TelegramLibraryScreenState, progressRevision: Int, onDeleteOffline: (DownloadedLecture) -> Unit) {
+private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onPlayLecture: (TelegramLecture) -> Unit, onDownloadLecture: (TelegramLecture) -> Unit, downloadedLectures: List<DownloadedLecture>, downloadWorkItems: List<WorkInfo>, setupMode: Boolean, onManageSources: () -> Unit = {}, onProfile: () -> Unit = onManageSources, activeEdition: MedVaultEdition, onEditionChange: (MedVaultEdition) -> Unit = {}, state: TelegramLibraryScreenState, progressRevision: Int, onDeleteOffline: (DownloadedLecture) -> Unit, watchRecords: List<WatchRecord> = emptyList()) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val floodWaitUntilMs by TelegramTdLibGuard.floodWaitUntilMs.collectAsState()
+    var floodWaitRemaining by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(floodWaitUntilMs) {
+        while (true) {
+            val rem = TelegramTdLibGuard.remainingWaitSeconds()
+            floodWaitRemaining = rem
+            if (rem <= 0L) break
+            kotlinx.coroutines.delay(1000L)
+        }
+    }
     DisposableEffect(state) {
         onDispose { state.cancelTopicRequest() }
     }
@@ -2683,7 +2926,14 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
         loadTopicAt(0)
     }
     LaunchedEffect(topic?.chatId, topic?.topicId) {
-        if (topic != null) state.lecturesListState.scrollToItem(0)
+        val currentTopic = topic
+        if (currentTopic != null) {
+            val key = "${currentTopic.chatId}:${currentTopic.topicId}"
+            if (state.lastScrolledTopicKey != key) {
+                state.lastScrolledTopicKey = key
+                state.lecturesListState.scrollToItem(0)
+            }
+        }
     }
     val backProgress = remember { Animatable(0f) }
     PredictiveBackHandler(enabled = true) { progress ->
@@ -2860,6 +3110,24 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                     cursorColor = Color(0xFF78AFFF)
                 )
             )
+        }
+        if (floodWaitRemaining > 0L) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .liquidGlassCard(14.dp, Color(0xFFFF9F0A))
+                    .padding(horizontal = 13.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                Icon(Icons.Default.PauseCircle, null, tint = Color(0xFFFF9F0A), modifier = Modifier.size(18.dp))
+                Text(
+                    "Telegram rate limit active — pausing requests for ${floodWaitRemaining}s",
+                    color = Color(0xFFFFD580),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
         }
         AnimatedContent(
             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -3129,10 +3397,43 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                     TextButton(onClick = { topic?.let(openTopic) }) { Text("Retry") }
                 }
             }
-            val filteredLectures = remember(lectures, topicSearch) {
+            var lectureFilter by state.lectureFilter
+            val watchById = remember(watchRecords, progressRevision) {
+                watchRecords.associateBy { it.fileId }
+            }
+            val downloadedIds = remember(downloadedLectures) {
+                downloadedLectures.filter { File(it.localPath).isFile }.map { it.fileId }.toSet()
+            }
+            LiquidGlassCategoryRail(
+                options = listOf(
+                    "all" to "All",
+                    "unwatched" to "Unwatched",
+                    "in_progress" to "In progress",
+                    "completed" to "Completed",
+                    "downloaded" to "Downloaded"
+                ),
+                selectedId = lectureFilter,
+                onSelect = { lectureFilter = it },
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+            )
+            val filteredLectures = remember(lectures, topicSearch, lectureFilter, watchById, downloadedIds, progressRevision) {
                 val query = topicSearch.trim()
-                if (query.isEmpty()) lectures
-                else lectures.filter { it.title.contains(query, ignoreCase = true) }
+                val byQuery = if (query.isEmpty()) lectures else lectures.filter { it.title.contains(query, ignoreCase = true) }
+                when (lectureFilter) {
+                    "unwatched" -> byQuery.filter {
+                        val rec = watchById[it.stableId]
+                        val pos = context.getSharedPreferences("telegram_playback_local", android.content.Context.MODE_PRIVATE).getLong(it.stableId, 0L)
+                        (rec == null || (!rec.completed && rec.positionMs <= 0L)) && pos <= 0L
+                    }
+                    "in_progress" -> byQuery.filter {
+                        val rec = watchById[it.stableId]
+                        val pos = context.getSharedPreferences("telegram_playback_local", android.content.Context.MODE_PRIVATE).getLong(it.stableId, 0L)
+                        (rec != null && !rec.completed && rec.positionMs > 0L) || (rec == null && pos > 0L)
+                    }
+                    "completed" -> byQuery.filter { watchById[it.stableId]?.completed == true }
+                    "downloaded" -> byQuery.filter { it.stableId in downloadedIds }
+                    else -> byQuery
+                }
             }
             Row(
                 Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 2.dp),
@@ -3158,9 +3459,8 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                     LaunchedEffect(lecture.thumbnailFileId) {
                         val thumbnailId = lecture.thumbnailFileId ?: return@LaunchedEffect
                         val auth = TelegramAuthManager.getInstance(context) { }
-                        auth.sendRequest(TdApi.DownloadFile(thumbnailId, 16, 0L, 0L, true)) { result ->
-                            val localPath = (result as? TdApi.File)?.local?.path
-                            if (!localPath.isNullOrBlank() && File(localPath).isFile) thumbnailPath = localPath
+                        TelegramTdLibGuard.requestThumbnail(auth, thumbnailId) { localPath ->
+                            thumbnailPath = localPath
                         }
                     }
                     val offlineCopy = remember(downloadedLectures, lecture.stableId) {
@@ -4171,7 +4471,9 @@ private fun VideoScreen(
     activeEdition: MedVaultEdition = MedVaultEdition.M,
     onDownloadLecture: (TelegramLecture) -> Unit = {},
     activeDownloads: List<ActiveDownload> = emptyList(),
-    downloadedLectures: List<DownloadedLecture> = emptyList()
+    downloadedLectures: List<DownloadedLecture> = emptyList(),
+    onMarkComplete: (TelegramLecture, Boolean) -> Unit = { _, _ -> },
+    onOpenPdf: (File, String) -> Unit = { _, _ -> }
 ) {
     val workspaceScroll = rememberScrollState()
     var playing by remember(player) { mutableStateOf(player.isPlaying) }
@@ -4355,7 +4657,7 @@ private fun VideoScreen(
                         }
                     }
                     Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start=safe,end=safe,bottom=if(fullscreen)safe else 7.dp)){
-                        PlayerTimeline(position,duration,{isSeeking=true;position=it},{player.seekTo(it.coerceIn(0L,duration.coerceAtLeast(0L)));position=it;isSeeking=false;MedVaultHaptics.perform(hapticView,MedVaultHaptics.Kind.LIGHT)},Modifier.fillMaxWidth().height(25.dp))
+                        PlayerTimeline(position,duration,{isSeeking=true;position=it},{val seeked=it.coerceIn(0L,duration.coerceAtLeast(0L));player.seekTo(seeked);position=seeked;isSeeking=false;if(duration>0L)onProgress(seeked,duration);MedVaultHaptics.perform(hapticView,MedVaultHaptics.Kind.LIGHT)},Modifier.fillMaxWidth().height(25.dp))
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                             Text("${formatTime(position)} / ${formatTime(duration)}",color=Color.White.copy(alpha=0.94f),fontSize=11.sp,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
                             if (fullscreen && lecture != null) {
@@ -4368,16 +4670,16 @@ private fun VideoScreen(
                                 )
                             }
                             Surface(Modifier.height(29.dp).iosPressable(scaleDown = 0.94f) { settingsExpanded = !settingsExpanded },shape=RoundedCornerShape(9.dp),color=Color.White.copy(alpha=0.12f),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=0.12f))){
-                                Box(Modifier.padding(horizontal=9.dp),contentAlignment=Alignment.Center){Text(String.format(java.util.Locale.US,"%.1fx",speed),color=Color.White,fontSize=11.sp,fontWeight=FontWeight.SemiBold)}
+                                Box(Modifier.padding(horizontal=9.dp),contentAlignment=Alignment.Center){Text(String.format(java.util.Locale.US,"%.2gx",speed),color=Color.White,fontSize=11.sp,fontWeight=FontWeight.SemiBold)}
                             }
                             Box(Modifier.size(34.dp).iosPressable(scaleDown = 0.90f, onClick = onPip), contentAlignment = Alignment.Center){Icon(Icons.Default.PictureInPictureAlt,"Picture in picture",tint=Color.White,modifier=Modifier.size(18.dp))}
                             Box(Modifier.size(34.dp).iosPressable(scaleDown = 0.90f, onClick = onFullscreen), contentAlignment = Alignment.Center){Icon(if(fullscreen)Icons.Default.FullscreenExit else Icons.Default.Fullscreen,if(fullscreen)"Exit fullscreen" else "Fullscreen",tint=Color.White,modifier=Modifier.size(19.dp))}
                         }
                     }
-                    if(settingsExpanded) Column(Modifier.align(Alignment.BottomEnd).padding(end=safe,bottom=if(fullscreen)82.dp else 66.dp).width(112.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xF21B202A)).border(1.dp,Color.White.copy(alpha=0.12f),RoundedCornerShape(12.dp)).padding(5.dp)){
-                        listOf(0.5f,1f,1.5f,2f).forEach{rate->
-                            Row(Modifier.fillMaxWidth().height(32.dp).clip(RoundedCornerShape(8.dp)).background(if(speed==rate)Color.White.copy(alpha=0.10f)else Color.Transparent).iosPressable(scaleDown = 0.96f, hapticTick = true) { speed=rate;player.setPlaybackSpeed(rate);settingsExpanded=false }.padding(horizontal=9.dp),verticalAlignment=Alignment.CenterVertically){
-                                Text(String.format(java.util.Locale.US,"%.1fx",rate),color=Color.White,fontSize=12.sp);Spacer(Modifier.weight(1f));if(speed==rate)Icon(Icons.Default.Check,null,tint=Color(0xFF8EBBFF),modifier=Modifier.size(14.dp))
+                    if(settingsExpanded) Column(Modifier.align(Alignment.BottomEnd).padding(end=safe,bottom=if(fullscreen)82.dp else 66.dp).width(118.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xF21B202A)).border(1.dp,Color.White.copy(alpha=0.12f),RoundedCornerShape(12.dp)).padding(5.dp)){
+                        listOf(0.5f,0.75f,1f,1.25f,1.5f,1.75f,2f).forEach{rate->
+                            Row(Modifier.fillMaxWidth().height(30.dp).clip(RoundedCornerShape(8.dp)).background(if(kotlin.math.abs(speed-rate)<0.01f)Color.White.copy(alpha=0.10f)else Color.Transparent).iosPressable(scaleDown = 0.96f, hapticTick = true) { speed=rate;player.setPlaybackSpeed(rate);settingsExpanded=false }.padding(horizontal=9.dp),verticalAlignment=Alignment.CenterVertically){
+                                Text(String.format(java.util.Locale.US,"%.2gx",rate),color=Color.White,fontSize=12.sp);Spacer(Modifier.weight(1f));if(kotlin.math.abs(speed-rate)<0.01f)Icon(Icons.Default.Check,null,tint=Color(0xFF8EBBFF),modifier=Modifier.size(14.dp))
                             }
                         }
                     }
@@ -4395,7 +4697,9 @@ private fun VideoScreen(
                 activeEdition = activeEdition,
                 onDownloadLecture = onDownloadLecture,
                 activeDownloads = activeDownloads,
-                downloadedLectures = downloadedLectures
+                downloadedLectures = downloadedLectures,
+                onMarkComplete = onMarkComplete,
+                onOpenPdf = onOpenPdf
             )
         }
     }

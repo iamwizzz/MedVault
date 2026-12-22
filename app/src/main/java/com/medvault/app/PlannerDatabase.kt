@@ -186,6 +186,9 @@ interface PlannerTaskDao {
 
     @Query("SELECT COUNT(*) FROM planner_tasks")
     fun observeCount(): Flow<Int>
+
+    @Query("UPDATE planner_tasks SET dueDate = :today WHERE status != 'COMPLETED' AND dueDate != '' AND dueDate < :today")
+    suspend fun moveOverdueToDate(today: String)
 }
 
 @Dao
@@ -256,7 +259,7 @@ interface PlannerExamDao {
     @Query("DELETE FROM planner_exam_subjects WHERE examId = :examId")
     suspend fun clearExamSubjects(examId: String)
 
-    @Query("SELECT GROUP_CONCAT(s.name, ', ') FROM planner_subjects s INNER JOIN planner_exam_subjects x ON x.subjectId = s.id WHERE x.examId = :examId")
+    @Query("SELECT GROUP_CONCAT(s.name, ', ') FROM planner_subjects s INNER JOIN planner_exam_subjects x ON x.subjectId = s.id WHERE x.examId = :examId AND s.isArchived = 0")
     fun observeSubjectNames(examId: String): Flow<String?>
 
     @Upsert
