@@ -9,20 +9,20 @@ import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
+import org.drinkless.tdlib.TdApi
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicReference
-import org.drinkless.tdlib.TdApi
 
 /**
  * Bridges TDLib's persistent message-file download queue into MedVault's
- * offline library. The TDLib cache is copied to app-private storage so deleting
- * an offline copy never deletes Telegram's own cached media.
+ * offline library. Uses lower priority than live video streaming and enforces
+ * a strict concurrency cap of max 2 active downloads.
  */
 class TelegramDownloadWorker(
     context: Context,
@@ -42,7 +42,6 @@ class TelegramDownloadWorker(
         const val KEY_FILE_SIZE = "telegram_file_size"
         const val KEY_SUBTITLE = "telegram_subtitle"
         private const val CHANNEL_ID = "medvault_telegram_downloads"
-        private const val BUFFER_SIZE = 256 * 1024
     }
 
     override suspend fun doWork(): Result {
@@ -51,99 +50,140 @@ class TelegramDownloadWorker(
         val messageId = inputData.getLong(KEY_MESSAGE_ID, 0L)
         if (fileId <= 0 || chatId == 0L || messageId == 0L) return Result.failure()
 
-        val auth = TelegramAuthManager.getInstance(applicationContext) { }
-        auth.start()
-        var attempts = 0
-        while (auth.currentState !is TelegramAuthManager.State.Ready && attempts < 90) {
-            delay(1000)
-            attempts++
-        }
-        if (auth.currentState !is TelegramAuthManager.State.Ready) return Result.retry()
-
         createNotificationChannel()
-        setForeground(createForegroundInfo("Preparing offline lecture", 0))
+        setForeground(createForegroundInfo("Waiting in download queue…", 0))
         setProgressAsyncCompat(0, 0L, inputData.getLong(KEY_FILE_SIZE, 0L))
 
-        val latestFile = AtomicReference<TdApi.File?>()
-        val completion = CompletableDeferred<TdApi.File>()
-        val updateListener: (TdApi.Object) -> Unit = { update ->
-            if (update is TdApi.UpdateFile && update.file.id == fileId) {
-                latestFile.set(update.file)
-                if (update.file.local.isDownloadingCompleted && update.file.local.path.isNotBlank()) {
-                    completion.complete(update.file)
-                }
-                val total = update.file.size.takeIf { it > 0L } ?: inputData.getLong(KEY_FILE_SIZE, 0L)
-                val downloaded = update.file.local.downloadedSize.coerceAtLeast(0L)
-                val progress = if (total > 0L) (downloaded * 100L / total).toInt().coerceIn(0, 100) else 0
-                setProgressAsyncCompat(progress, downloaded, total)
-            }
+        // Enforce strict concurrency cap (max 2 concurrent Telegram downloads).
+        var permitAcquired = false
+        while (!permitAcquired) {
+            coroutineContextEnsureActive()
+            permitAcquired = TelegramTdLibGuard.downloadConcurrencySemaphore.tryAcquire()
+            if (!permitAcquired) delay(1200)
         }
-        auth.addUpdateListener(updateListener)
+
+        val auth = TelegramAuthManager.getInstance(applicationContext) { }
+        auth.start()
+
         return try {
-            auth.sendRequest(TdApi.GetFile(fileId)) { result ->
-                val file = result as? TdApi.File ?: return@sendRequest
-                latestFile.set(file)
-                if (file.local.isDownloadingCompleted && file.local.path.isNotBlank()) completion.complete(file)
+            var attempts = 0
+            while (auth.currentState !is TelegramAuthManager.State.Ready && attempts < 90) {
+                coroutineContextEnsureActive()
+                delay(1000)
+                attempts++
             }
-            auth.sendRequest(TdApi.AddFileToDownloads(fileId, chatId, messageId, 32)) { result ->
-                val file = result as? TdApi.File ?: return@sendRequest
-                latestFile.set(file)
-                if (file.local.isDownloadingCompleted && file.local.path.isNotBlank()) completion.complete(file)
+            if (auth.currentState !is TelegramAuthManager.State.Ready) return Result.retry()
+
+            // Respect active FLOOD_WAIT backoff before issuing TDLib download commands.
+            while (TelegramTdLibGuard.isFloodWaiting()) {
+                coroutineContextEnsureActive()
+                val secs = TelegramTdLibGuard.remainingWaitSeconds()
+                setForeground(createForegroundInfo("Paused (rate limit: ${secs}s)", 0))
+                delay(1000)
             }
 
-            val completedFile = withTimeout(6 * 60 * 60 * 1000L) {
-                while (true) {
-                    coroutineContextEnsureActive()
-                    val snapshot = latestFile.get()
-                    if (snapshot?.local?.isDownloadingCompleted == true && snapshot.local.path.isNotBlank()) {
-                        return@withTimeout snapshot
+            setForeground(createForegroundInfo("Preparing offline lecture", 0))
+
+            val latestFile = AtomicReference<TdApi.File?>()
+            val completion = CompletableDeferred<TdApi.File>()
+            val updateListener: (TdApi.Object) -> Unit = { update ->
+                if (update is TdApi.UpdateFile && update.file.id == fileId) {
+                    latestFile.set(update.file)
+                    if (update.file.local.isDownloadingCompleted && update.file.local.path.isNotBlank()) {
+                        completion.complete(update.file)
                     }
-                    val update = completion
-                    if (update.isCompleted) return@withTimeout update.await()
-                    val total = snapshot?.size?.takeIf { it > 0L } ?: inputData.getLong(KEY_FILE_SIZE, 0L)
-                    val downloaded = snapshot?.local?.downloadedSize?.coerceAtLeast(0L) ?: 0L
-                    val percent = if (total > 0L) (downloaded * 100L / total).toInt().coerceIn(0, 99) else 0
-                    setForeground(createForegroundInfo("Downloading " + inputData.getString(KEY_TITLE).orEmpty(), percent))
-                    delay(700)
+                    val total = update.file.size.takeIf { it > 0L } ?: inputData.getLong(KEY_FILE_SIZE, 0L)
+                    val downloaded = update.file.local.downloadedSize.coerceAtLeast(0L)
+                    val progress = if (total > 0L) (downloaded * 100L / total).toInt().coerceIn(0, 100) else 0
+                    setProgressAsyncCompat(progress, downloaded, total)
                 }
-                throw IllegalStateException("Unreachable")
             }
+            auth.addUpdateListener(updateListener)
+            try {
+                auth.sendRequest(TdApi.GetFile(fileId)) { result ->
+                    when (result) {
+                        is TdApi.File -> {
+                            TelegramTdLibGuard.recordSuccess()
+                            latestFile.set(result)
+                            if (result.local.isDownloadingCompleted && result.local.path.isNotBlank()) completion.complete(result)
+                        }
+                        is TdApi.Error -> TelegramTdLibGuard.recordErrorIfFloodWait(result)
+                    }
+                }
+                // Use PRIORITY_DOWNLOAD (16) so active video playback (32) always stays smooth.
+                auth.sendRequest(
+                    TdApi.AddFileToDownloads(fileId, chatId, messageId, TelegramTdLibGuard.PRIORITY_DOWNLOAD)
+                ) { result ->
+                    when (result) {
+                        is TdApi.File -> {
+                            TelegramTdLibGuard.recordSuccess()
+                            latestFile.set(result)
+                            if (result.local.isDownloadingCompleted && result.local.path.isNotBlank()) completion.complete(result)
+                        }
+                        is TdApi.Error -> TelegramTdLibGuard.recordErrorIfFloodWait(result)
+                    }
+                }
 
-            val source = File(completedFile.local.path)
-            if (!source.isFile || source.length() <= 0L) return Result.retry()
-            val directory = File(applicationContext.filesDir, "downloads")
-            if (!directory.exists() && !directory.mkdirs()) return Result.failure()
-            val safeName = (inputData.getString(KEY_FILE_NAME) ?: "lecture_$messageId.mp4")
-                .replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "lecture_$messageId.mp4" }
-            val destination = File(directory, "telegram_${chatId}_${messageId}_$safeName")
-            if (source.canonicalPath != destination.canonicalPath) {
-                source.copyTo(destination, overwrite = true)
-                FileOutputStream(destination, true).use { it.fd.sync() }
+                val completedFile = withTimeout(6 * 60 * 60 * 1000L) {
+                    while (true) {
+                        coroutineContextEnsureActive()
+                        val snapshot = latestFile.get()
+                        if (snapshot?.local?.isDownloadingCompleted == true && snapshot.local.path.isNotBlank()) {
+                            return@withTimeout snapshot
+                        }
+                        if (completion.isCompleted) return@withTimeout completion.await()
+                        val total = snapshot?.size?.takeIf { it > 0L } ?: inputData.getLong(KEY_FILE_SIZE, 0L)
+                        val downloaded = snapshot?.local?.downloadedSize?.coerceAtLeast(0L) ?: 0L
+                        val percent = if (total > 0L) (downloaded * 100L / total).toInt().coerceIn(0, 99) else 0
+                        val waitNote = if (TelegramTdLibGuard.isFloodWaiting()) {
+                            " (paused ${TelegramTdLibGuard.remainingWaitSeconds()}s)"
+                        } else ""
+                        setForeground(createForegroundInfo("Downloading ${inputData.getString(KEY_TITLE).orEmpty()}$waitNote", percent))
+                        delay(800)
+                    }
+                    throw IllegalStateException("Unreachable")
+                }
+
+                val source = File(completedFile.local.path)
+                if (!source.isFile || source.length() <= 0L) return Result.retry()
+                val directory = File(applicationContext.filesDir, "downloads")
+                if (!directory.exists() && !directory.mkdirs()) return Result.failure()
+                val safeName = (inputData.getString(KEY_FILE_NAME) ?: "lecture_$messageId.mp4")
+                    .replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "lecture_$messageId.mp4" }
+                val destination = File(directory, "telegram_${chatId}_${messageId}_$safeName")
+                if (source.canonicalPath != destination.canonicalPath) {
+                    source.copyTo(destination, overwrite = true)
+                    FileOutputStream(destination, true).use { it.fd.sync() }
+                }
+                val record = DownloadedLecture(
+                    fileId = inputData.getString(KEY_STABLE_ID) ?: "$chatId:$messageId",
+                    name = inputData.getString(KEY_TITLE) ?: safeName,
+                    localPath = destination.absolutePath,
+                    downloadId = id.hashCode().toLong(),
+                    downloadedAt = System.currentTimeMillis(),
+                    accountId = "telegram",
+                    source = "telegram",
+                    chatId = chatId,
+                    topicId = inputData.getInt(KEY_TOPIC_ID, 0),
+                    messageId = messageId,
+                    telegramFileId = fileId,
+                    mimeType = inputData.getString(KEY_MIME_TYPE) ?: "video/mp4",
+                    durationSeconds = inputData.getInt(KEY_DURATION, 0)
+                )
+                DownloadStore.save(applicationContext, record)
+                setProgressAsyncCompat(100, destination.length(), destination.length())
+                Result.success(
+                    Data.Builder()
+                        .putString("file_name", record.name)
+                        .putString("file_path", destination.absolutePath)
+                        .putLong("file_size", destination.length())
+                        .putString("source", "telegram")
+                        .putString(KEY_STABLE_ID, record.fileId)
+                        .build()
+                )
+            } finally {
+                auth.removeUpdateListener(updateListener)
             }
-            val record = DownloadedLecture(
-                fileId = inputData.getString(KEY_STABLE_ID) ?: "$chatId:$messageId",
-                name = inputData.getString(KEY_TITLE) ?: safeName,
-                localPath = destination.absolutePath,
-                downloadId = id.hashCode().toLong(),
-                downloadedAt = System.currentTimeMillis(),
-                accountId = "telegram",
-                source = "telegram",
-                chatId = chatId,
-                topicId = inputData.getInt(KEY_TOPIC_ID, 0),
-                messageId = messageId,
-                telegramFileId = fileId,
-                mimeType = inputData.getString(KEY_MIME_TYPE) ?: "video/mp4",
-                durationSeconds = inputData.getInt(KEY_DURATION, 0)
-            )
-            DownloadStore.save(applicationContext, record)
-            setProgressAsyncCompat(100, destination.length(), destination.length())
-            Result.success(Data.Builder()
-                .putString("file_name", record.name)
-                .putString("file_path", destination.absolutePath)
-                .putLong("file_size", destination.length())
-                .putString("source", "telegram")
-                .putString(KEY_STABLE_ID, record.fileId)
-                .build())
         } catch (cancelled: CancellationException) {
             runCatching { auth.sendRequest(TdApi.CancelDownloadFile(fileId, false)) { } }
             throw cancelled
@@ -152,20 +192,22 @@ class TelegramDownloadWorker(
         } catch (_: Exception) {
             Result.retry()
         } finally {
-            auth.removeUpdateListener(updateListener)
+            if (permitAcquired) TelegramTdLibGuard.downloadConcurrencySemaphore.release()
         }
     }
 
     private fun setProgressAsyncCompat(progress: Int, downloaded: Long, total: Long) {
-        setProgressAsync(Data.Builder()
-            .putString(KEY_TITLE, inputData.getString(KEY_TITLE) ?: "Telegram lecture")
-            .putString(KEY_SUBTITLE, inputData.getString(KEY_SUBTITLE) ?: "Video · Telegram")
-            .putString(DriveDownloadWorker.KEY_FILE_NAME, inputData.getString(KEY_FILE_NAME) ?: "lecture.mp4")
-            .putInt("progress", progress)
-            .putLong(DriveDownloadWorker.KEY_DOWNLOADED, downloaded)
-            .putLong(DriveDownloadWorker.KEY_TOTAL, total)
-            .putString("source", "telegram")
-            .build())
+        setProgressAsync(
+            Data.Builder()
+                .putString(KEY_TITLE, inputData.getString(KEY_TITLE) ?: "Telegram lecture")
+                .putString(KEY_SUBTITLE, inputData.getString(KEY_SUBTITLE) ?: "Video · Telegram")
+                .putString(DriveDownloadWorker.KEY_FILE_NAME, inputData.getString(KEY_FILE_NAME) ?: "lecture.mp4")
+                .putInt("progress", progress)
+                .putLong(DriveDownloadWorker.KEY_DOWNLOADED, downloaded)
+                .putLong(DriveDownloadWorker.KEY_TOTAL, total)
+                .putString("source", "telegram")
+                .build()
+        )
     }
 
     private suspend fun coroutineContextEnsureActive() {
@@ -175,9 +217,11 @@ class TelegramDownloadWorker(
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            manager.createNotificationChannel(NotificationChannel(
-                CHANNEL_ID, "Telegram lecture downloads", NotificationManager.IMPORTANCE_LOW
-            ))
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID, "Telegram lecture downloads", NotificationManager.IMPORTANCE_LOW
+                )
+            )
         }
     }
 
@@ -191,8 +235,10 @@ class TelegramDownloadWorker(
             .setProgress(100, progress, progress == 0)
             .build()
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ForegroundInfo(id.hashCode().and(0x7fffffff), notification,
-                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            ForegroundInfo(
+                id.hashCode().and(0x7fffffff), notification,
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            )
         } else ForegroundInfo(id.hashCode().and(0x7fffffff), notification)
     }
 }
