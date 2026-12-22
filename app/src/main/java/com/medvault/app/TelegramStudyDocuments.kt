@@ -83,7 +83,7 @@ data class TelegramPdfDocument(
             val caption = content.caption.text
             val rawTitle = (caption.lineSequence().firstOrNull()?.trim().orEmpty()
                 .ifBlank { fileName.substringAfterLast('/') })
-                .replace(Regex("\\\\.pdf$", RegexOption.IGNORE_CASE), "").trim()
+                .replace(Regex("\\.pdf$", RegexOption.IGNORE_CASE), "").trim()
             val title = rawTitle.takeUnless {
                 it.matches(Regex("(document[_ -]?)?\\d+", RegexOption.IGNORE_CASE))
             } ?: "PDF document"
@@ -110,12 +110,14 @@ object TelegramPdfStore {
     private val cancelActions = ConcurrentHashMap<String, () -> Unit>()
     private val pauseActions = ConcurrentHashMap<String, () -> Unit>()
     private val resumeActions = ConcurrentHashMap<String, () -> Unit>()
+    private val inFlightIds = ConcurrentHashMap.newKeySet<String>()
 
     fun pause(stableId: String) { pauseActions[stableId]?.invoke() }
     fun resume(stableId: String) { resumeActions[stableId]?.invoke() }
 
     fun cancel(stableId: String) {
         cancelActions.remove(stableId)?.invoke()
+        inFlightIds.remove(stableId)
         mutableActiveDownloads.value = mutableActiveDownloads.value.filterNot { it.fileId == stableId }
     }
 
@@ -136,9 +138,16 @@ object TelegramPdfStore {
     fun localFile(context: Context, edition: MedVaultEdition, document: TelegramPdfDocument): File =
         File(directory(context, edition, document.topicId), "${document.messageId}.pdf")
 
+    /** Cross-edition cache lookup so opening a bookmarked PDF never re-hits TDLib if already cached. */
+    fun findCachedByMessageId(context: Context, messageId: Long): File? {
+        if (messageId <= 0L) return null
+        val targetName = "$messageId.pdf"
+        return downloaded(context).firstOrNull { it.name == targetName && it.length() > 0L }
+    }
+
     fun downloaded(context: Context): List<File> =
         File(context.filesDir, "study-pdfs").walkTopDown()
-            .filter { it.isFile && it.extension.equals("pdf", true) }
+            .filter { it.isFile && it.extension.equals("pdf", true) && it.length() > 0L }
             .sortedByDescending { it.lastModified() }.toList()
 
     fun download(
@@ -153,11 +162,27 @@ object TelegramPdfStore {
             StudyMain.post { callback(Result.success(target)) }
             return
         }
+        findCachedByMessageId(context, document.messageId)?.let { cached ->
+            StudyMain.post { callback(Result.success(cached)) }
+            return
+        }
+        if (TelegramTdLibGuard.isFloodWaiting()) {
+            val wait = TelegramTdLibGuard.remainingWaitSeconds()
+            StudyMain.post { callback(Result.failure(IllegalStateException("Telegram rate limit active. Retry in ${wait}s."))) }
+            return
+        }
+        // Guard against duplicate concurrent downloads for the same document.
+        if (!inFlightIds.add(document.stableId)) {
+            return
+        }
+        TelegramTdLibGuard.activatePdf(auth, document.fileId)
         val completed = java.util.concurrent.atomic.AtomicBoolean(false)
         lateinit var updateListener: (TdApi.Object) -> Unit
         fun finish(result: Result<File>) {
             if (!completed.compareAndSet(false, true)) return
             auth.removeUpdateListener(updateListener)
+            inFlightIds.remove(document.stableId)
+            TelegramTdLibGuard.releasePdf(document.fileId)
             cancelActions.remove(document.stableId)
             pauseActions.remove(document.stableId)
             resumeActions.remove(document.stableId)
@@ -187,15 +212,24 @@ object TelegramPdfStore {
                 if (fileUpdate.file.local.isDownloadingCompleted) copyCompletedFile(fileUpdate.file)
             }
         }
-        mutableActiveDownloads.value = mutableActiveDownloads.value + ActiveDownload(
+        val initialEntry = ActiveDownload(
             document.stableId, document.title, "${document.subjectName.ifBlank { "Study library" }} · PDF", DownloadMediaType.PDF,
             0L, document.fileSizeBytes, 0f, DownloadStatus.DOWNLOADING, null
         )
+        mutableActiveDownloads.value = mutableActiveDownloads.value.filterNot { it.fileId == document.stableId } + initialEntry
         fun requestDownload() {
-            auth.sendRequest(TdApi.DownloadFile(document.fileId, 32, 0L, 0L, true)) { result ->
+            auth.sendRequest(TdApi.DownloadFile(document.fileId, TelegramTdLibGuard.PRIORITY_PDF, 0L, 0L, true)) { result ->
                 when (result) {
-                    is TdApi.File -> { updateProgress(document, result); copyCompletedFile(result) }
-                    is TdApi.Error -> finish(Result.failure(IllegalStateException(result.message)))
+                    is TdApi.File -> {
+                        TelegramTdLibGuard.recordSuccess()
+                        updateProgress(document, result)
+                        copyCompletedFile(result)
+                    }
+                    is TdApi.Error -> {
+                        val wait = TelegramTdLibGuard.recordErrorIfFloodWait(result)
+                        val msg = if (wait != null) "Telegram rate limit active. Retry in ${wait}s." else result.message
+                        finish(Result.failure(IllegalStateException(msg)))
+                    }
                     else -> finish(Result.failure(IllegalStateException("Telegram returned an unexpected download response.")))
                 }
             }

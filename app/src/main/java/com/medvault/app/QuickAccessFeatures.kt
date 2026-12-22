@@ -13,10 +13,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,7 +33,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import org.drinkless.tdlib.TdApi
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
@@ -49,7 +48,8 @@ private data class BookmarkEntry(
     val edition: MedVaultEdition,
     val chatId: Long,
     val topicId: Int,
-    val messageId: Long
+    val messageId: Long,
+    val page: Int? = null
 ) {
     companion object {
         fun fromPreference(id: String, raw: String): BookmarkEntry? = runCatching {
@@ -62,7 +62,8 @@ private data class BookmarkEntry(
                 edition = runCatching { MedVaultEdition.valueOf(json.optString("edition", "M")) }.getOrDefault(MedVaultEdition.M),
                 chatId = json.optLong("chatId", parts.getOrNull(1)?.toLongOrNull() ?: 0L),
                 topicId = json.optInt("topicId", parts.getOrNull(2)?.toIntOrNull() ?: 0),
-                messageId = json.optLong("messageId", parts.getOrNull(3)?.toLongOrNull() ?: 0L)
+                messageId = json.optLong("messageId", parts.getOrNull(3)?.toLongOrNull() ?: 0L),
+                page = if (json.has("page")) json.optInt("page", 0) else null
             )
         }.getOrElse {
             val parts = raw.split("|", limit = 2)
@@ -84,18 +85,33 @@ private data class BookmarkEntry(
 fun MedVaultBookmarksScreen(
     onBack: () -> Unit,
     onPlayLecture: (TelegramLecture) -> Unit,
-    onOpenPdf: (File, String) -> Unit
+    onOpenPdf: (File, String) -> Unit,
+    onOpenPdfAtPage: (File, String, Int?) -> Unit = { file, title, _ -> onOpenPdf(file, title) },
+    onOpenLectureAt: (WatchRecord, Long) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
+    val toast = LocalLiquidToast.current
+    val haptics = rememberMedVaultHaptics()
     val prefs = remember { context.getSharedPreferences("medvault_bookmarks", Context.MODE_PRIVATE) }
     var revision by remember { mutableIntStateOf(0) }
+    var selectedTab by remember { mutableIntStateOf(0) }
     var authState by remember { mutableStateOf<TelegramAuthManager.State>(TelegramAuthManager.State.Starting) }
     var auth by remember { mutableStateOf<TelegramAuthManager?>(null) }
+
     val entries = remember(revision) {
         prefs.all.entries.mapNotNull { (id, value) ->
             BookmarkEntry.fromPreference(id, value as? String ?: return@mapNotNull null)
         }.sortedBy { it.title.lowercase() }
     }
+    val pdfPageBookmarks = remember(revision) {
+        PdfReaderStore.allBookmarks(context).filter { File(it.filePath).isFile }
+    }
+    val timestampBookmarks = remember(revision) {
+        TimestampStore.allTimestamps(context).entries.flatMap { (stableId, list) ->
+            list.map { stableId to it }
+        }
+    }
+
     LaunchedEffect(Unit) {
         val manager = TelegramAuthManager.getInstance(context) { authState = it }
         auth = manager
@@ -105,9 +121,12 @@ fun MedVaultBookmarksScreen(
     BackHandler { onBack() }
 
     Column(
-        Modifier.fillMaxSize()
-            .background(Brush.linearGradient(listOf(Color(0xFF0B1428), QuickBg, Color(0xFF100B1B))))
-            .padding(horizontal = 18.dp, vertical = 12.dp)
+        Modifier
+            .fillMaxSize()
+            .ambientObsidianCanvas()
+            .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = QuickInk) }
@@ -115,27 +134,125 @@ fun MedVaultBookmarksScreen(
                 Text("YOUR LIBRARY", color = QuickBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                 Text("Bookmarks", color = QuickInk, fontSize = 29.sp, fontWeight = FontWeight.Bold)
             }
-            Text(entries.size.toString(), color = QuickMuted, fontSize = 14.sp)
+            Text(
+                (entries.size + pdfPageBookmarks.size + timestampBookmarks.size).toString(),
+                color = QuickMuted,
+                fontSize = 14.sp
+            )
         }
-        Spacer(Modifier.height(14.dp))
-        if (entries.isEmpty()) {
-            Column(Modifier.fillMaxWidth().padding(top = 70.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                Icon(Icons.Default.Bookmark, null, tint = QuickBlue, modifier = Modifier.size(38.dp))
-                Text("Nothing bookmarked yet", color = QuickInk, fontWeight = FontWeight.SemiBold)
-                Text("Save a lecture or PDF and it will appear here.", color = QuickMuted, fontSize = 13.sp)
+
+        LiquidGlassSegmentedTabs(
+            options = listOf("Saved (${entries.size})", "Pages (${pdfPageBookmarks.size})", "Moments (${timestampBookmarks.size})"),
+            selectedIndex = selectedTab,
+            onSelect = { selectedTab = it }
+        )
+
+        when (selectedTab) {
+            1 -> {
+                if (pdfPageBookmarks.isEmpty()) {
+                    BookmarkEmptyState("No saved PDF pages", "Tap the bookmark icon inside the PDF reader to jump straight back to any page.")
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp), contentPadding = PaddingValues(bottom = 28.dp)) {
+                        items(pdfPageBookmarks, key = { "${it.docKey}:${it.pageIndex}" }) { bm ->
+                            val file = File(bm.filePath)
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .liquidGlassCard(18.dp, Color(0xFFFF8585))
+                                    .iosPressable(scaleDown = 0.98f) { onOpenPdfAtPage(file, bm.docTitle, bm.pageIndex) }
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(Icons.Default.PictureAsPdf, null, tint = Color(0xFFFF8585), modifier = Modifier.size(24.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(bm.docTitle, color = QuickInk, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("Page ${bm.pageIndex + 1} · Tap to jump", color = QuickBlue, fontSize = 12.sp)
+                                }
+                                IconButton(onClick = {
+                                    PdfReaderStore.removeBookmark(context, bm.docKey, bm.pageIndex)
+                                    revision++
+                                    haptics(MedVaultHaptics.Kind.WARNING)
+                                    toast.show("Removed page bookmark", LiquidToastKind.INFO)
+                                }) {
+                                    Icon(Icons.Default.DeleteOutline, "Remove", tint = QuickMuted)
+                                }
+                            }
+                        }
+                    }
+                }
             }
-        } else if (authState !is TelegramAuthManager.State.Ready) {
-            Text("Connect Telegram to open your saved content.", color = QuickMuted, fontSize = 13.sp)
-        } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 28.dp)) {
-                items(entries, key = { it.id }) { entry ->
-                    BookmarkContentCard(
-                        entry = entry,
-                        auth = auth,
-                        onPlayLecture = onPlayLecture,
-                        onOpenPdf = onOpenPdf,
-                        onRemove = { prefs.edit().remove(entry.id).apply(); revision++ }
-                    )
+            2 -> {
+                if (timestampBookmarks.isEmpty()) {
+                    BookmarkEmptyState("No saved timestamps", "Add timestamps inside any lecture to jump directly to that exact second.")
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp), contentPadding = PaddingValues(bottom = 28.dp)) {
+                        items(timestampBookmarks, key = { "${it.first}:${it.second.timeMs}" }) { (stableId, ts) ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .liquidGlassCard(18.dp, Color(0xFFBF5AF2))
+                                    .iosPressable(scaleDown = 0.98f) {
+                                        val rec = WatchRecord(stableId, ts.title, ts.timeMs, 0L, 0L, false, "telegram-local")
+                                        onOpenLectureAt(rec, ts.timeMs)
+                                    }
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(Icons.Default.AccessTime, null, tint = Color(0xFFBF5AF2), modifier = Modifier.size(24.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(ts.title, color = QuickInk, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        "${formatDurationSeconds(ts.timeMs / 1000L)}${if (ts.tag.isNotBlank()) " · ${ts.tag}" else ""} · Jump to moment",
+                                        color = QuickBlue,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                IconButton(onClick = {
+                                    val prev = TimestampStore.load(context, stableId)
+                                    TimestampStore.save(context, stableId, prev.filterNot { it.timeMs == ts.timeMs && it.title == ts.title })
+                                    revision++
+                                    haptics(MedVaultHaptics.Kind.WARNING)
+                                    toast.show("Timestamp removed", LiquidToastKind.INFO, "Undo") {
+                                        TimestampStore.save(context, stableId, prev)
+                                        revision++
+                                    }
+                                }) {
+                                    Icon(Icons.Default.DeleteOutline, "Remove", tint = QuickMuted)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            else -> {
+                if (entries.isEmpty()) {
+                    BookmarkEmptyState("Nothing bookmarked yet", "Save a lecture or PDF and it will appear here.")
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 28.dp)) {
+                        items(entries, key = { it.id }) { entry ->
+                            BookmarkContentCard(
+                                entry = entry,
+                                auth = auth,
+                                authReady = authState is TelegramAuthManager.State.Ready,
+                                onPlayLecture = onPlayLecture,
+                                onOpenPdf = { f, t -> onOpenPdfAtPage(f, t, entry.page) },
+                                onRemove = {
+                                    val previousRaw = prefs.getString(entry.id, null)
+                                    prefs.edit().remove(entry.id).apply()
+                                    revision++
+                                    haptics(MedVaultHaptics.Kind.WARNING)
+                                    if (previousRaw != null) {
+                                        toast.show("Bookmark removed", LiquidToastKind.INFO, "Undo") {
+                                            prefs.edit().putString(entry.id, previousRaw).apply()
+                                            revision++
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -143,60 +260,86 @@ fun MedVaultBookmarksScreen(
 }
 
 @Composable
+private fun BookmarkEmptyState(title: String, detail: String) {
+    Column(
+        Modifier.fillMaxWidth().padding(top = 60.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(9.dp)
+    ) {
+        Icon(Icons.Default.Bookmark, null, tint = QuickBlue, modifier = Modifier.size(38.dp))
+        Text(title, color = QuickInk, fontWeight = FontWeight.SemiBold)
+        Text(detail, color = QuickMuted, fontSize = 13.sp)
+    }
+}
+
+@Composable
 private fun BookmarkContentCard(
     entry: BookmarkEntry,
     auth: TelegramAuthManager?,
+    authReady: Boolean,
     onPlayLecture: (TelegramLecture) -> Unit,
     onOpenPdf: (File, String) -> Unit,
     onRemove: () -> Unit
 ) {
     val context = LocalContext.current
+    val cachedPdf = remember(entry.id) {
+        if (entry.type.equals("pdf", true)) TelegramPdfStore.findCachedByMessageId(context, entry.messageId) else null
+    }
     var lecture by remember(entry.id) { mutableStateOf<TelegramLecture?>(null) }
     var document by remember(entry.id) { mutableStateOf<TelegramPdfDocument?>(null) }
-    var loading by remember(entry.id) { mutableStateOf(true) }
+    var loading by remember(entry.id) { mutableStateOf(cachedPdf == null && authReady) }
     var error by remember(entry.id) { mutableStateOf<String?>(null) }
     var thumbnailPath by remember(entry.id) { mutableStateOf<String?>(null) }
-    var pdfFile by remember(entry.id) { mutableStateOf<File?>(null) }
     var downloading by remember(entry.id) { mutableStateOf(false) }
 
-    LaunchedEffect(entry.id, auth) {
+    LaunchedEffect(entry.id, auth, authReady) {
+        if (!authReady) {
+            loading = false
+            return@LaunchedEffect
+        }
         val manager = auth ?: return@LaunchedEffect
+        loading = cachedPdf == null
         manager.sendRequest(TdApi.GetMessage(entry.chatId, entry.messageId)) { result ->
             when (result) {
                 is TdApi.Message -> {
                     if (entry.type.equals("pdf", true)) {
                         document = TelegramPdfDocument.fromMessage(entry.chatId, entry.topicId, result)
-                        if (document == null) error = "This saved message is no longer a PDF."
+                        if (document == null && cachedPdf == null) error = "This saved message is no longer a PDF."
                     } else {
                         lecture = TelegramLecture.fromMessage(entry.chatId, entry.topicId, result)
                         if (lecture == null) error = "This saved message is no longer a playable video."
                     }
                     loading = false
                 }
-                is TdApi.Error -> { error = result.message; loading = false }
-                else -> { error = "Could not load this saved item."; loading = false }
+                is TdApi.Error -> {
+                    TelegramTdLibGuard.recordErrorIfFloodWait(result)
+                    if (cachedPdf == null) error = result.message
+                    loading = false
+                }
+                else -> {
+                    if (cachedPdf == null) error = "Could not load this saved item."
+                    loading = false
+                }
             }
         }
     }
     LaunchedEffect(lecture?.thumbnailFileId) {
         val fileId = lecture?.thumbnailFileId ?: return@LaunchedEffect
         val manager = auth ?: return@LaunchedEffect
-        manager.sendRequest(TdApi.DownloadFile(fileId, 16, 0L, 0L, true)) { result ->
-            val path = (result as? TdApi.File)?.local?.path
-            if (!path.isNullOrBlank() && File(path).isFile) thumbnailPath = path
-        }
+        TelegramTdLibGuard.requestThumbnail(manager, fileId) { path -> thumbnailPath = path }
     }
 
     Card(
-        Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xB51A263B)),
+        Modifier.fillMaxWidth().liquidGlassCard(22.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
         shape = RoundedCornerShape(22.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.085f))
+        border = null
     ) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box(
-                    Modifier.size(width = 112.dp, height = 72.dp)
+                    Modifier
+                        .size(width = 112.dp, height = 72.dp)
                         .clip(RoundedCornerShape(13.dp))
                         .background(if (entry.type.equals("pdf", true)) Color(0xFFFF7777).copy(alpha = 0.12f) else Color(0xFF17243A))
                         .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(13.dp)),
@@ -212,10 +355,24 @@ private fun BookmarkContentCard(
                     }
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(lecture?.title ?: document?.title ?: entry.title, color = QuickInk, fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.sp, lineHeight = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(if (entry.type.equals("pdf", true)) "PDF DOCUMENT" else "VIDEO LECTURE",
-                        color = QuickMuted, fontSize = 10.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.8.sp)
+                    Text(
+                        lecture?.title ?: document?.title ?: entry.title,
+                        color = QuickInk,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        if (entry.type.equals("pdf", true)) {
+                            if (cachedPdf != null) "PDF DOCUMENT · OFFLINE READY" else "PDF DOCUMENT"
+                        } else "VIDEO LECTURE",
+                        color = if (cachedPdf != null) Color(0xFF62D7C8) else QuickMuted,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.8.sp
+                    )
                 }
                 IconButton(onClick = onRemove) { Icon(Icons.Default.DeleteOutline, "Remove bookmark", tint = QuickMuted) }
             }
@@ -226,15 +383,20 @@ private fun BookmarkContentCard(
                     Text(if (loading) "Loading saved item…" else "Downloading PDF…", color = QuickMuted, fontSize = 12.sp)
                 }
             }
-            if (entry.type.equals("pdf", true) && document != null) {
-                val local = remember(document, entry.edition) { document?.let { TelegramPdfStore.localFile(context, entry.edition, it) } }
-                Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    OutlinedButton(
-                        enabled = local?.isFile == true && !downloading,
-                        onClick = { local?.let { onOpenPdf(it, document!!.title) } },
-                        modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = QuickBlue)
-                    ) { Icon(Icons.Default.Visibility, null); Spacer(Modifier.width(6.dp)); Text("Open") }
+            if (entry.type.equals("pdf", true)) {
+                val local = cachedPdf ?: document?.let { TelegramPdfStore.localFile(context, entry.edition, it) }
+                if (local != null && local.isFile) {
+                    Button(
+                        onClick = { onOpenPdf(local, document?.title ?: entry.title) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = QuickBlue.copy(alpha = 0.17f), contentColor = QuickBlue)
+                    ) {
+                        Icon(Icons.Default.Visibility, null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open PDF")
+                    }
+                } else if (document != null) {
                     Button(
                         enabled = !downloading,
                         onClick = {
@@ -242,20 +404,30 @@ private fun BookmarkContentCard(
                             downloading = true
                             TelegramPdfStore.download(context, manager, entry.edition, document!!) { result ->
                                 downloading = false
-                                result.onSuccess { file -> pdfFile = file; onOpenPdf(file, document!!.title) }
+                                result.onSuccess { file -> onOpenPdf(file, document!!.title) }
                                     .onFailure { error = it.message }
                             }
                         },
-                        modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = QuickBlue.copy(alpha = 0.17f), contentColor = QuickBlue)
-                    ) { Icon(Icons.Default.Download, null); Spacer(Modifier.width(6.dp)); Text(if (local?.isFile == true) "Downloaded" else "Download") }
+                    ) {
+                        Icon(Icons.Default.Download, null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Download & Open")
+                    }
                 }
-            } else if (!entry.type.equals("pdf", true) && lecture != null) {
+            } else if (lecture != null) {
                 Button(
                     onClick = { lecture?.let(onPlayLecture) },
-                    modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = QuickBlue.copy(alpha = 0.17f), contentColor = QuickBlue)
-                ) { Icon(Icons.Default.PlayCircle, null); Spacer(Modifier.width(7.dp)); Text("Play lecture") }
+                ) {
+                    Icon(Icons.Default.PlayCircle, null)
+                    Spacer(Modifier.width(7.dp))
+                    Text("Play lecture")
+                }
             }
         }
     }

@@ -206,13 +206,26 @@ fun MedVaultHomeScreen(
     onVideos: () -> Unit, onQBank: () -> Unit,
     onRapidRevision: () -> Unit, onNotes: () -> Unit, onBookmarks: () -> Unit, onPlanner: () -> Unit, onSettings: () -> Unit,
     onHistory: () -> Unit, history: List<WatchRecord>, onResumeLecture: (WatchRecord) -> Unit,
-    activeEdition: MedVaultEdition, onEditionChange: (MedVaultEdition) -> Unit
+    activeEdition: MedVaultEdition, onEditionChange: (MedVaultEdition) -> Unit,
+    onSpotlight: () -> Unit = {}
 ) {
     val resume = history.firstOrNull { !it.completed && it.durationMs > 0L } ?: history.firstOrNull()
     val recent = history.distinctBy { it.fileId + "|" + it.accountId }.take(5)
     val progress = resume?.let { if (it.durationMs > 0L) (it.positionMs.toFloat() / it.durationMs).coerceIn(0f, 1f) else 0f } ?: 0f
     var resumeThumbnailPath by remember(resume?.fileId) { mutableStateOf<String?>(null) }
     val homeContext = androidx.compose.ui.platform.LocalContext.current
+    val plannerDb = remember(homeContext) { PlannerDatabase.get(homeContext) }
+    val upcomingExams by plannerDb.exams().observeAll().collectAsState(initial = emptyList())
+    val nowMs = remember { System.currentTimeMillis() }
+    val todayStart = remember { java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli() }
+    val todayEnd = remember { java.time.LocalDate.now().plusDays(1).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli() }
+    val todaySessions by plannerDb.sessions().observeBetween(todayStart, todayEnd).collectAsState(initial = emptyList())
+    val nextExam = remember(upcomingExams) {
+        upcomingExams.firstOrNull { it.examDate >= todayStart }
+    }
+    val nextSession = remember(todaySessions) {
+        todaySessions.firstOrNull { it.status == "PLANNED" && it.endAt >= nowMs }
+    }
     LaunchedEffect(resume?.fileId) {
         val recordId = resume?.fileId ?: return@LaunchedEffect
         val parts = recordId.split(":")
@@ -224,11 +237,8 @@ fun MedVaultHomeScreen(
             val message = result as? TdApi.Message ?: return@getMessageResult
             val lecture = TelegramLecture.fromMessage(chatId, parts.getOrNull(1)?.toIntOrNull() ?: 0, message) ?: return@getMessageResult
             val thumbnailId = lecture.thumbnailFileId ?: return@getMessageResult
-            auth.sendRequest(TdApi.DownloadFile(thumbnailId, 16, 0L, 0L, true)) downloadThumbnailResult@{ fileResult ->
-                val path = (fileResult as? TdApi.File)?.local?.path
-                if (!path.isNullOrBlank() && java.io.File(path).isFile) {
-                    android.os.Handler(android.os.Looper.getMainLooper()).post { resumeThumbnailPath = path }
-                }
+            TelegramTdLibGuard.requestThumbnail(auth, thumbnailId) { path ->
+                resumeThumbnailPath = path
             }
         }
     }
@@ -253,7 +263,17 @@ fun MedVaultHomeScreen(
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("MedVault", modifier = Modifier.weight(1f), color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                    
+                    Surface(
+                        onClick = onSpotlight,
+                        color = MedVaultIOS.bgSurfacePrimary,
+                        shape = CircleShape,
+                        border = androidx.compose.foundation.BorderStroke(0.5.dp, MedVaultIOS.borderHairline)
+                    ) {
+                        Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.Search, "Spotlight search", tint = MedVaultIOS.textPrimary, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    Spacer(Modifier.width(7.dp))
                     Box {
                         Surface(modifier = Modifier.height(32.dp).medVaultClickable { editionMenuExpanded = true },
                             color = MedVaultIOS.bgSurfaceSecondary, shape = CircleShape,
@@ -291,6 +311,51 @@ fun MedVaultHomeScreen(
             }
             item {
                 Text("Home", color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+            }
+            if (nextExam != null || nextSession != null) {
+                item {
+                    val zone = java.time.ZoneId.systemDefault()
+                    val eyebrow = if (nextExam != null) {
+                        val days = java.time.temporal.ChronoUnit.DAYS.between(
+                            java.time.LocalDate.now(),
+                            java.time.Instant.ofEpochMilli(nextExam.examDate).atZone(zone).toLocalDate()
+                        )
+                        if (days <= 0L) "EXAM TODAY" else "EXAM IN $days DAY${if (days == 1L) "" else "S"}"
+                    } else "TODAY'S NEXT BLOCK"
+                    val title = nextExam?.name ?: nextSession?.title.orEmpty()
+                    val detail = when {
+                        nextSession != null -> {
+                            val startStr = java.time.Instant.ofEpochMilli(nextSession.startAt).atZone(zone)
+                                .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
+                            "Next block · ${nextSession.title} at $startStr"
+                        }
+                        nextExam != null -> "${nextExam.type} exam · Tap to open Planner"
+                        else -> ""
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .liquidGlassCard(18.dp, Color(0xFFFF9F0A))
+                            .iosPressable(scaleDown = 0.98f, onClick = onPlanner)
+                            .padding(horizontal = 15.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            Modifier.size(38.dp).clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFFFF9F0A).copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(if (nextExam != null) Icons.Default.School else Icons.Default.Schedule, null, tint = Color(0xFFFF9F0A), modifier = Modifier.size(20.dp))
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(eyebrow, color = Color(0xFFFF9F0A), fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                            Text(title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (detail.isNotBlank()) Text(detail, color = MedVaultIOS.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Icon(Icons.Default.ChevronRight, null, tint = MedVaultIOS.textSecondary, modifier = Modifier.size(18.dp))
+                    }
+                }
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -735,68 +800,232 @@ fun MedVaultBottomBar(
     compact: Boolean = false,
     backdropBlurEnabled: Boolean = false
 ) {
-    val items = listOf(
-        Triple("home", "Home", Icons.Default.Home),
-        Triple("videos", "Lectures", Icons.Default.PlayCircle),
-        Triple("qbank", "QBank", Icons.Default.MenuBook),
-        Triple("offline", "Offline", Icons.Default.Download)
-    )
+    val items = remember {
+        listOf(
+            Triple("home", "Home", Icons.Default.Home),
+            Triple("videos", "Lectures", Icons.Default.PlayCircle),
+            Triple("qbank", "QBank", Icons.Default.MenuBook),
+            Triple("offline", "Offline", Icons.Default.Download)
+        )
+    }
     val actions = listOf(onHome, onVideos, onQBank, onOffline)
     val selectedIndex = items.indexOfFirst { it.first == selected }.coerceAtLeast(0)
-    val context = LocalContext.current
+    val haptics = rememberMedVaultHaptics()
+    val reducedMotion = rememberReducedMotion()
     val density = androidx.compose.ui.platform.LocalDensity.current
-    val pillPosition by animateFloatAsState(
-        targetValue = selectedIndex.toFloat(),
-        animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f),
-        label = "dock_active_pill_position"
-    )
+    val scope = rememberCoroutineScope()
+
+    val dockHeightDp = if (compact) 52.dp else 64.dp
+    val restingPillHeightDp = if (compact) 40.dp else 48.dp
+    val horizontalInsetPx = with(density) { 5.dp.toPx() }
     val dockShape = RoundedCornerShape(32.dp)
+
+    var dockWidthPx by remember { mutableFloatStateOf(0f) }
+    var isDragging by remember { mutableStateOf(false) }
+    var liveHoverIndex by remember { mutableIntStateOf(selectedIndex) }
+    val pillCenterX = remember { Animatable(0f) }
+    val lensProgress = remember { Animatable(0f) }
+    val dragVelocityNorm = remember { Animatable(0f) }
+
+    LaunchedEffect(selectedIndex, dockWidthPx, isDragging) {
+        if (dockWidthPx <= 0f || isDragging) return@LaunchedEffect
+        val contentWidth = (dockWidthPx - horizontalInsetPx * 2f).coerceAtLeast(1f)
+        val slot = contentWidth / items.size
+        val targetCenter = horizontalInsetPx + slot * (selectedIndex + 0.5f)
+        liveHoverIndex = selectedIndex
+        if (pillCenterX.value == 0f || reducedMotion) {
+            pillCenterX.snapTo(targetCenter)
+        } else {
+            pillCenterX.animateTo(targetCenter, MedVaultMotion.SnappySpring)
+        }
+    }
+
     Box(
         Modifier.fillMaxWidth().navigationBarsPadding()
             .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
-            .height(64.dp),
+            .height(dockHeightDp),
         contentAlignment = Alignment.Center
     ) {
         BoxWithConstraints(
             Modifier.fillMaxSize()
-                .shadow(12.dp, dockShape, clip = false,
+                .onSizeChanged { dockWidthPx = it.width.toFloat() }
+                .shadow(
+                    12.dp, dockShape, clip = false,
                     ambientColor = Color.Black.copy(alpha = 0.45f),
-                    spotColor = Color.Black.copy(alpha = 0.45f))
+                    spotColor = Color.Black.copy(alpha = 0.45f)
+                )
                 .clip(dockShape)
-                .background(if (backdropBlurEnabled) Color(0xD11C1C1E) else Color(0xF51C1C1E))
-                .border(1.dp, Color.White.copy(alpha = 0.12f), dockShape)
-        ) {
-            val slotWidth = maxWidth / items.size
-            Box(
-                Modifier.offset {
-                    IntOffset(
-                        with(density) { (slotWidth * pillPosition + 4.dp).roundToPx() },
-                        with(density) { 8.dp.roundToPx() }
-                    )
-                }.width(slotWidth - 8.dp).height(48.dp).padding(vertical = 4.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Color.White.copy(alpha = 0.14f))
-            )
-            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                items.forEachIndexed { index, item ->
-                    val active = selectedIndex == index
-                    Column(
-                        Modifier.weight(1f).fillMaxHeight().clickable {
-                            context.findActivity()?.window?.decorView?.let {
-                                MedVaultHaptics.perform(it, MedVaultHaptics.Kind.SELECTION)
+                .background(if (backdropBlurEnabled) Color(0xCC1C1C1E) else Color(0xF01C1C1E))
+                .border(
+                    1.dp,
+                    Brush.linearGradient(
+                        colorStops = arrayOf(
+                            0.0f to Color.White.copy(alpha = 0.28f),
+                            0.5f to Color.White.copy(alpha = 0.08f),
+                            1.0f to Color.White.copy(alpha = 0.16f)
+                        ),
+                        start = Offset.Zero,
+                        end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)
+                    ),
+                    dockShape
+                )
+                .pointerInput(items.size, selectedIndex, reducedMotion) {
+                    val velocityTracker = VelocityTracker()
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val width = size.width.toFloat().coerceAtLeast(1f)
+                        val contentW = (width - horizontalInsetPx * 2f).coerceAtLeast(1f)
+                        val slot = contentW / items.size
+                        velocityTracker.resetTracking()
+                        velocityTracker.addPosition(down.uptimeMillis, down.position)
+                        var dragged = false
+                        var startX = down.position.x
+                        var lastIndex = ((down.position.x - horizontalInsetPx) / slot).toInt().coerceIn(0, items.lastIndex)
+
+                        isDragging = true
+                        if (!reducedMotion) {
+                            scope.launch { lensProgress.animateTo(1f, MedVaultMotion.SnappySpring) }
+                        }
+
+                        var pointerId = down.id
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                            if (!change.pressed) {
+                                break
                             }
-                            actions[index]()
-                        },
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            val dx = kotlin.math.abs(change.position.x - startX)
+                            if (dx > 6f) dragged = true
+                            val clampedCenter = change.position.x.coerceIn(
+                                horizontalInsetPx + slot * 0.5f,
+                                width - horizontalInsetPx - slot * 0.5f
+                            )
+                            scope.launch { pillCenterX.snapTo(clampedCenter) }
+                            val rawVx = velocityTracker.calculateVelocity().x
+                            val normVx = (rawVx / 2200f).coerceIn(-1f, 1f)
+                            if (!reducedMotion) {
+                                scope.launch { dragVelocityNorm.snapTo(normVx) }
+                            }
+                            val idx = ((clampedCenter - horizontalInsetPx) / slot).toInt().coerceIn(0, items.lastIndex)
+                            if (idx != lastIndex) {
+                                lastIndex = idx
+                                liveHoverIndex = idx
+                                haptics(MedVaultHaptics.Kind.SELECTION)
+                            }
+                            if (dragged) change.consume()
+                        }
+
+                        isDragging = false
+                        val targetIdx = lastIndex.coerceIn(0, items.lastIndex)
+                        val targetCenter = horizontalInsetPx + slot * (targetIdx + 0.5f)
+                        if (targetIdx != selectedIndex || !dragged) {
+                            haptics(MedVaultHaptics.Kind.SELECTION)
+                            actions[targetIdx]()
+                        }
+                        scope.launch {
+                            if (reducedMotion) {
+                                pillCenterX.snapTo(targetCenter)
+                                lensProgress.snapTo(0f)
+                                dragVelocityNorm.snapTo(0f)
+                            } else {
+                                launch { pillCenterX.animateTo(targetCenter, MedVaultMotion.SnappySpring) }
+                                launch { lensProgress.animateTo(0f, MedVaultMotion.FluidSpring) }
+                                launch { dragVelocityNorm.animateTo(0f, MedVaultMotion.SnappySpring) }
+                            }
+                        }
+                    }
+                }
+        ) {
+            val dockHeightPx = with(density) { dockHeightDp.toPx() }
+            val restingHeightPx = with(density) { restingPillHeightDp.toPx() }
+            val contentWidthPx = (dockWidthPx - horizontalInsetPx * 2f).coerceAtLeast(1f)
+            val geometry = LiquidDockGeometryEngine.calculate(
+                dockWidthPx = dockWidthPx.coerceAtLeast(1f),
+                contentWidthPx = contentWidthPx,
+                dockHeightPx = dockHeightPx,
+                requestedCenterX = if (pillCenterX.value > 0f) pillCenterX.value else horizontalInsetPx + contentWidthPx / items.size * (selectedIndex + 0.5f),
+                progress = lensProgress.value,
+                velocityX = dragVelocityNorm.value,
+                horizontalInsetPx = horizontalInsetPx,
+                restingHeightPx = restingHeightPx
+            )
+            val pillWidthDp = with(density) { geometry.widthPx.toDp() }
+            val pillHeightDp = with(density) { geometry.heightPx.coerceAtMost(dockHeightPx - 8f).toDp() }
+            val pillLeftPx = geometry.centerX - geometry.widthPx / 2f
+            val pillTopPx = (dockHeightPx - with(density) { pillHeightDp.toPx() }) / 2f
+
+            Box(
+                Modifier
+                    .graphicsLayer {
+                        translationX = pillLeftPx
+                        translationY = pillTopPx
+                    }
+                    .width(pillWidthDp)
+                    .height(pillHeightDp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = if (isDragging) 0.22f else 0.16f),
+                                Color.White.copy(alpha = if (isDragging) 0.12f else 0.10f)
+                            )
+                        )
+                    )
+                    .border(
+                        0.8.dp,
+                        Brush.linearGradient(
+                            listOf(
+                                Color.White.copy(alpha = if (isDragging) 0.42f else 0.24f),
+                                Color.White.copy(alpha = 0.08f)
+                            )
+                        ),
+                        CircleShape
+                    )
+            )
+            Row(Modifier.fillMaxSize().padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                items.forEachIndexed { index, item ->
+                    val active = (if (isDragging) liveHoverIndex else selectedIndex) == index
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (active && !reducedMotion) 1.12f else 1f,
+                        animationSpec = MedVaultMotion.specOrSnap(reducedMotion, MedVaultMotion.BouncySpring),
+                        label = "dock_icon_bounce"
+                    )
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                haptics(MedVaultHaptics.Kind.SELECTION)
+                                actions[index]()
+                            },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
-                        Icon(item.third, item.second,
+                        Icon(
+                            item.third,
+                            item.second,
                             tint = if (active) Color.White else Color(0xFF8E8E93),
-                            modifier = Modifier.size(22.dp))
-                        Spacer(Modifier.height(3.dp))
-                        Text(item.second,
-                            color = if (active) Color.White else Color(0xFF8E8E93),
-                            fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                            modifier = Modifier
+                                .size(22.dp)
+                                .graphicsLayer {
+                                    scaleX = iconScale
+                                    scaleY = iconScale
+                                }
+                        )
+                        if (!compact) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                item.second,
+                                color = if (active) Color.White else Color(0xFF8E8E93),
+                                fontSize = 10.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
@@ -813,12 +1042,65 @@ fun MedVaultOfflineScreen(
     onOpenPdf: (File, String) -> Unit,
     onPlayOffline: (DownloadedLecture) -> Unit,
     onBack: () -> Unit,
-    onDeleteOffline: (DownloadedLecture) -> Unit
+    onDeleteOffline: (DownloadedLecture) -> Unit,
+    watchRecords: List<WatchRecord> = emptyList(),
+    onRetryActiveDownload: (ActiveDownload) -> Unit = onPauseResumeActiveDownload,
+    onLocalImportChanged: () -> Unit = {}
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val toast = LocalLiquidToast.current
+    val haptics = rememberMedVaultHaptics()
     var pendingDelete by remember { mutableStateOf(false) }
+    var pendingClearWatched by remember { mutableStateOf(false) }
     var pdfs by remember { mutableStateOf(TelegramPdfStore.downloaded(context)) }
     LaunchedEffect(activeDownloads) { pdfs = TelegramPdfStore.downloaded(context) }
+
+    val localImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                val resolver = context.contentResolver
+                val mime = resolver.getType(uri).orEmpty()
+                val rawName = uri.lastPathSegment?.substringAfterLast('/')?.replace(Regex("[\\\\/:*?\"<>|]"), "_") ?: "local_file"
+                val isPdf = mime.contains("pdf", true) || rawName.endsWith(".pdf", true)
+                if (isPdf) {
+                    val dir = File(context.filesDir, "study-pdfs/local").apply { mkdirs() }
+                    val fileName = if (rawName.endsWith(".pdf", true)) rawName else "$rawName.pdf"
+                    val target = File(dir, "${System.currentTimeMillis()}_$fileName")
+                    resolver.openInputStream(uri)?.use { input -> target.outputStream().use { output -> input.copyTo(output) } }
+                    pdfs = TelegramPdfStore.downloaded(context)
+                    toast.show("Imported PDF to Offline Vault", LiquidToastKind.SUCCESS)
+                } else {
+                    val dir = File(context.filesDir, "downloads").apply { mkdirs() }
+                    val target = File(dir, "local_${System.currentTimeMillis()}_$rawName")
+                    resolver.openInputStream(uri)?.use { input -> target.outputStream().use { output -> input.copyTo(output) } }
+                    val rec = DownloadedLecture(
+                        fileId = "local:${target.name}",
+                        name = rawName.substringBeforeLast('.').ifBlank { "Local video" },
+                        localPath = target.absolutePath,
+                        downloadId = 0L,
+                        downloadedAt = System.currentTimeMillis(),
+                        accountId = "local",
+                        source = "local",
+                        mimeType = mime.ifBlank { "video/mp4" }
+                    )
+                    DownloadStore.save(context, rec)
+                    onLocalImportChanged()
+                    toast.show("Imported video to Offline Vault", LiquidToastKind.SUCCESS)
+                }
+                haptics(MedVaultHaptics.Kind.SUCCESS)
+            }.onFailure {
+                toast.show("Import failed: ${it.message}", LiquidToastKind.WARNING)
+            }
+        }
+    }
+
+    val completedIds = remember(watchRecords) {
+        watchRecords.filter { it.completed }.map { it.fileId }.toSet()
+    }
+    val watchedDownloads = remember(downloadedLectures, completedIds) {
+        downloadedLectures.filter { it.fileId in completedIds }
+    }
+
     var selectionMode by remember { mutableStateOf(false) }
     var selectedItems by remember { mutableStateOf<Set<String>>(emptySet()) }
     val allKeys = remember(downloadedLectures, pdfs) {
@@ -852,6 +1134,9 @@ fun MedVaultOfflineScreen(
             collapsed = offlineCollapsed,
             leading = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = ShellInk) } },
             trailing = {
+                TextButton(onClick = { localImportLauncher.launch(arrayOf("application/pdf", "video/*")) }) {
+                    Text("Import", color = Color(0xFF62D7C8))
+                }
                 TextButton(onClick = { selectionMode = !selectionMode; selectedItems = emptySet() }) {
                     Text(if (selectionMode) "Cancel" else "Select", color = ShellBlue)
                 }
@@ -876,7 +1161,7 @@ fun MedVaultOfflineScreen(
             shape = RoundedCornerShape(26.dp),
             border = null
         ) {
-            Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+            Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Downloaded storage", color = ShellMuted, fontSize = 13.sp, modifier = Modifier.weight(1f))
                     Text(sizeLabel(totalBytes), color = Color(0xFFF4C34F), fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -884,11 +1169,20 @@ fun MedVaultOfflineScreen(
                 Box(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.10f))) {
                     Box(Modifier.fillMaxWidth(storageFraction).fillMaxHeight().background(Color(0xFFB477F5)))
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("● Videos  ${sizeLabel(videoBytes)}", color = Color(0xFFB477F5), fontSize = 11.sp)
                     Text("● PDFs  ${sizeLabel(pdfBytes)}", color = Color(0xFFFF5470), fontSize = 11.sp)
+                    if (watchedDownloads.isNotEmpty()) {
+                        Spacer(Modifier.weight(1f))
+                        TextButton(
+                            onClick = { pendingClearWatched = true },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                        ) {
+                            Text("Clear watched (${watchedDownloads.size})", color = Color(0xFFFF8A80), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
-                Spacer(Modifier.height(5.dp))
+                Spacer(Modifier.height(2.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Device storage", color = ShellMuted, fontSize = 11.sp, modifier = Modifier.weight(1f))
                     Text("${sizeLabel(availableDeviceBytes)} free of ${sizeLabel(totalDeviceBytes)}", color = ShellInk, fontSize = 11.sp, fontWeight = FontWeight.Medium)
@@ -904,26 +1198,61 @@ fun MedVaultOfflineScreen(
             contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 104.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val liveDownloads = activeDownloads.filter { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.PAUSED }
+            val liveDownloads = activeDownloads.filter {
+                it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.FAILED
+            }
             if (liveDownloads.isNotEmpty()) {
-                item { Text("ACTIVE DOWNLOADS", color = ShellBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                item { Text("DOWNLOAD QUEUE", color = ShellBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
                 items(liveDownloads, key = { it.fileId }) { download ->
-                    Row(Modifier.fillMaxWidth().liquidPanel(ShellBlue, 18.dp).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val failed = download.status == DownloadStatus.FAILED
+                    Row(Modifier.fillMaxWidth().liquidPanel(if (failed) Color(0xFFFF6B6B) else ShellBlue, 18.dp).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                             Text(download.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(download.subtitle, color = ShellMuted, fontSize = 12.sp)
-                            Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.12f))) {
-                                Box(Modifier.fillMaxWidth(download.progress.coerceIn(0f, 1f)).fillMaxHeight().background(Color(0xFF0A84FF), CircleShape))
+                            if (!failed) {
+                                Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.12f))) {
+                                    Box(Modifier.fillMaxWidth(download.progress.coerceIn(0f, 1f)).fillMaxHeight().background(Color(0xFF0A84FF), CircleShape))
+                                }
                             }
                             val percentText = (download.progress * 100).toInt()
-                            Text("${if (download.status == DownloadStatus.PAUSED) "Paused • " else ""}$percentText% • ${sizeLabel(download.downloadedBytes)} / ${sizeLabel(download.totalBytes)}",
-                                color = if (download.status == DownloadStatus.PAUSED) Color(0xFFFFC66D) else Color(0xFF38BDF8), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                when (download.status) {
+                                    DownloadStatus.FAILED -> "Failed · Tap retry"
+                                    DownloadStatus.PAUSED -> "Paused • $percentText% • ${sizeLabel(download.downloadedBytes)} / ${sizeLabel(download.totalBytes)}"
+                                    else -> "$percentText% • ${sizeLabel(download.downloadedBytes)} / ${sizeLabel(download.totalBytes)}"
+                                },
+                                color = when (download.status) {
+                                    DownloadStatus.FAILED -> Color(0xFFFF8A80)
+                                    DownloadStatus.PAUSED -> Color(0xFFFFC66D)
+                                    else -> Color(0xFF38BDF8)
+                                },
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
                         }
                         Spacer(Modifier.width(8.dp))
-                        Surface(Modifier.size(32.dp).clickable { onPauseResumeActiveDownload(download) }, color = Color.White.copy(alpha = 0.10f), shape = CircleShape) {
+                        Surface(
+                            Modifier.size(32.dp).clickable {
+                                if (failed) onRetryActiveDownload(download) else onPauseResumeActiveDownload(download)
+                            },
+                            color = Color.White.copy(alpha = 0.10f),
+                            shape = CircleShape
+                        ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(if (download.status == DownloadStatus.PAUSED) Icons.Default.PlayArrow else Icons.Default.Pause,
-                                    if (download.status == DownloadStatus.PAUSED) "Resume download" else "Pause download", tint = Color.White, modifier = Modifier.size(17.dp))
+                                Icon(
+                                    when (download.status) {
+                                        DownloadStatus.FAILED -> Icons.Default.Refresh
+                                        DownloadStatus.PAUSED -> Icons.Default.PlayArrow
+                                        else -> Icons.Default.Pause
+                                    },
+                                    when (download.status) {
+                                        DownloadStatus.FAILED -> "Retry download"
+                                        DownloadStatus.PAUSED -> "Resume download"
+                                        else -> "Pause download"
+                                    },
+                                    tint = Color.White,
+                                    modifier = Modifier.size(17.dp)
+                                )
                             }
                         }
                         Spacer(Modifier.width(8.dp))
@@ -937,15 +1266,23 @@ fun MedVaultOfflineScreen(
                 item { Text("DOWNLOADED VIDEOS", color = ShellMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
             }
             items(downloadedLectures, key = { it.fileId }) { lecture ->
-                Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MedVaultIOS.bgSurfacePrimary),
-                    border = androidx.compose.foundation.BorderStroke(0.75.dp, MedVaultIOS.borderHairline)) {
+                val isWatched = lecture.fileId in completedIds
+                Card(Modifier.fillMaxWidth().liquidGlassCard(16.dp), colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                    border = null) {
                     val key = "v:${lecture.fileId}:${lecture.accountId}"
                     Row(Modifier.fillMaxWidth().padding(start = 13.dp, end = 5.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.PlayCircle, null, tint = ShellBlue)
+                        Icon(if (isWatched) Icons.Default.CheckCircle else Icons.Default.PlayCircle, null, tint = if (isWatched) Color(0xFF62D7C8) else ShellBlue)
                         Spacer(Modifier.width(10.dp))
-                        Text(lecture.name, Modifier.weight(1f).medVaultClickable {
+                        Column(Modifier.weight(1f).medVaultClickable {
                             if (selectionMode) toggleSelection(key) else onPlayOffline(lecture)
-                        }.padding(vertical = 7.dp), color = ShellInk, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }.padding(vertical = 5.dp)) {
+                            Text(lecture.name, color = ShellInk, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                            Text(
+                                "${sizeLabel(File(lecture.localPath).length())} · ${if (lecture.source == "local") "On-device" else "Offline ready"}${if (isWatched) " · Watched" else ""}",
+                                color = if (isWatched) Color(0xFF62D7C8) else ShellMuted,
+                                fontSize = 10.sp
+                            )
+                        }
                         if (selectionMode) {
                             Checkbox(checked = key in selectedItems, onCheckedChange = { toggleSelection(key) })
                         } else {
@@ -960,7 +1297,7 @@ fun MedVaultOfflineScreen(
                 item { Spacer(Modifier.height(8.dp)); Text("DOWNLOADED PDFs", color = ShellMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
             }
             items(pdfs, key = { it.absolutePath }) { file ->
-                Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MedVaultIOS.bgSurfacePrimary)) {
+                Card(Modifier.fillMaxWidth().liquidGlassCard(16.dp), colors = CardDefaults.cardColors(containerColor = Color.Transparent)) {
                     val key = "p:${file.absolutePath}"
                     Row(Modifier.fillMaxWidth().padding(start = 13.dp, end = 5.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.PictureAsPdf, null, tint = Color(0xFFE45E5E))
@@ -969,7 +1306,7 @@ fun MedVaultOfflineScreen(
                             if (selectionMode) toggleSelection(key) else onOpenPdf(file, file.nameWithoutExtension)
                         }.padding(vertical = 7.dp)) {
                             Text(file.nameWithoutExtension, color = ShellInk, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${(file.length() / 1024).coerceAtLeast(1)} KB · Available offline", color = ShellMuted, fontSize = 11.sp)
+                            Text("${sizeLabel(file.length())} · Available offline", color = Color(0xFF62D7C8), fontSize = 11.sp)
                         }
                         if (selectionMode) {
                             Checkbox(checked = key in selectedItems, onCheckedChange = { toggleSelection(key) })
@@ -982,15 +1319,35 @@ fun MedVaultOfflineScreen(
                 }
             }
             if (downloadedLectures.isEmpty() && pdfs.isEmpty() && liveDownloads.isEmpty()) {
-                item { Text("Nothing downloaded yet.", color = ShellMuted, modifier = Modifier.padding(vertical = 20.dp)) }
+                item { Text("Nothing downloaded yet. Download lectures/PDFs or tap Import to add local files.", color = ShellMuted, modifier = Modifier.padding(vertical = 20.dp)) }
             }
         }
+    }
+
+    if (pendingClearWatched) {
+        AlertDialog(
+            onDismissRequest = { pendingClearWatched = false },
+            containerColor = Color(0xF51A2033),
+            title = { Text("Clear ${watchedDownloads.size} watched downloads?", color = ShellInk) },
+            text = { Text("Only offline files on this device are removed. Watch history and timestamps stay saved.", color = ShellMuted) },
+            confirmButton = {
+                TextButton(onClick = {
+                    watchedDownloads.forEach(onDeleteOffline)
+                    pendingClearWatched = false
+                    haptics(MedVaultHaptics.Kind.SUCCESS)
+                    toast.show("Cleared ${watchedDownloads.size} watched downloads", LiquidToastKind.SUCCESS)
+                }) { Text("Clear", color = Color(0xFFFF8A80)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingClearWatched = false }) { Text("Cancel", color = ShellBlue) }
+            }
+        )
     }
 
     if (pendingDelete) {
         AlertDialog(
             onDismissRequest = { pendingDelete = false; selectedItems = emptySet() },
-            containerColor = Color(0xFF1A2033),
+            containerColor = Color(0xF51A2033),
             title = { Text("Delete ${selectedItems.size} selected items?", color = ShellInk) },
             confirmButton = {
                 TextButton(onClick = {
@@ -1000,6 +1357,7 @@ fun MedVaultOfflineScreen(
                     selectedItems = emptySet()
                     selectionMode = false
                     pendingDelete = false
+                    haptics(MedVaultHaptics.Kind.WARNING)
                 }) { Text("Delete", color = Color(0xFFFF8A80)) }
             },
             dismissButton = {
@@ -1015,6 +1373,9 @@ fun MedVaultOfflineScreen(
 @Composable
 fun MedVaultSettingsScreen(onBack: () -> Unit, onStudySources: () -> Unit, onConnectAccount: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val toast = LocalLiquidToast.current
+    val haptics = rememberMedVaultHaptics()
+    val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("medvault_profile", android.content.Context.MODE_PRIVATE) }
     var displayName by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(prefs.getString("display_name", "Aftab Khan") ?: "Aftab Khan") }
     var photoUri by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(prefs.getString("profile_photo_uri", null)) }
@@ -1025,10 +1386,48 @@ fun MedVaultSettingsScreen(onBack: () -> Unit, onStudySources: () -> Unit, onCon
             prefs.edit().putString("profile_photo_uri", photoUri).apply()
         }
     }
+    var backupBusy by remember { mutableStateOf(false) }
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            backupBusy = true
+            scope.launch {
+                val res = MedVaultBackupManager.exportToUri(context, uri)
+                backupBusy = false
+                res.onSuccess {
+                    haptics(MedVaultHaptics.Kind.SUCCESS)
+                    toast.show(it, LiquidToastKind.SUCCESS)
+                }.onFailure {
+                    haptics(MedVaultHaptics.Kind.ERROR)
+                    toast.show("Export failed: ${it.message}", LiquidToastKind.WARNING)
+                }
+            }
+        }
+    }
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            backupBusy = true
+            scope.launch {
+                val res = MedVaultBackupManager.importFromUri(context, uri)
+                backupBusy = false
+                res.onSuccess {
+                    displayName = prefs.getString("display_name", displayName) ?: displayName
+                    haptics(MedVaultHaptics.Kind.SUCCESS)
+                    toast.show(it, LiquidToastKind.SUCCESS)
+                }.onFailure {
+                    haptics(MedVaultHaptics.Kind.ERROR)
+                    toast.show("Import failed: ${it.message}", LiquidToastKind.WARNING)
+                }
+            }
+        }
+    }
     var editing by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     var showAbout by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
 
-    Column(Modifier.fillMaxSize().ambientObsidianCanvas().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 16.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxSize().ambientObsidianCanvas().windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout)).verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 16.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = ShellInk) }
             Column {
@@ -1090,7 +1489,9 @@ fun MedVaultSettingsScreen(onBack: () -> Unit, onStudySources: () -> Unit, onCon
                         label = { Text("Name") }
                     )
                     Button(onClick = {
-                         prefs.edit().putString("display_name", displayName.trim().ifBlank { "Medical student" }).putString("profile_photo_uri", photoUri).apply()
+                        prefs.edit().putString("display_name", displayName.trim().ifBlank { "Medical student" }).putString("profile_photo_uri", photoUri).apply()
+                        haptics(MedVaultHaptics.Kind.SUCCESS)
+                        toast.show("Profile saved", LiquidToastKind.SUCCESS)
                         editing = false
                     }) { Text("Save profile") }
                 }
@@ -1118,6 +1519,32 @@ fun MedVaultSettingsScreen(onBack: () -> Unit, onStudySources: () -> Unit, onCon
                 Icon(Icons.Default.ChevronRight, null, tint = ShellMuted)
             }
         }
+        Card(Modifier.fillMaxWidth().liquidPanel(LiquidTeal, 22.dp), colors = CardDefaults.cardColors(containerColor = Color.Transparent), shape = RoundedCornerShape(22.dp), border = null) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Save, null, tint = LiquidTeal, modifier = Modifier.size(24.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Local JSON Backup", color = ShellInk, fontWeight = FontWeight.SemiBold)
+                        Text("Zero-cloud safety net for planner, timestamps, bookmarks, watch history, QBank stats & preferences", color = ShellMuted, fontSize = 11.sp)
+                    }
+                    if (backupBusy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LiquidTeal)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        enabled = !backupBusy,
+                        onClick = { exportBackupLauncher.launch("medvault-backup-${java.time.LocalDate.now()}.json") },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = LiquidTeal.copy(alpha = 0.22f), contentColor = LiquidTeal)
+                    ) { Text("Export JSON", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                    OutlinedButton(
+                        enabled = !backupBusy,
+                        onClick = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Import JSON", fontSize = 12.sp, color = Color.White) }
+                }
+            }
+        }
         Card(Modifier.fillMaxWidth().liquidPanel(LiquidViolet, 22.dp).iosPressable { showAbout = !showAbout }, colors = CardDefaults.cardColors(containerColor = Color.Transparent), shape = RoundedCornerShape(22.dp), border = null) {
             Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1133,6 +1560,7 @@ fun MedVaultSettingsScreen(onBack: () -> Unit, onStudySources: () -> Unit, onCon
                 }
             }
         }
+        Spacer(Modifier.height(80.dp))
     }
 }
 
@@ -1170,80 +1598,252 @@ private val highYieldFacts = listOf(
     "Aortic regurgitation classically produces a wide pulse pressure."
 )
 
+internal fun spotlightMcqEntries(): List<Triple<Int, String, String>> =
+    starterMcqs.mapIndexed { idx, mcq -> Triple(idx, mcq.subject, mcq.question) }
+
 @Composable
 fun MedVaultQuestionScreen(onBack: () -> Unit, dailyMode: Boolean) {
+    val context = LocalContext.current
+    val toast = LocalLiquidToast.current
+    val haptics = rememberMedVaultHaptics()
+    val scope = rememberCoroutineScope()
     val todaySeed = remember { java.time.LocalDate.now().toEpochDay().toInt() }
-    var index by remember { mutableIntStateOf(Math.floorMod(todaySeed, starterMcqs.size)) }
-    var selected by remember { mutableIntStateOf(-1) }
-    var answered by remember { mutableStateOf(false) }
-    var factIndex by remember { mutableIntStateOf(Math.floorMod(todaySeed, highYieldFacts.size)) }
-    var completed by remember { mutableIntStateOf(0) }
-    val question = starterMcqs[index]
+    var stats by remember { mutableStateOf(QBankStore.load(context)) }
+    var selectedSubject by remember { mutableStateOf("All") }
+    var poolMode by remember { mutableIntStateOf(0) } // 0 = All, 1 = Mistakes, 2 = Bookmarked
+    var timedMode by remember { mutableStateOf(false) }
+    var secondsLeft by remember { mutableIntStateOf(30) }
 
-    Column(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF0B1428), Color(0xFF080B12), Color(0xFF100B1B))))) {
+    val subjects = remember { listOf("All") + starterMcqs.map { it.subject }.distinct().sorted() }
+    val filteredPool = remember(selectedSubject, poolMode, stats.mistakeIds, stats.bookmarkedIds, dailyMode) {
+        if (dailyMode) {
+            listOf(starterMcqs[Math.floorMod(todaySeed, starterMcqs.size)])
+        } else {
+            starterMcqs.filter { mcq ->
+                val subjectOk = selectedSubject == "All" || mcq.subject == selectedSubject
+                val poolOk = when (poolMode) {
+                    1 -> mcq.id in stats.mistakeIds
+                    2 -> mcq.id in stats.bookmarkedIds
+                    else -> true
+                }
+                subjectOk && poolOk
+            }
+        }
+    }
+
+    var index by remember(filteredPool.size, selectedSubject, poolMode) { mutableIntStateOf(0) }
+    val safeIndex = if (filteredPool.isEmpty()) 0 else index.coerceIn(0, filteredPool.lastIndex)
+    val question = filteredPool.getOrNull(safeIndex)
+    var selected by remember(question?.id) { mutableIntStateOf(-1) }
+    var answered by remember(question?.id) { mutableStateOf(false) }
+    var factIndex by remember { mutableIntStateOf(Math.floorMod(todaySeed, highYieldFacts.size)) }
+
+    LaunchedEffect(timedMode, answered, question?.id) {
+        if (timedMode && !answered && question != null) {
+            secondsLeft = 30
+            while (secondsLeft > 0 && !answered) {
+                kotlinx.coroutines.delay(1000L)
+                secondsLeft -= 1
+            }
+            if (secondsLeft == 0 && !answered) {
+                answered = true
+                val correct = selected == question.answerIndex
+                stats = QBankStore.recordAttempt(context, question.id, correct, dailyMode)
+                haptics(if (correct) MedVaultHaptics.Kind.SUCCESS else MedVaultHaptics.Kind.ERROR)
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().ambientObsidianCanvas().windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = ShellInk) }
             Column(Modifier.weight(1f)) {
                 Text(if (dailyMode) "Daily Dose" else "QBank Practice", color = ShellInk, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                Text(if (dailyMode) "One question. One useful fact." else "Original exam-style practice questions", color = ShellMuted, fontSize = 11.sp)
+                Text(
+                    if (dailyMode) "${stats.streak}d streak · ${stats.accuracyPercent}% accuracy"
+                    else "${stats.totalAttempted} solved · ${stats.accuracyPercent}% accuracy",
+                    color = ShellMuted,
+                    fontSize = 11.sp
+                )
             }
-            Text("${completed} solved", color = ShellMuted, fontSize = 11.sp)
+            if (!dailyMode) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (timedMode) Color(0xFFFF9F0A).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f),
+                    modifier = Modifier.clickable { timedMode = !timedMode; haptics(MedVaultHaptics.Kind.SELECTION) }
+                ) {
+                    Text(
+                        if (timedMode) "Timed" else "Tutor",
+                        color = if (timedMode) Color(0xFFFF9F0A) else ShellInk,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            } else if (stats.dailyCompletedToday) {
+                Text("✓ Done", color = Color(0xFF62D7C8), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
         }
+
         Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Card(colors = CardDefaults.cardColors(containerColor = HomePanel), shape = RoundedCornerShape(18.dp)) {
-                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(question.subject.uppercase(), color = ShellBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                        Text("MCQ ${index + 1}/${starterMcqs.size}", color = ShellMuted, fontSize = 11.sp)
-                    }
-                    Text(question.question, color = ShellInk, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                    question.options.forEachIndexed { optionIndex, option ->
-                        val isCorrect = answered && optionIndex == question.answerIndex
-                        val isWrongSelection = answered && selected == optionIndex && optionIndex != question.answerIndex
-                        Surface(
-                            modifier = Modifier.fillMaxWidth().clickable(enabled = !answered) { selected = optionIndex },
-                            shape = RoundedCornerShape(12.dp),
-                            color = when {
-                                isCorrect -> Color(0xFF173B31)
-                                isWrongSelection -> Color(0xFF422A31)
-                                selected == optionIndex -> HomePanelAlt
-                                else -> ShellBackground
+            if (!dailyMode) {
+                LiquidGlassSegmentedTabs(
+                    options = listOf("All", "Mistakes (${stats.mistakeIds.size})", "Saved (${stats.bookmarkedIds.size})"),
+                    selectedIndex = poolMode,
+                    onSelect = { poolMode = it },
+                    height = 36.dp
+                )
+                LiquidGlassCategoryRail(
+                    options = subjects.map { it to it },
+                    selectedId = selectedSubject,
+                    onSelect = { selectedSubject = it }
+                )
+            }
+
+            if (question == null) {
+                Card(Modifier.fillMaxWidth().liquidGlassCard(18.dp), colors = CardDefaults.cardColors(containerColor = Color.Transparent), shape = RoundedCornerShape(18.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            when (poolMode) {
+                                1 -> "No mistakes saved yet"
+                                2 -> "No bookmarked MCQs yet"
+                                else -> "No questions match this filter"
                             },
-                            border = androidx.compose.foundation.BorderStroke(1.dp, when {
-                                isCorrect -> Color(0xFF36A269)
-                                isWrongSelection -> Color(0xFFFF8F87)
-                                selected == optionIndex -> ShellBlue
-                                else -> HomeBorder
-                            })
-                        ) {
-                            Row(Modifier.fillMaxWidth().padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("${'A' + optionIndex}.", color = ShellMuted, fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.width(10.dp))
-                                Text(option, color = ShellInk, modifier = Modifier.weight(1f), fontSize = 14.sp)
-                                if (isCorrect) Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF6ED6A0))
-                                if (isWrongSelection) Icon(Icons.Default.Cancel, null, tint = Color(0xFFD85B55))
+                            color = ShellInk,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text("Switch filters to continue practicing.", color = ShellMuted, fontSize = 12.sp)
+                    }
+                }
+            } else {
+                val isBookmarked = question.id in stats.bookmarkedIds
+                Card(Modifier.fillMaxWidth().liquidGlassCard(20.dp, ShellBlue), colors = CardDefaults.cardColors(containerColor = Color.Transparent), shape = RoundedCornerShape(20.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(question.subject.uppercase(), color = ShellBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            if (timedMode && !answered) {
+                                Text(
+                                    "${secondsLeft}s",
+                                    color = if (secondsLeft <= 10) Color(0xFFFF8A80) else Color(0xFFFF9F0A),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Text("MCQ ${safeIndex + 1}/${filteredPool.size}", color = ShellMuted, fontSize = 11.sp)
+                            IconButton(
+                                onClick = {
+                                    val added = QBankStore.toggleBookmark(context, question.id)
+                                    stats = QBankStore.load(context)
+                                    haptics(if (added) MedVaultHaptics.Kind.SUCCESS else MedVaultHaptics.Kind.SELECTION)
+                                    toast.show(if (added) "Saved MCQ" else "Removed saved MCQ", LiquidToastKind.INFO)
+                                },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                    "Bookmark MCQ",
+                                    tint = if (isBookmarked) Color(0xFF9BC4FF) else ShellMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
-                    }
-                    if (answered) {
-                        Text(if (selected == question.answerIndex) "Correct" else "Incorrect · Correct answer: ${question.options[question.answerIndex]}", color = if (selected == question.answerIndex) Color(0xFF26965C) else Color(0xFFD85B55), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        Text(question.explanation, color = ShellMuted, fontSize = 13.sp)
-                    } else {
-                        Button(onClick = { if (selected >= 0) { answered = true; completed++ } }, enabled = selected >= 0, modifier = Modifier.fillMaxWidth()) { Text("Check answer") }
-                    }
-                    if (answered) {
-                        OutlinedButton(onClick = {
-                            index = (index + 1) % starterMcqs.size
-                            selected = -1
-                            answered = false
-                        }, modifier = Modifier.fillMaxWidth()) { Text("Next question") }
+                        Text(question.question, color = ShellInk, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                        question.options.forEachIndexed { optionIndex, option ->
+                            val isCorrect = answered && optionIndex == question.answerIndex
+                            val isWrongSelection = answered && selected == optionIndex && optionIndex != question.answerIndex
+                            Surface(
+                                modifier = Modifier.fillMaxWidth().clickable(enabled = !answered) {
+                                    selected = optionIndex
+                                    haptics(MedVaultHaptics.Kind.SELECTION)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = when {
+                                    isCorrect -> Color(0xFF173B31)
+                                    isWrongSelection -> Color(0xFF422A31)
+                                    selected == optionIndex -> HomePanelAlt
+                                    else -> ShellBackground.copy(alpha = 0.72f)
+                                },
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    when {
+                                        isCorrect -> Color(0xFF36A269)
+                                        isWrongSelection -> Color(0xFFFF8F87)
+                                        selected == optionIndex -> ShellBlue
+                                        else -> HomeBorder
+                                    }
+                                )
+                            ) {
+                                Row(Modifier.fillMaxWidth().padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("${'A' + optionIndex}.", color = ShellMuted, fontWeight = FontWeight.Bold)
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(option, color = ShellInk, modifier = Modifier.weight(1f), fontSize = 14.sp)
+                                    if (isCorrect) Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF6ED6A0))
+                                    if (isWrongSelection) Icon(Icons.Default.Cancel, null, tint = Color(0xFFD85B55))
+                                }
+                            }
+                        }
+                        if (answered) {
+                            val correct = selected == question.answerIndex
+                            Text(
+                                if (correct) "Correct" else "Incorrect · Correct answer: ${question.options[question.answerIndex]}",
+                                color = if (correct) Color(0xFF26965C) else Color(0xFFD85B55),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                            Text(question.explanation, color = ShellMuted, fontSize = 13.sp)
+                            if (!correct) {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            PlannerQuickAdd.addRevisionTask(
+                                                context = context,
+                                                title = "Revise MCQ: ${question.subject}",
+                                                subjectName = question.subject,
+                                                notes = question.question
+                                            )
+                                            haptics(MedVaultHaptics.Kind.SUCCESS)
+                                            toast.show("Added wrong MCQ to Revision Planner", LiquidToastKind.SUCCESS)
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Default.AddTask, null, modifier = Modifier.size(16.dp), tint = Color(0xFFFF9F0A))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Add to Revision Planner", color = Color(0xFFFF9F0A), fontSize = 12.sp)
+                                }
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    if (selected >= 0) {
+                                        answered = true
+                                        val correct = selected == question.answerIndex
+                                        stats = QBankStore.recordAttempt(context, question.id, correct, dailyMode)
+                                        haptics(if (correct) MedVaultHaptics.Kind.SUCCESS else MedVaultHaptics.Kind.ERROR)
+                                    }
+                                },
+                                enabled = selected >= 0,
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Check answer") }
+                        }
+                        if (answered && !dailyMode && filteredPool.size > 1) {
+                            OutlinedButton(
+                                onClick = {
+                                    index = (safeIndex + 1) % filteredPool.size
+                                    selected = -1
+                                    answered = false
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Next question") }
+                        }
                     }
                 }
             }
-            Card(colors = CardDefaults.cardColors(containerColor = HomePanelAlt), shape = RoundedCornerShape(16.dp)) {
+            Card(Modifier.fillMaxWidth().liquidGlassCard(18.dp, Color(0xFFBF5AF2)), colors = CardDefaults.cardColors(containerColor = Color.Transparent), shape = RoundedCornerShape(18.dp)) {
                 Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("HIGH-YIELD FACT", color = ShellBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     Text(highYieldFacts[factIndex], color = ShellInk, fontSize = 14.sp, fontWeight = FontWeight.Medium)
@@ -1251,13 +1851,17 @@ fun MedVaultQuestionScreen(onBack: () -> Unit, dailyMode: Boolean) {
                 }
             }
             Text("These are original practice questions, not claimed previous-year questions.", color = ShellMuted, fontSize = 10.sp)
+            Spacer(Modifier.height(24.dp))
         }
     }
 }
 
-
 @Composable
 fun MedVaultLibraryAccessLockScreen(onBack: () -> Unit, onUnlock: () -> Unit) {
+    val haptics = rememberMedVaultHaptics()
+    val reducedMotion = rememberReducedMotion()
+    val scope = rememberCoroutineScope()
+    val shakeOffset = remember { Animatable(0f) }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var incorrectPassword by remember { mutableStateOf(false) }
@@ -1265,7 +1869,8 @@ fun MedVaultLibraryAccessLockScreen(onBack: () -> Unit, onUnlock: () -> Unit) {
 
     Column(
         Modifier.fillMaxSize()
-            .background(Brush.linearGradient(listOf(Color(0xFF0B1428), Color(0xFF080B12), Color(0xFF100B1B))))
+            .ambientObsidianCanvas()
+            .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
             .padding(horizontal = 24.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
@@ -1274,7 +1879,10 @@ fun MedVaultLibraryAccessLockScreen(onBack: () -> Unit, onUnlock: () -> Unit) {
         }
         Spacer(Modifier.weight(0.35f))
         Column(
-            Modifier.fillMaxWidth().liquidGlassSurface(ShellBlue, 30.dp).padding(26.dp),
+            Modifier.fillMaxWidth()
+                .graphicsLayer { translationX = shakeOffset.value }
+                .liquidGlassSurface(if (incorrectPassword) Color(0xFFFF6B6B) else ShellBlue, 30.dp)
+                .padding(26.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -1297,7 +1905,7 @@ fun MedVaultLibraryAccessLockScreen(onBack: () -> Unit, onUnlock: () -> Unit) {
                 label = { Text("Password") },
                 placeholder = { Text("Enter password") },
                 visualTransformation = if (passwordVisible) androidx.compose.ui.text.input.VisualTransformation.None
-                    else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                else androidx.compose.ui.text.input.PasswordVisualTransformation(),
                 trailingIcon = {
                     IconButton(onClick = { passwordVisible = !passwordVisible }) {
                         Icon(
@@ -1326,10 +1934,19 @@ fun MedVaultLibraryAccessLockScreen(onBack: () -> Unit, onUnlock: () -> Unit) {
                     if (enteredHash == expectedPasswordHash) {
                         password = ""
                         incorrectPassword = false
+                        haptics(MedVaultHaptics.Kind.SUCCESS)
                         onUnlock()
                     } else {
                         password = ""
                         incorrectPassword = true
+                        haptics(MedVaultHaptics.Kind.ERROR)
+                        if (!reducedMotion) {
+                            scope.launch {
+                                listOf(-22f, 22f, -14f, 14f, -6f, 0f).forEach { target ->
+                                    shakeOffset.animateTo(target, tween(42))
+                                }
+                            }
+                        }
                     }
                 },
                 enabled = password.isNotEmpty(),

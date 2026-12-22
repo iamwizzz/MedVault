@@ -23,29 +23,37 @@ internal fun SkeletonBox(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 18.dp
 ) {
-    val transition = rememberInfiniteTransition(label = "skeleton_shimmer")
-    val progress by transition.animateFloat(
-        initialValue = -1f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "skeleton_shimmer_progress"
-    )
+    val reducedMotion = rememberReducedMotion()
+    val progress = if (reducedMotion) {
+        null
+    } else {
+        val transition = rememberInfiniteTransition(label = "skeleton_shimmer")
+        val value by transition.animateFloat(
+            initialValue = -1f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "skeleton_shimmer_progress"
+        )
+        value
+    }
     Canvas(modifier) {
         val radius = cornerRadius.toPx()
         drawRoundRect(
             color = Color(0xFF1C1C1E),
             cornerRadius = CornerRadius(radius, radius)
         )
-        val start = size.width * progress
-        val shimmer = Brush.linearGradient(
-            colors = listOf(Color.Transparent, Color(0xFF2C2C2E), Color.Transparent),
-            start = Offset(start, 0f),
-            end = Offset(start + size.width, size.height)
-        )
-        drawRoundRect(brush = shimmer, cornerRadius = CornerRadius(radius, radius))
+        if (progress != null) {
+            val start = size.width * progress
+            val shimmer = Brush.linearGradient(
+                colors = listOf(Color.Transparent, Color(0xFF2C2C2E), Color.Transparent),
+                start = Offset(start, 0f),
+                end = Offset(start + size.width, size.height)
+            )
+            drawRoundRect(brush = shimmer, cornerRadius = CornerRadius(radius, radius))
+        }
     }
 }
 

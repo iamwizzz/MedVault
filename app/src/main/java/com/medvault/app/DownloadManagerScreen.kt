@@ -535,11 +535,11 @@ private fun OfflineLectureCard(
 
                 Text(
                     if (file.isFile) {
-                        formatDownloadSize(file.length())
+                        "${formatDownloadSize(file.length())} · Offline ready"
                     } else {
                         "File missing"
                     },
-                    color = DownloadMuted,
+                    color = if (file.isFile) Color(0xFF62D7C8) else Color(0xFFFF8A80),
                     fontSize = 11.sp
                 )
             }

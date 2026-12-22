@@ -13,7 +13,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
-/** Bounded-range Telegram source for Media3. Seeks request the required byte range. */
+/** Bounded-range Telegram source for Media3. Enforces single active stream priority and flood-wait guards. */
 class TelegramRangeDataSource(
     private val auth: TelegramAuthManager,
     private val fileId: Int,
@@ -52,6 +52,8 @@ class TelegramRangeDataSource(
         bytes = ByteArray(0)
         bytesOffset = 0
         opened = true
+        // Immediately cancel any stale previous video stream priority.
+        TelegramTdLibGuard.activateStream(auth, fileId)
         transferInitializing(dataSpec)
         transferStarted(dataSpec)
         return remaining
@@ -76,7 +78,10 @@ class TelegramRangeDataSource(
     override fun getUri(): Uri? = uri
 
     override fun close() {
-        if (opened) { opened = false; transferEnded() }
+        if (opened) {
+            opened = false
+            transferEnded()
+        }
         uri = null
         bytes = ByteArray(0)
         bytesOffset = 0
@@ -128,16 +133,28 @@ class TelegramRangeDataSource(
     }
 
     private fun downloadRange(offset: Long, limit: Long): TdApi.File {
+        if (TelegramTdLibGuard.isFloodWaiting()) {
+            val waitSeconds = TelegramTdLibGuard.remainingWaitSeconds()
+            throw IOException("Telegram rate limit active. Try again in ${waitSeconds}s.")
+        }
+        TelegramTdLibGuard.activateStream(auth, fileId)
         val latch = CountDownLatch(1)
         val response = AtomicReference<TdApi.Object?>()
-        auth.sendRequest(TdApi.DownloadFile(fileId, 32, offset, limit, true)) {
+        auth.sendRequest(TdApi.DownloadFile(fileId, TelegramTdLibGuard.PRIORITY_STREAM, offset, limit, true)) {
             response.set(it)
             latch.countDown()
         }
         if (!latch.await(120, TimeUnit.SECONDS)) throw IOException("Timed out waiting for Telegram video data.")
         return when (val result = response.get()) {
-            is TdApi.File -> result
-            is TdApi.Error -> throw IOException("Telegram download error: ${result.message}")
+            is TdApi.File -> {
+                TelegramTdLibGuard.recordSuccess()
+                result
+            }
+            is TdApi.Error -> {
+                val wait = TelegramTdLibGuard.recordErrorIfFloodWait(result)
+                if (wait != null) throw IOException("Telegram rate limit active. Pausing for ${wait}s.")
+                throw IOException("Telegram download error: ${result.message}")
+            }
             else -> throw IOException("Unexpected Telegram media response.")
         }
     }

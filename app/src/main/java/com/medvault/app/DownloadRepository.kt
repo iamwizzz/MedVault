@@ -52,21 +52,25 @@ class DownloadRepository(context: Context) {
                 "$driveAccountKey:$driveFileId" in pausedIds(appContext)
             val isPaused = if (isTelegram) stableId in telegramPausedIds() else drivePaused
             if (work.state == WorkInfo.State.CANCELLED && !isPaused) return@mapNotNull null
-            if (work.state == WorkInfo.State.SUCCEEDED || work.state == WorkInfo.State.FAILED) return@mapNotNull null
+            if (work.state == WorkInfo.State.SUCCEEDED) return@mapNotNull null
             val source = if (isTelegram) "Telegram" else "Google Drive"
             val displayTitle = work.progress.getString(TelegramDownloadWorker.KEY_TITLE)
-                ?: work.progress.getString(DriveDownloadWorker.KEY_FILE_NAME) ?: "Download"
+                ?: work.progress.getString(DriveDownloadWorker.KEY_FILE_NAME) ?: work.outputData.getString("file_name") ?: "Download"
             val subtitle = work.progress.getString(TelegramDownloadWorker.KEY_SUBTITLE)
                 ?: "$source · video"
             val type = if (displayTitle.endsWith(".pdf", true)) DownloadMediaType.PDF else DownloadMediaType.VIDEO
             val downloaded = work.progress.getLong(DriveDownloadWorker.KEY_DOWNLOADED, 0L).coerceAtLeast(0L)
             val total = work.progress.getLong(DriveDownloadWorker.KEY_TOTAL, 0L).coerceAtLeast(0L)
             val percent = work.progress.getInt("progress", 0).coerceIn(0, 100)
-            val status = if (isPaused || work.state == WorkInfo.State.CANCELLED) DownloadStatus.PAUSED else DownloadStatus.DOWNLOADING
+            val status = when {
+                work.state == WorkInfo.State.FAILED -> DownloadStatus.FAILED
+                isPaused || work.state == WorkInfo.State.CANCELLED -> DownloadStatus.PAUSED
+                else -> DownloadStatus.DOWNLOADING
+            }
             ActiveDownload(stableId, displayTitle, subtitle, type, downloaded, total,
                 if (total > 0L) (downloaded.toFloat() / total).coerceIn(0f, 1f) else percent / 100f,
                 status, work)
-        }
+        }.distinctBy { it.fileId }
     }
 
     init {
