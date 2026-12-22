@@ -82,9 +82,16 @@ fun Modifier.medVaultClickable(
     val view = LocalView.current
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
+    val reducedMotion = rememberReducedMotion()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.97f else 1f,
-        animationSpec = if (pressed) tween(100) else spring(dampingRatio = 0.85f, stiffness = 350f),
+        targetValue = if (pressed && !reducedMotion) 0.97f else 1f,
+        animationSpec = if (reducedMotion) {
+            androidx.compose.animation.core.snap()
+        } else if (pressed) {
+            tween(100)
+        } else {
+            spring(dampingRatio = 0.85f, stiffness = 350f)
+        },
         label = "medvault_press_scale"
     )
     graphicsLayer { scaleX = scale; scaleY = scale }
