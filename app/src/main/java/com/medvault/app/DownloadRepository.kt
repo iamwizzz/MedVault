@@ -53,7 +53,7 @@ class DownloadRepository(context: Context) {
             val isPaused = if (isTelegram) stableId in telegramPausedIds() else drivePaused
             if (work.state == WorkInfo.State.CANCELLED && !isPaused) return@mapNotNull null
             if (work.state == WorkInfo.State.SUCCEEDED) return@mapNotNull null
-            val source = if (isTelegram) "Telegram" else "Google Drive"
+            val source = if (isTelegram) "Library" else "Cloud"
             val displayTitle = work.progress.getString(TelegramDownloadWorker.KEY_TITLE)
                 ?: work.progress.getString(DriveDownloadWorker.KEY_FILE_NAME) ?: work.outputData.getString("file_name") ?: "Download"
             val subtitle = work.progress.getString(TelegramDownloadWorker.KEY_SUBTITLE)
@@ -151,7 +151,7 @@ class DownloadRepository(context: Context) {
         .putString(TelegramDownloadWorker.KEY_TITLE, json.getString("title"))
         .putString(TelegramDownloadWorker.KEY_FILE_NAME, json.getString("fileName"))
         .putString(TelegramDownloadWorker.KEY_MIME_TYPE, json.getString("mimeType"))
-        .putString(TelegramDownloadWorker.KEY_SUBTITLE, json.optString("subjectName").takeIf { it.isNotBlank() }?.let { "$it • Video" } ?: "Video · Telegram")
+        .putString(TelegramDownloadWorker.KEY_SUBTITLE, json.optString("subjectName").takeIf { it.isNotBlank() }?.let { "$it • Video" } ?: "Video · Library")
         .putInt(TelegramDownloadWorker.KEY_FILE_ID, json.getInt("fileId"))
         .putLong(TelegramDownloadWorker.KEY_CHAT_ID, json.getLong("chatId"))
         .putLong(TelegramDownloadWorker.KEY_MESSAGE_ID, json.getLong("messageId"))

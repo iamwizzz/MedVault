@@ -21,7 +21,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Delete
@@ -168,7 +168,7 @@ object TelegramPdfStore {
         }
         if (TelegramTdLibGuard.isFloodWaiting()) {
             val wait = TelegramTdLibGuard.remainingWaitSeconds()
-            StudyMain.post { callback(Result.failure(IllegalStateException("Telegram rate limit active. Retry in ${wait}s."))) }
+            StudyMain.post { callback(Result.failure(IllegalStateException("Library is cooling down. Retry in ${wait}s."))) }
             return
         }
         // Guard against duplicate concurrent downloads for the same document.
@@ -194,7 +194,7 @@ object TelegramPdfStore {
             StudyIo.execute {
                 try {
                     val source = File(file.local.path)
-                    if (!source.isFile || source.length() == 0L) throw IllegalStateException("Telegram marked the PDF complete, but its local file is missing.")
+                    if (!source.isFile || source.length() == 0L) throw IllegalStateException("PDF download finished, but the local file is missing.")
                     target.parentFile?.mkdirs()
                     source.inputStream().use { input -> FileOutputStream(target).use { output -> input.copyTo(output) } }
                     if (target.length() == 0L) throw IllegalStateException("Downloaded PDF is empty.")
@@ -227,10 +227,10 @@ object TelegramPdfStore {
                     }
                     is TdApi.Error -> {
                         val wait = TelegramTdLibGuard.recordErrorIfFloodWait(result)
-                        val msg = if (wait != null) "Telegram rate limit active. Retry in ${wait}s." else result.message
+                        val msg = if (wait != null) "Library is cooling down. Retry in ${wait}s." else result.message
                         finish(Result.failure(IllegalStateException(msg)))
                     }
-                    else -> finish(Result.failure(IllegalStateException("Telegram returned an unexpected download response.")))
+                    else -> finish(Result.failure(IllegalStateException("Unexpected download response. Please retry.")))
                 }
             }
         }
@@ -285,10 +285,10 @@ fun TelegramStudySourcesSettingsScreen(onBack: () -> Unit, onConnectAccount: () 
     }
     Column(Modifier.fillMaxSize().ambientObsidianCanvas().windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout)).padding(horizontal = 16.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = Color.White) }
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White) }
             Column(Modifier.weight(1f)) {
                 Text("Study library sources", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text("Independent Telegram groups for Video, QBank and Notes", color = Color.White.copy(alpha = 0.62f), fontSize = 12.sp)
+                Text("Independent source groups for Video, QBank and Notes", color = Color.White.copy(alpha = 0.62f), fontSize = 12.sp)
             }
             if (busy) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
         }
@@ -463,15 +463,19 @@ fun TelegramDocumentLibraryScreen(
     LaunchedEffect(repo, sourceEdition, authState, retryGeneration) {
         val library = repo ?: return@LaunchedEffect
         selectedGroup = library.selectedTitle(sourceEdition)
+        if (topics.isEmpty()) {
+            val persisted = library.readPersistedTopicsForEdition(sourceEdition)
+            if (persisted.isNotEmpty()) topics = persisted
+        }
         if (authState !is TelegramAuthManager.State.Ready) {
-            busy = authState is TelegramAuthManager.State.Starting
+            busy = authState is TelegramAuthManager.State.Starting && topics.isEmpty()
             return@LaunchedEffect
         }
         if (library.selectedChatId(sourceEdition) == null) {
             busy = false
             return@LaunchedEffect
         }
-        busy = true
+        busy = topics.isEmpty()
         error = null
         library.loadTopics(sourceEdition) { result ->
             StudyMain.post {
@@ -533,10 +537,46 @@ fun TelegramDocumentLibraryScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { if (selectedTopic != null) { selectedTopic = null; documents = emptyList(); documentSearch = "" } else onBack() }) {
-                Icon(Icons.Default.ArrowBack, "Back", tint = MedVaultIOS.textPrimary)
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = MedVaultIOS.textPrimary)
             }
             Text(if (edition == MedVaultEdition.QBANK) "QBank Vault" else "Notes Vault",
                 Modifier.weight(1f), color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+            IconButton(
+                onClick = {
+                    val topic = selectedTopic
+                    val lib = repo
+                    if (lib != null && topic != null) {
+                        busy = true
+                        error = null
+                        lib.loadAllTopicMessages(topic, forceFullRefresh = true) { result ->
+                            StudyMain.post {
+                                busy = false
+                                result.onSuccess { messages ->
+                                    val freshDocuments = messages.mapNotNull { TelegramPdfDocument.fromMessage(topic.chatId, topic.topicId, it, topic.name) }
+                                        .distinctBy { it.stableId }
+                                    documents = freshDocuments
+                                    val cacheKey = "${sourceEdition.name}:${topic.chatId}:${topic.topicId}"
+                                    state.documentsCache[cacheKey] = freshDocuments
+                                }.onFailure { error = it.message ?: "Could not refresh this topic." }
+                            }
+                        }
+                    } else if (lib != null) {
+                        busy = true
+                        error = null
+                        lib.loadTopics(sourceEdition, forceRefresh = true) { result ->
+                            StudyMain.post {
+                                busy = false
+                                result.onSuccess { topics = it }.onFailure {
+                                    error = it.message ?: "Could not refresh documents."
+                                }
+                            }
+                        }
+                    }
+                },
+                enabled = !busy && authState is TelegramAuthManager.State.Ready
+            ) {
+                Icon(Icons.Default.Refresh, "Refresh", tint = MedVaultIOS.textPrimary)
+            }
             if (edition == MedVaultEdition.QBANK) {
                 TextButton(onClick = onOpenPractice) { Text("Practice", color = MedVaultIOS.accentPrimary, fontWeight = FontWeight.SemiBold) }
             }
@@ -637,6 +677,9 @@ fun TelegramDocumentLibraryScreen(
                             documentSearch = ""
                             val cacheKey = "${sourceEdition.name}:${topic.chatId}:${topic.topicId}"
                             val cachedDocuments = state.documentsCache[cacheKey]
+                                ?: repo?.cachedDocumentsForTopic(topic)?.takeIf { it.isNotEmpty() }?.also {
+                                    state.documentsCache[cacheKey] = it
+                                }
                             documents = cachedDocuments.orEmpty()
                             busy = cachedDocuments == null
                             error = null

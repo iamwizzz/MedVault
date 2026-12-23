@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.media.AudioManager
 import android.util.Rational
 import android.widget.Toast
 import android.view.WindowManager
@@ -41,6 +42,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.animateContentSize
@@ -48,6 +50,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -73,6 +76,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -100,6 +104,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
@@ -107,6 +113,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import org.drinkless.tdlib.TdApi
@@ -251,6 +258,7 @@ class MainActivity : ComponentActivity() {
         )
         WindowCompat.setDecorFitsSystemWindows(window, false)
         applyImmersiveMode()
+        TelegramLibraryRepository.warmDiskCacheIfNeeded(this)
 
         activeAccountId = DriveTokenVault.getActiveAccountId(this) ?: "default"
         activeAccountEmail = DriveTokenVault.accounts(this)
@@ -319,7 +327,7 @@ class MainActivity : ComponentActivity() {
             }
 
             LaunchedEffect(Unit) {
-                kotlinx.coroutines.delay(3200)
+                kotlinx.coroutines.delay(1650L)
                 showBrandSplash = false
             }
             LaunchedEffect(screen, fullscreen) {
@@ -537,7 +545,7 @@ class MainActivity : ComponentActivity() {
                             if (chatId == null || topicId == null || messageId == null) {
                                 Toast.makeText(
                                     this@MainActivity,
-                                    "This lecture's saved Telegram reference is invalid.",
+                                    "This lecture's saved reference is invalid.",
                                     Toast.LENGTH_LONG
                                 ).show()
                             } else {
@@ -558,7 +566,7 @@ class MainActivity : ComponentActivity() {
                                                                 } else {
                                                                     Toast.makeText(
                                                                         this@MainActivity,
-                                                                        "The saved Telegram message no longer contains a playable lecture.",
+                                                                        "This saved lecture is no longer available.",
                                                                         Toast.LENGTH_LONG
                                                                     ).show()
                                                                 }
@@ -585,7 +593,7 @@ class MainActivity : ComponentActivity() {
                                         is TelegramAuthManager.State.Failed -> runOnUiThread {
                                             Toast.makeText(
                                                 this@MainActivity,
-                                                "Telegram is unavailable: ${state.message}",
+                                                "Library service is unavailable: ${state.message}",
                                                 Toast.LENGTH_LONG
                                             ).show()
                                         }
@@ -980,11 +988,11 @@ class MainActivity : ComponentActivity() {
             val stableId = work.tags.firstOrNull { it.startsWith("medvault_telegram_id_") }
                 ?.removePrefix("medvault_telegram_id_")
             if (!stableId.isNullOrBlank() && downloadRepository.resumeTelegram(stableId) != null) {
-                Toast.makeText(this, "Telegram download queued again.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Download queued again.", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(
                     this,
-                    "Retry this Telegram download from its lecture listing.",
+                    "Retry this download from its lecture listing.",
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -1694,7 +1702,7 @@ class MainActivity : ComponentActivity() {
 
         val newPlayer = if (localPath != null) {
             // Default player data source supports local file URIs.
-            ExoPlayer.Builder(this).build()
+            buildHardenedExoPlayer(null)
         } else {
             val validToken = token
                 ?: throw IllegalStateException(
@@ -1718,11 +1726,7 @@ class MainActivity : ComponentActivity() {
                     httpFactory
                 )
 
-            ExoPlayer.Builder(this)
-                .setMediaSourceFactory(
-                    DefaultMediaSourceFactory(dataSourceFactory)
-                )
-                .build()
+            buildHardenedExoPlayer(DefaultMediaSourceFactory(dataSourceFactory))
         }
 
         player = newPlayer
@@ -1840,13 +1844,31 @@ class MainActivity : ComponentActivity() {
         telegramProgressRevision++
     }
 
+    private fun buildHardenedExoPlayer(mediaSourceFactory: MediaSource.Factory?): ExoPlayer {
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+        return ExoPlayer.Builder(this)
+            .apply {
+                if (mediaSourceFactory != null) setMediaSourceFactory(mediaSourceFactory)
+            }
+            .setAudioAttributes(audioAttributes, true)
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build()
+            .apply {
+                videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
+            }
+    }
+
     private fun reopenTelegramHistoryRecord(record: WatchRecord) {
         val parts = record.fileId.split(":", limit = 3)
         val chatId = parts.getOrNull(0)?.toLongOrNull()
         val topicId = parts.getOrNull(1)?.toIntOrNull()
         val messageId = parts.getOrNull(2)?.toLongOrNull()
         if (chatId == null || topicId == null || messageId == null) {
-            Toast.makeText(this, "This lecture's saved Telegram reference is invalid.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "This lecture's saved reference is invalid.", Toast.LENGTH_LONG).show()
             return
         }
         lateinit var manager: TelegramAuthManager
@@ -1876,7 +1898,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 is TelegramAuthManager.State.Failed -> runOnUiThread {
-                    Toast.makeText(this, "Telegram is unavailable: ${state.message}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "Library service is unavailable: ${state.message}", Toast.LENGTH_LONG).show()
                 }
                 else -> Unit
             }
@@ -1904,11 +1926,9 @@ class MainActivity : ComponentActivity() {
             ?.localPath?.let(::File)?.takeIf { it.isFile }
         val sourceFactory = TelegramRangeDataSource.Factory(auth, lecture.fileId, lecture.fileSizeBytes)
         val newPlayer = if (offlineCopy != null) {
-            ExoPlayer.Builder(this).build()
+            buildHardenedExoPlayer(null)
         } else {
-            ExoPlayer.Builder(this)
-                .setMediaSourceFactory(DefaultMediaSourceFactory(sourceFactory))
-                .build()
+            buildHardenedExoPlayer(DefaultMediaSourceFactory(sourceFactory))
         }
         newPlayer.setPlaybackSpeed(savedSpeed)
 
@@ -2055,6 +2075,9 @@ class MainActivity : ComponentActivity() {
         )
 
         pipMode = isInPictureInPictureMode
+        if (!isInPictureInPictureMode) {
+            applyImmersiveMode()
+        }
     }
 
     override fun onDestroy() {
@@ -2809,13 +2832,14 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
         error = null
         val cacheKey = "${selected.chatId}:${selected.topicId}"
         val cachedMessages = state.cachedTopicMessages(cacheKey)
+        val hasDiskLectures = repo?.cachedLecturesForTopic(selected)?.isNotEmpty() == true
         if (cachedMessages != null) {
             messages = cachedMessages
             busy = false
             hasMoreMessages = false
         } else {
             messages = emptyList()
-            busy = true
+            busy = !hasDiskLectures
             hasMoreMessages = false
         }
         val sourceRepo = repo
@@ -2990,9 +3014,13 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
         }
     }
     LaunchedEffect(repo, activeEdition, authState, editionLoadGeneration) {
-        val sourceRepo = repo
-        if (authState !is TelegramAuthManager.State.Ready || sourceRepo == null) {
-            busy = authState is TelegramAuthManager.State.Starting
+        val sourceRepo = repo ?: return@LaunchedEffect
+        if (topics.isEmpty()) {
+            val persisted = sourceRepo.readPersistedTopicsForEdition(activeEdition)
+            if (persisted.isNotEmpty()) topics = persisted
+        }
+        if (authState !is TelegramAuthManager.State.Ready) {
+            busy = authState is TelegramAuthManager.State.Starting && topics.isEmpty()
             return@LaunchedEffect
         }
         if (sourceRepo.selectedChatId(activeEdition) == null) {
@@ -3004,7 +3032,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
             return@LaunchedEffect
         }
         val generation = editionLoadGeneration
-        busy = true
+        busy = topics.isEmpty()
         error = null
         sourceRepo.loadTopics(activeEdition) { result ->
             if (editionLoadGeneration == generation) {
@@ -3013,8 +3041,10 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                     topics = it
                     state.topicsLoadedFor = activeEdition
                 }.onFailure {
-                    error = it.message ?: "Could not load subjects."
-                    state.topicsLoadedFor = null
+                    if (topics.isEmpty()) {
+                        error = it.message ?: "Could not load subjects."
+                        state.topicsLoadedFor = null
+                    }
                 }
             }
         }
@@ -3041,9 +3071,47 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                     busy = false
                     topicSearch = ""
                 } else onBack()
-            }) { Icon(Icons.Default.ArrowBack, "Back", tint = MedVaultIOS.textPrimary) }
+            }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = MedVaultIOS.textPrimary) }
             Text(topic?.name ?: "Video Library", Modifier.weight(1f), color = Color.White,
                 fontSize = 25.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (authState is TelegramAuthManager.State.Ready) {
+                IconButton(
+                    enabled = !busy,
+                    onClick = {
+                        val sourceRepo = repo ?: return@IconButton
+                        val open = topic
+                        if (open != null) {
+                            val requestId = state.beginTopicRequest()
+                            busy = true
+                            error = null
+                            sourceRepo.loadAllTopicMessages(open, forceFullRefresh = true, shouldContinue = { state.isCurrentTopicRequest(requestId) }) { result ->
+                                if (state.isCurrentTopicRequest(requestId)) {
+                                    busy = false
+                                    result.onSuccess {
+                                        messages = it
+                                        state.cacheTopicMessages("${open.chatId}:${open.topicId}", it)
+                                    }.onFailure { error = it.message ?: "Could not refresh lectures." }
+                                }
+                            }
+                        } else {
+                            val generation = editionLoadGeneration
+                            busy = true
+                            error = null
+                            sourceRepo.loadTopics(activeEdition, forceRefresh = true) { result ->
+                                if (editionLoadGeneration == generation) {
+                                    busy = false
+                                    result.onSuccess {
+                                        topics = it
+                                        state.topicsLoadedFor = activeEdition
+                                    }.onFailure { error = it.message ?: "Could not refresh subjects." }
+                                }
+                            }
+                        }
+                    }
+                ) {
+                    Icon(Icons.Default.Refresh, "Refresh library", tint = MedVaultIOS.textPrimary)
+                }
+            }
             if (topic == null) {
                 Box {
                     Surface(
@@ -3122,7 +3190,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
             ) {
                 Icon(Icons.Default.PauseCircle, null, tint = Color(0xFFFF9F0A), modifier = Modifier.size(18.dp))
                 Text(
-                    "Telegram rate limit active — pausing requests for ${floodWaitRemaining}s",
+                    "Library cooling down — resuming in ${floodWaitRemaining}s",
                     color = Color(0xFFFFD580),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium
@@ -3387,9 +3455,14 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
             }
             }
         } else {
-            val lectures = remember(targetTopic, messages) {
-                targetTopic?.let { selected -> messages.mapNotNull { TelegramLecture.fromMessage(selected.chatId, selected.topicId, it, selected.name) } }
-                    .orEmpty().distinctBy { it.stableId }.sortedBy { it.messageId }
+            val lectures = remember(targetTopic, messages, repo) {
+                targetTopic?.let { selected ->
+                    if (messages.isNotEmpty()) {
+                        messages.mapNotNull { TelegramLecture.fromMessage(selected.chatId, selected.topicId, it, selected.name) }
+                    } else {
+                        repo?.cachedLecturesForTopic(selected).orEmpty()
+                    }
+                }.orEmpty().distinctBy { it.stableId }.sortedBy { it.messageId }
             }
             error?.let { message ->
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -3400,6 +3473,10 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
             var lectureFilter by state.lectureFilter
             val watchById = remember(watchRecords, progressRevision) {
                 watchRecords.associateBy { it.fileId }
+            }
+            val localPositionsById = remember(progressRevision) {
+                val prefs = context.getSharedPreferences("telegram_playback_local", android.content.Context.MODE_PRIVATE)
+                prefs.all.mapNotNull { (k, v) -> (v as? Long)?.let { k to it } }.toMap()
             }
             val downloadedIds = remember(downloadedLectures) {
                 downloadedLectures.filter { File(it.localPath).isFile }.map { it.fileId }.toSet()
@@ -3416,18 +3493,18 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                 onSelect = { lectureFilter = it },
                 modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
             )
-            val filteredLectures = remember(lectures, topicSearch, lectureFilter, watchById, downloadedIds, progressRevision) {
+            val filteredLectures = remember(lectures, topicSearch, lectureFilter, watchById, localPositionsById, downloadedIds) {
                 val query = topicSearch.trim()
                 val byQuery = if (query.isEmpty()) lectures else lectures.filter { it.title.contains(query, ignoreCase = true) }
                 when (lectureFilter) {
                     "unwatched" -> byQuery.filter {
                         val rec = watchById[it.stableId]
-                        val pos = context.getSharedPreferences("telegram_playback_local", android.content.Context.MODE_PRIVATE).getLong(it.stableId, 0L)
+                        val pos = localPositionsById[it.stableId] ?: 0L
                         (rec == null || (!rec.completed && rec.positionMs <= 0L)) && pos <= 0L
                     }
                     "in_progress" -> byQuery.filter {
                         val rec = watchById[it.stableId]
-                        val pos = context.getSharedPreferences("telegram_playback_local", android.content.Context.MODE_PRIVATE).getLong(it.stableId, 0L)
+                        val pos = localPositionsById[it.stableId] ?: 0L
                         (rec != null && !rec.completed && rec.positionMs > 0L) || (rec == null && pos > 0L)
                     }
                     "completed" -> byQuery.filter { watchById[it.stableId]?.completed == true }
@@ -3450,9 +3527,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 104.dp)
             ) {
                 items(filteredLectures, key = { it.stableId }, contentType = { "lecture" }) { lecture ->
-                    val playedPositionMs = remember(lecture.stableId, progressRevision) {
-                        context.getSharedPreferences("telegram_playback_local", android.content.Context.MODE_PRIVATE).getLong(lecture.stableId, 0L)
-                    }
+                    val playedPositionMs = localPositionsById[lecture.stableId] ?: 0L
                     val progressFraction = if (lecture.durationSeconds > 0) (playedPositionMs.toFloat() / (lecture.durationSeconds * 1000f)).coerceIn(0f, 1f) else 0f
                     val displayTitle = remember(lecture.title) { lecture.title.replace(Regex("\\.(mp4|mkv|webm|mov)$", RegexOption.IGNORE_CASE), "") }
                     var thumbnailPath by remember(lecture.thumbnailFileId) { mutableStateOf<String?>(null) }
@@ -4475,6 +4550,11 @@ private fun VideoScreen(
     onMarkComplete: (TelegramLecture, Boolean) -> Unit = { _, _ -> },
     onOpenPdf: (File, String) -> Unit = { _, _ -> }
 ) {
+    val context = LocalContext.current
+    val activity = remember(context) { context as? Activity }
+    val audioManager = remember(context) {
+        context.getSystemService(android.content.Context.AUDIO_SERVICE) as AudioManager
+    }
     val workspaceScroll = rememberScrollState()
     var playing by remember(player) { mutableStateOf(player.isPlaying) }
     var playbackError by remember(player) { mutableStateOf<androidx.media3.common.PlaybackException?>(null) }
@@ -4484,7 +4564,40 @@ private fun VideoScreen(
     var speed by remember(player) { mutableFloatStateOf(player.playbackParameters.speed) }
     var controlsVisible by remember(player) { mutableStateOf(true) }
     var settingsExpanded by remember { mutableStateOf(false) }
+    var touchLocked by remember { mutableStateOf(false) }
+    var unlockPillVisible by remember { mutableStateOf(false) }
+    var tempBoostActive by remember { mutableStateOf(false) }
+    var savedSpeedBeforeBoost by remember { mutableFloatStateOf(1f) }
+    var seekHudText by remember { mutableStateOf<String?>(null) }
+    var hudMode by remember { mutableStateOf<String?>(null) } // "brightness" | "volume"
+    var hudLevel by remember { mutableFloatStateOf(0.5f) }
+    var hudSeq by remember { mutableIntStateOf(0) }
+    var seekSeq by remember { mutableIntStateOf(0) }
     val hapticView = LocalView.current
+    val configuration = LocalConfiguration.current
+    val isTabletSplit = !fullscreen && !pipMode && configuration.screenWidthDp >= 840 && lecture != null
+
+    // Keep screen awake strictly while actively playing video (and release on pause/minimize/dispose).
+    DisposableEffect(activity, playing, pipMode) {
+        val window = activity?.window
+        if (window != null && playing && !pipMode) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    // Restore normal playback speed if player or screen disposes during temporary 2x boost.
+    DisposableEffect(player) {
+        onDispose {
+            if (tempBoostActive) {
+                runCatching { player.setPlaybackSpeed(savedSpeedBeforeBoost) }
+            }
+        }
+    }
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
@@ -4497,7 +4610,7 @@ private fun VideoScreen(
                 playbackError = error
             }
             override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) {
-                speed = playbackParameters.speed
+                if (!tempBoostActive) speed = playbackParameters.speed
             }
         }
         player.addListener(listener)
@@ -4518,47 +4631,61 @@ private fun VideoScreen(
         }
     }
 
-    LaunchedEffect(controlsVisible, playing, isSeeking, settingsExpanded, fullscreen) {
-        if (controlsVisible && playing && !isSeeking && !settingsExpanded) {
+    LaunchedEffect(controlsVisible, playing, isSeeking, settingsExpanded, fullscreen, touchLocked) {
+        if (controlsVisible && playing && !isSeeking && !settingsExpanded && !touchLocked) {
             kotlinx.coroutines.delay(3200)
             controlsVisible = false
         }
     }
 
+    LaunchedEffect(unlockPillVisible) {
+        if (unlockPillVisible) {
+            kotlinx.coroutines.delay(2400)
+            unlockPillVisible = false
+        }
+    }
+
+    LaunchedEffect(hudSeq) {
+        if (hudMode != null) {
+            kotlinx.coroutines.delay(1100)
+            hudMode = null
+        }
+    }
+
+    LaunchedEffect(seekSeq) {
+        if (seekHudText != null) {
+            kotlinx.coroutines.delay(750)
+            seekHudText = null
+        }
+    }
+
     if (pipMode) {
         AndroidView(
-            factory = { context ->
-                PlayerView(context).apply {
+            factory = { ctx ->
+                PlayerView(ctx).apply {
                     this.player = player
                     useController = false
+                    keepScreenOn = true
                     setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
                 }
             },
-            update = { it.player = player },
+            update = {
+                it.player = player
+                it.keepScreenOn = playing
+            },
             modifier = Modifier.fillMaxSize().background(Color.Black)
         )
         return
     }
 
-    val glassShape = RoundedCornerShape(50)
-    val glassBorder = Brush.verticalGradient(
-        listOf(Color(0x88FFFFFF), Color(0x35FFFFFF), Color(0x18FFFFFF))
-    )
-
-    Column(
-        Modifier.fillMaxSize().background(if (fullscreen) Color.Black else AppBg)
-    ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .then(if (fullscreen) Modifier.weight(1f) else Modifier.aspectRatio(16f / 9f))
-                .background(Color.Black)
-        ) {
+    val videoSurface: @Composable (Modifier) -> Unit = { surfaceModifier ->
+        Box(surfaceModifier.background(Color.Black)) {
             AndroidView(
-                factory = { context ->
-                    PlayerView(context).apply {
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
                         this.player = player
                         useController = false
+                        keepScreenOn = playing
                         setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
                         setShutterBackgroundColor(android.graphics.Color.BLACK)
                     }
@@ -4566,32 +4693,213 @@ private fun VideoScreen(
                 update = { view ->
                     view.player = player
                     view.useController = false
+                    view.keepScreenOn = playing
                 },
                 modifier = Modifier.fillMaxSize()
             )
 
-            // The video remains edge-to-edge. Only the controls respect the
-            // physical display cutout and are positioned inside the safe area.
+            // Gesture layer: tap controls, double-tap seek ±10s, long-press 2× boost, vertical swipe brightness/volume.
             Box(
-                Modifier.fillMaxSize().pointerInput(duration) {
-                    detectTapGestures(
-                        onTap = {
-                            controlsVisible = !controlsVisible
-                            settingsExpanded = false
-                        },
-                        onDoubleTap = { offset ->
-                            val target = if (offset.x < size.width / 2f) {
-                                (player.currentPosition - 10_000L).coerceAtLeast(0L)
-                            } else {
-                                val next = player.currentPosition + 10_000L
-                                if (duration > 0L) next.coerceAtMost(duration) else next
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(duration, touchLocked) {
+                        detectTapGestures(
+                            onTap = {
+                                if (touchLocked) {
+                                    unlockPillVisible = !unlockPillVisible
+                                } else {
+                                    controlsVisible = !controlsVisible
+                                    settingsExpanded = false
+                                }
+                            },
+                            onDoubleTap = { offset ->
+                                if (touchLocked) {
+                                    unlockPillVisible = true
+                                    return@detectTapGestures
+                                }
+                                val rewinding = offset.x < size.width / 2f
+                                val target = if (rewinding) {
+                                    (player.currentPosition - 10_000L).coerceAtLeast(0L)
+                                } else {
+                                    val next = player.currentPosition + 10_000L
+                                    if (duration > 0L) next.coerceAtMost(duration) else next
+                                }
+                                player.seekTo(target)
+                                seekHudText = if (rewinding) "−10s" else "+10s"
+                                seekSeq++
+                                MedVaultHaptics.perform(hapticView, MedVaultHaptics.Kind.LIGHT)
+                                controlsVisible = true
+                            },
+                            onLongPress = {
+                                if (touchLocked) return@detectTapGestures
+                                savedSpeedBeforeBoost = speed
+                                tempBoostActive = true
+                                player.setPlaybackSpeed(2f)
+                                MedVaultHaptics.perform(hapticView, MedVaultHaptics.Kind.MEDIUM)
+                            },
+                            onPress = {
+                                try {
+                                    awaitRelease()
+                                } finally {
+                                    if (tempBoostActive) {
+                                        tempBoostActive = false
+                                        player.setPlaybackSpeed(savedSpeedBeforeBoost)
+                                    }
+                                }
                             }
-                            player.seekTo(target)
-                            controlsVisible = true
-                        }
+                        )
+                    }
+                    .pointerInput(touchLocked) {
+                        if (touchLocked) return@pointerInput
+                        var startIsLeft = true
+                        var startLevel = 0.5f
+                        var accumulatedDy = 0f
+                        detectVerticalDragGestures(
+                            onDragStart = { offset ->
+                                startIsLeft = offset.x < size.width / 2f
+                                accumulatedDy = 0f
+                                startLevel = if (startIsLeft) {
+                                    val currentAttr = activity?.window?.attributes?.screenBrightness ?: -1f
+                                    if (currentAttr in 0f..1f) currentAttr else 0.55f
+                                } else {
+                                    val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                    audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol.toFloat()
+                                }
+                            },
+                            onVerticalDrag = { change, dragAmount ->
+                                change.consume()
+                                accumulatedDy -= dragAmount
+                                val heightPx = size.height.coerceAtLeast(240).toFloat()
+                                val next = (startLevel + accumulatedDy / (heightPx * 0.8f)).coerceIn(0.02f, 1f)
+                                if (startIsLeft) {
+                                    activity?.window?.let { win ->
+                                        val lp = win.attributes
+                                        lp.screenBrightness = next
+                                        win.attributes = lp
+                                    }
+                                    hudMode = "brightness"
+                                } else {
+                                    val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                    val targetVol = (next * maxVol).toInt().coerceIn(0, maxVol)
+                                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                                    hudMode = "volume"
+                                }
+                                hudLevel = next
+                                hudSeq++
+                            }
+                        )
+                    }
+            )
+
+            // Temporary 2x speed pill
+            AnimatedVisibility(
+                visible = tempBoostActive,
+                enter = fadeIn(tween(120)) + scaleIn(initialScale = 0.92f),
+                exit = fadeOut(tween(120)),
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 18.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xCC111622),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.22f))
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Default.FastForward, null, tint = Color(0xFF55B8FF), modifier = Modifier.size(16.dp))
+                        Text("2× Speed", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            // Double-tap seek feedback pill
+            AnimatedVisibility(
+                visible = seekHudText != null,
+                enter = fadeIn(tween(100)) + scaleIn(initialScale = 0.9f),
+                exit = fadeOut(tween(180)),
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xB80E1420),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
+                ) {
+                    Text(
+                        seekHudText.orEmpty(),
+                        Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
                     )
                 }
-            )
+            }
+
+            // Brightness / Volume Liquid Glass HUD
+            AnimatedVisibility(
+                visible = hudMode != null,
+                enter = fadeIn(tween(110)),
+                exit = fadeOut(tween(180)),
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color(0xD8111622),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.20f))
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (hudMode == "brightness") Icons.Default.Brightness6
+                            else if (hudLevel <= 0.03f) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Box(
+                            Modifier.width(108.dp).height(5.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.2f))
+                        ) {
+                            Box(
+                                Modifier.fillMaxHeight().fillMaxWidth(hudLevel.coerceIn(0f, 1f)).clip(CircleShape)
+                                    .background(Color(0xFF38BDF8))
+                            )
+                        }
+                        Text("${(hudLevel * 100).toInt()}%", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            // Pocket lock unlock pill
+            AnimatedVisibility(
+                visible = touchLocked && unlockPillVisible,
+                enter = fadeIn(tween(140)),
+                exit = fadeOut(tween(180)),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 28.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xDC111622),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+                    modifier = Modifier.iosPressable(scaleDown = 0.94f, hapticTick = true) {
+                        touchLocked = false
+                        unlockPillVisible = false
+                        controlsVisible = true
+                    }
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Icon(Icons.Default.LockOpen, null, tint = Color(0xFF55B8FF), modifier = Modifier.size(16.dp))
+                        Text("Tap to unlock", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
 
             if (playbackError != null) {
                 Card(
@@ -4618,7 +4926,7 @@ private fun VideoScreen(
                 }
             }
 
-            PlayerControlsVisibility(visible = controlsVisible) {
+            PlayerControlsVisibility(visible = controlsVisible && !touchLocked) {
                 BoxWithConstraints(Modifier.fillMaxSize().then(if (fullscreen) Modifier.displayCutoutPadding() else Modifier)) {
                     val safe = if (fullscreen) 22.dp else 12.dp
                     Box(
@@ -4631,35 +4939,60 @@ private fun VideoScreen(
                             )
                         )
                     )
-                    Surface(Modifier.align(Alignment.TopStart).padding(start=safe,top=safe).size(36.dp).iosPressable(scaleDown = 0.90f, onClick = onClose),
-                        shape=CircleShape,color=Color.White.copy(alpha=0.12f),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=0.16f))) {
-                        Box(contentAlignment=Alignment.Center){Icon(Icons.Default.ArrowBack,"Back to lecture list",tint=Color.White,modifier=Modifier.size(21.dp))}
+                    Surface(Modifier.align(Alignment.TopStart).padding(start = safe, top = safe).size(36.dp).iosPressable(scaleDown = 0.90f, onClick = onClose),
+                        shape = CircleShape, color = Color.White.copy(alpha = 0.12f), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))) {
+                        Box(contentAlignment = Alignment.Center) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to lecture list", tint = Color.White, modifier = Modifier.size(21.dp)) }
                     }
-                    Surface(
-                        Modifier.align(Alignment.TopEnd).padding(end = safe, top = safe).size(36.dp)
-                            .iosPressable(scaleDown = 0.90f, onClick = onMinimize),
-                        shape = CircleShape, color = Color.White.copy(alpha = 0.12f),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+                    Row(
+                        Modifier.align(Alignment.TopEnd).padding(end = safe, top = safe),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.KeyboardArrowDown, "Minimize to mini-player", tint = Color.White, modifier = Modifier.size(24.dp))
+                        if (fullscreen) {
+                            Surface(
+                                Modifier.size(36.dp).iosPressable(scaleDown = 0.90f, hapticTick = true) {
+                                    touchLocked = true
+                                    controlsVisible = false
+                                    unlockPillVisible = true
+                                },
+                                shape = CircleShape, color = Color.White.copy(alpha = 0.12f),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.Lock, "Lock touch controls", tint = Color.White, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                        Surface(
+                            Modifier.size(36.dp).iosPressable(scaleDown = 0.90f, onClick = onMinimize),
+                            shape = CircleShape, color = Color.White.copy(alpha = 0.12f),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.KeyboardArrowDown, "Minimize to mini-player", tint = Color.White, modifier = Modifier.size(24.dp))
+                            }
                         }
                     }
-                    Row(Modifier.align(Alignment.Center),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(if(fullscreen)30.dp else 22.dp)){
-                        PlayerMinimalTransport(Icons.Default.Replay10,"Back 10 seconds",if(fullscreen)48.dp else 42.dp){
-                            player.seekTo((player.currentPosition-10_000L).coerceAtLeast(0L));controlsVisible=true
+                    Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (fullscreen) 30.dp else 22.dp)) {
+                        PlayerMinimalTransport(Icons.Default.Replay10, "Back 10 seconds", if (fullscreen) 48.dp else 42.dp) {
+                            player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
+                            seekHudText = "−10s"; seekSeq++
+                            controlsVisible = true
                         }
-                        PlayerMinimalTransport(if(playing)Icons.Default.Pause else Icons.Default.PlayArrow,if(playing)"Pause" else "Play",if(fullscreen)60.dp else 52.dp){
-                            if(player.isPlaying)player.pause() else player.play();controlsVisible=true
+                        PlayerMinimalTransport(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (playing) "Pause" else "Play", if (fullscreen) 60.dp else 52.dp) {
+                            if (player.isPlaying) player.pause() else player.play(); controlsVisible = true
                         }
-                        PlayerMinimalTransport(Icons.Default.Forward10,"Forward 10 seconds",if(fullscreen)48.dp else 42.dp){
-                            val target=player.currentPosition+10_000L;player.seekTo(if(duration>0L)target.coerceAtMost(duration)else target);controlsVisible=true
+                        PlayerMinimalTransport(Icons.Default.Forward10, "Forward 10 seconds", if (fullscreen) 48.dp else 42.dp) {
+                            val target = player.currentPosition + 10_000L
+                            player.seekTo(if (duration > 0L) target.coerceAtMost(duration) else target)
+                            seekHudText = "+10s"; seekSeq++
+                            controlsVisible = true
                         }
                     }
-                    Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start=safe,end=safe,bottom=if(fullscreen)safe else 7.dp)){
-                        PlayerTimeline(position,duration,{isSeeking=true;position=it},{val seeked=it.coerceIn(0L,duration.coerceAtLeast(0L));player.seekTo(seeked);position=seeked;isSeeking=false;if(duration>0L)onProgress(seeked,duration);MedVaultHaptics.perform(hapticView,MedVaultHaptics.Kind.LIGHT)},Modifier.fillMaxWidth().height(25.dp))
-                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                            Text("${formatTime(position)} / ${formatTime(duration)}",color=Color.White.copy(alpha=0.94f),fontSize=11.sp,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
+                    Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = safe, end = safe, bottom = if (fullscreen) safe else 7.dp)) {
+                        PlayerTimeline(position, duration, { isSeeking = true; position = it }, { val seeked = it.coerceIn(0L, duration.coerceAtLeast(0L)); player.seekTo(seeked); position = seeked; isSeeking = false; if (duration > 0L) onProgress(seeked, duration); MedVaultHaptics.perform(hapticView, MedVaultHaptics.Kind.LIGHT) }, Modifier.fillMaxWidth().height(25.dp))
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("${formatTime(position)} / ${formatTime(duration)}", color = Color.White.copy(alpha = 0.94f), fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                             if (fullscreen && lecture != null) {
                                 LiquidBookmarkButton(
                                     contentId = "video:" + lecture.stableId,
@@ -4669,38 +5002,74 @@ private fun VideoScreen(
                                     workspaceStyle = true
                                 )
                             }
-                            Surface(Modifier.height(29.dp).iosPressable(scaleDown = 0.94f) { settingsExpanded = !settingsExpanded },shape=RoundedCornerShape(9.dp),color=Color.White.copy(alpha=0.12f),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=0.12f))){
-                                Box(Modifier.padding(horizontal=9.dp),contentAlignment=Alignment.Center){Text(String.format(java.util.Locale.US,"%.2gx",speed),color=Color.White,fontSize=11.sp,fontWeight=FontWeight.SemiBold)}
+                            Surface(Modifier.height(29.dp).iosPressable(scaleDown = 0.94f) { settingsExpanded = !settingsExpanded }, shape = RoundedCornerShape(9.dp), color = Color.White.copy(alpha = 0.12f), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))) {
+                                Box(Modifier.padding(horizontal = 9.dp), contentAlignment = Alignment.Center) { Text(String.format(java.util.Locale.US, "%.2gx", speed), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
                             }
-                            Box(Modifier.size(34.dp).iosPressable(scaleDown = 0.90f, onClick = onPip), contentAlignment = Alignment.Center){Icon(Icons.Default.PictureInPictureAlt,"Picture in picture",tint=Color.White,modifier=Modifier.size(18.dp))}
-                            Box(Modifier.size(34.dp).iosPressable(scaleDown = 0.90f, onClick = onFullscreen), contentAlignment = Alignment.Center){Icon(if(fullscreen)Icons.Default.FullscreenExit else Icons.Default.Fullscreen,if(fullscreen)"Exit fullscreen" else "Fullscreen",tint=Color.White,modifier=Modifier.size(19.dp))}
+                            Box(Modifier.size(34.dp).iosPressable(scaleDown = 0.90f, onClick = onPip), contentAlignment = Alignment.Center) { Icon(Icons.Default.PictureInPictureAlt, "Picture in picture", tint = Color.White, modifier = Modifier.size(18.dp)) }
+                            Box(Modifier.size(34.dp).iosPressable(scaleDown = 0.90f, onClick = onFullscreen), contentAlignment = Alignment.Center) { Icon(if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen, if (fullscreen) "Exit fullscreen" else "Fullscreen", tint = Color.White, modifier = Modifier.size(19.dp)) }
                         }
                     }
-                    if(settingsExpanded) Column(Modifier.align(Alignment.BottomEnd).padding(end=safe,bottom=if(fullscreen)82.dp else 66.dp).width(118.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xF21B202A)).border(1.dp,Color.White.copy(alpha=0.12f),RoundedCornerShape(12.dp)).padding(5.dp)){
-                        listOf(0.5f,0.75f,1f,1.25f,1.5f,1.75f,2f).forEach{rate->
-                            Row(Modifier.fillMaxWidth().height(30.dp).clip(RoundedCornerShape(8.dp)).background(if(kotlin.math.abs(speed-rate)<0.01f)Color.White.copy(alpha=0.10f)else Color.Transparent).iosPressable(scaleDown = 0.96f, hapticTick = true) { speed=rate;player.setPlaybackSpeed(rate);settingsExpanded=false }.padding(horizontal=9.dp),verticalAlignment=Alignment.CenterVertically){
-                                Text(String.format(java.util.Locale.US,"%.2gx",rate),color=Color.White,fontSize=12.sp);Spacer(Modifier.weight(1f));if(kotlin.math.abs(speed-rate)<0.01f)Icon(Icons.Default.Check,null,tint=Color(0xFF8EBBFF),modifier=Modifier.size(14.dp))
+                    if (settingsExpanded) Column(Modifier.align(Alignment.BottomEnd).padding(end = safe, bottom = if (fullscreen) 82.dp else 66.dp).width(118.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xF21B202A)).border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp)).padding(5.dp)) {
+                        listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f).forEach { rate ->
+                            Row(Modifier.fillMaxWidth().height(30.dp).clip(RoundedCornerShape(8.dp)).background(if (kotlin.math.abs(speed - rate) < 0.01f) Color.White.copy(alpha = 0.10f) else Color.Transparent).iosPressable(scaleDown = 0.96f, hapticTick = true) { speed = rate; player.setPlaybackSpeed(rate); settingsExpanded = false }.padding(horizontal = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(String.format(java.util.Locale.US, "%.2gx", rate), color = Color.White, fontSize = 12.sp); Spacer(Modifier.weight(1f)); if (kotlin.math.abs(speed - rate) < 0.01f) Icon(Icons.Default.Check, null, tint = Color(0xFF8EBBFF), modifier = Modifier.size(14.dp))
                             }
                         }
                     }
                 }
             }
         }
+    }
 
-        if (!fullscreen && lecture != null) {
-            TelegramLectureWorkspace(
-                lecture = lecture,
-                player = player,
-                scrollState = workspaceScroll,
-                onSelectLecture = onSelectLecture,
-                watchRecords = watchRecords,
-                activeEdition = activeEdition,
-                onDownloadLecture = onDownloadLecture,
-                activeDownloads = activeDownloads,
-                downloadedLectures = downloadedLectures,
-                onMarkComplete = onMarkComplete,
-                onOpenPdf = onOpenPdf
+    if (isTabletSplit && lecture != null) {
+        Row(Modifier.fillMaxSize().background(AppBg)) {
+            Column(
+                Modifier.weight(0.62f).fillMaxHeight().background(Color.Black),
+                verticalArrangement = Arrangement.Center
+            ) {
+                videoSurface(Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+            }
+            Box(Modifier.width(1.dp).fillMaxHeight().background(Color.White.copy(alpha = 0.08f)))
+            Column(Modifier.weight(0.38f).fillMaxHeight()) {
+                TelegramLectureWorkspace(
+                    lecture = lecture,
+                    player = player,
+                    scrollState = workspaceScroll,
+                    onSelectLecture = onSelectLecture,
+                    watchRecords = watchRecords,
+                    activeEdition = activeEdition,
+                    onDownloadLecture = onDownloadLecture,
+                    activeDownloads = activeDownloads,
+                    downloadedLectures = downloadedLectures,
+                    onMarkComplete = onMarkComplete,
+                    onOpenPdf = onOpenPdf
+                )
+            }
+        }
+    } else {
+        Column(
+            Modifier.fillMaxSize().background(if (fullscreen) Color.Black else AppBg)
+        ) {
+            videoSurface(
+                Modifier
+                    .fillMaxWidth()
+                    .then(if (fullscreen) Modifier.weight(1f) else Modifier.aspectRatio(16f / 9f))
             )
+            if (!fullscreen && lecture != null) {
+                TelegramLectureWorkspace(
+                    lecture = lecture,
+                    player = player,
+                    scrollState = workspaceScroll,
+                    onSelectLecture = onSelectLecture,
+                    watchRecords = watchRecords,
+                    activeEdition = activeEdition,
+                    onDownloadLecture = onDownloadLecture,
+                    activeDownloads = activeDownloads,
+                    downloadedLectures = downloadedLectures,
+                    onMarkComplete = onMarkComplete,
+                    onOpenPdf = onOpenPdf
+                )
+            }
         }
     }
 }
@@ -5057,17 +5426,18 @@ internal fun formatDurationSeconds(totalSeconds: Long): String {
 @Composable
 private fun MedVaultBrandSplash() {
     val context = LocalContext.current
+    val reducedMotion = rememberReducedMotion()
     val mark = remember(context) {
         BitmapFactory.decodeResource(context.resources, R.drawable.medvault_emblem_freeform).asImageBitmap()
     }
-    val iconReveal = remember { Animatable(0f) }
-    val contentReveal = remember { Animatable(0f) }
+    val iconReveal = remember { Animatable(if (reducedMotion) 1f else 0f) }
+    val contentReveal = remember { Animatable(if (reducedMotion) 1f else 0f) }
     val ambient = rememberInfiniteTransition(label = "medvault-premium-ambient")
     val ambientPulse by ambient.animateFloat(
         initialValue = 0.92f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(3200, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            animation = tween(2200, easing = androidx.compose.animation.core.FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "ambient-pulse"
@@ -5075,22 +5445,27 @@ private fun MedVaultBrandSplash() {
     val logo = iconReveal.value
     val content = contentReveal.value
 
-    LaunchedEffect(Unit) {
-        iconReveal.animateTo(
-            1f,
-            animationSpec = androidx.compose.animation.core.spring(
-                dampingRatio = 0.86f,
-                stiffness = 115f
+    LaunchedEffect(reducedMotion) {
+        if (reducedMotion) {
+            iconReveal.snapTo(1f)
+            contentReveal.snapTo(1f)
+        } else {
+            iconReveal.animateTo(
+                1f,
+                animationSpec = androidx.compose.animation.core.spring(
+                    dampingRatio = 0.80f,
+                    stiffness = 220f
+                )
             )
-        )
-        kotlinx.coroutines.delay(180)
-        contentReveal.animateTo(
-            1f,
-            animationSpec = tween(
-                durationMillis = 760,
-                easing = androidx.compose.animation.core.FastOutSlowInEasing
+            kotlinx.coroutines.delay(60)
+            contentReveal.animateTo(
+                1f,
+                animationSpec = tween(
+                    durationMillis = 480,
+                    easing = androidx.compose.animation.core.FastOutSlowInEasing
+                )
             )
-        )
+        }
     }
 
     Box(

@@ -659,7 +659,7 @@ internal fun TelegramLectureWorkspace(
                             repeat(4) { SkeletonBox(Modifier.fillMaxWidth().height(78.dp), cornerRadius = 18.dp) }
                         }
                         error != null -> Text(
-                            "Unable to load this playlist. Check Telegram connection and retry.",
+                            "Unable to load this playlist. Check your connection and retry.",
                             color = Color(0xFF8E8E93),
                             fontSize = 13.sp
                         )

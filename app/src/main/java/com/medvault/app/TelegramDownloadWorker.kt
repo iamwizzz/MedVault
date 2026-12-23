@@ -199,8 +199,8 @@ class TelegramDownloadWorker(
     private fun setProgressAsyncCompat(progress: Int, downloaded: Long, total: Long) {
         setProgressAsync(
             Data.Builder()
-                .putString(KEY_TITLE, inputData.getString(KEY_TITLE) ?: "Telegram lecture")
-                .putString(KEY_SUBTITLE, inputData.getString(KEY_SUBTITLE) ?: "Video · Telegram")
+                .putString(KEY_TITLE, inputData.getString(KEY_TITLE) ?: "Study lecture")
+                .putString(KEY_SUBTITLE, inputData.getString(KEY_SUBTITLE) ?: "Video · Library")
                 .putString(DriveDownloadWorker.KEY_FILE_NAME, inputData.getString(KEY_FILE_NAME) ?: "lecture.mp4")
                 .putInt("progress", progress)
                 .putLong(DriveDownloadWorker.KEY_DOWNLOADED, downloaded)
@@ -219,7 +219,7 @@ class TelegramDownloadWorker(
             val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.createNotificationChannel(
                 NotificationChannel(
-                    CHANNEL_ID, "Telegram lecture downloads", NotificationManager.IMPORTANCE_LOW
+                    CHANNEL_ID, "Offline lecture downloads", NotificationManager.IMPORTANCE_LOW
                 )
             )
         }

@@ -9,15 +9,15 @@ import org.drinkless.tdlib.Client
 import org.drinkless.tdlib.TdApi
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Small boundary around the official TDLib Java/JNI client.
  */
 object TelegramTdLib {
-    private const val TAG = "MedVault-TDLib"
+    private const val TAG = "MedVault-Core"
 
     @Synchronized
     fun createClient(
@@ -29,25 +29,29 @@ object TelegramTdLib {
 
         return Client.create(
             { update -> updateHandler(update) },
-            { error -> Log.e(TAG, "TDLib update callback failed", error) },
-            { error -> Log.e(TAG, "TDLib callback failed", error) }
+            { error -> Log.e(TAG, "Core update callback failed", error) },
+            { error -> Log.e(TAG, "Core callback failed", error) }
         )
     }
 }
 
 /**
- * Central TDLib safety guardrails:
+ * Strict source safety guardrails tuned for low error rates and shared-library safety:
  * - Detects FLOOD_WAIT_X / HTTP 429 and enforces exponential backoff with UI countdown state.
+ * - Enforces minimum global spacing between metadata requests so rapid taps never burst.
  * - Caps active video streaming priority to max 1 file and cancels stale priorities immediately.
- * - Caps concurrent thumbnail downloads (max 2 in flight, priority 1) so scrolling never floods TDLib.
- * - Caps concurrent background lecture downloads (max 2 via semaphore) at priority 16 (< stream priority 32).
+ * - Caps concurrent thumbnail downloads (max 2 in flight, priority 1) so scrolling never floods.
+ * - Caps concurrent background lecture downloads to max 1 (priority 12 < stream priority 32).
  */
 object TelegramTdLibGuard {
-    private const val TAG = "MedVault-TDLibGuard"
+    private const val TAG = "MedVault-Guard"
     const val PRIORITY_STREAM = 32
-    const val PRIORITY_PDF = 24
-    const val PRIORITY_DOWNLOAD = 16
+    const val PRIORITY_PDF = 22
+    const val PRIORITY_DOWNLOAD = 12
     const val PRIORITY_THUMBNAIL = 1
+
+    private const val MIN_METADATA_SPACING_MS = 180L
+    private val lastMetadataRequestMs = AtomicLong(0L)
 
     private val floodWaitRegex = Regex(
         "(?:FLOOD_WAIT_|retry after\\s+)(\\d+)",
@@ -60,7 +64,8 @@ object TelegramTdLibGuard {
     private val activeStreamFileId = AtomicInteger(0)
     private val activePdfFileId = AtomicInteger(0)
 
-    val downloadConcurrencySemaphore = Semaphore(2, true)
+    // Strict single-file download queue for maximum stability and zero rate-limit bursts.
+    val downloadConcurrencySemaphore = Semaphore(1, true)
 
     private val thumbnailQueue = ConcurrentLinkedQueue<ThumbnailRequest>()
     private val thumbnailInFlight = AtomicInteger(0)
@@ -74,26 +79,37 @@ object TelegramTdLibGuard {
         val onPathReady: (String) -> Unit
     )
 
+    /** Returns delay (ms) required before dispatching the next metadata request. */
+    fun reserveMetadataDelayMs(): Long {
+        while (true) {
+            val now = System.currentTimeMillis()
+            val prev = lastMetadataRequestMs.get()
+            val nextAllowed = maxOf(now, prev + MIN_METADATA_SPACING_MS)
+            if (lastMetadataRequestMs.compareAndSet(prev, nextAllowed)) {
+                return (nextAllowed - now).coerceAtLeast(0L)
+            }
+        }
+    }
+
     fun parseFloodWaitSeconds(error: TdApi.Error): Long? {
         val message = error.message.orEmpty()
         val matchSeconds = floodWaitRegex.find(message)?.groupValues?.getOrNull(1)?.toLongOrNull()
         if (matchSeconds != null && matchSeconds > 0L) return matchSeconds
         if (error.code == 429 || message.contains("TOO_MANY_REQUESTS", ignoreCase = true)) {
-            return 10L
+            return 15L
         }
         return null
     }
 
     fun recordErrorIfFloodWait(error: TdApi.Error): Long? {
         val baseSeconds = parseFloodWaitSeconds(error) ?: return null
-        val hit = consecutiveFloodHits.incrementAndGet().coerceAtMost(4)
-        // Exponential backoff multiplier capped so we always obey Telegram's minimum + modest cushion.
+        val hit = consecutiveFloodHits.incrementAndGet().coerceAtMost(5)
         val waitSeconds = (baseSeconds * (1L shl (hit - 1))).coerceIn(baseSeconds, 300L)
         val deadline = System.currentTimeMillis() + waitSeconds * 1000L
         val current = mutableFloodWaitUntilMs.value
         if (deadline > current) {
             mutableFloodWaitUntilMs.value = deadline
-            Log.w(TAG, "TDLib flood wait detected: pausing for ${waitSeconds}s (code=${error.code})")
+            Log.w(TAG, "Rate limit detected: pausing for ${waitSeconds}s (code=${error.code})")
         }
         return waitSeconds
     }
@@ -111,10 +127,7 @@ object TelegramTdLibGuard {
         return if (diff <= 0L) 0L else (diff + 999L) / 1000L
     }
 
-    /**
-     * Ensures at most 1 active video stream holds high download priority.
-     * Any previous stream fileId is immediately cancelled (keeping cached bytes).
-     */
+    /** Ensures at most 1 active video stream holds high download priority. */
     fun activateStream(auth: TelegramAuthManager, fileId: Int) {
         if (fileId <= 0) return
         val previous = activeStreamFileId.getAndSet(fileId)
@@ -171,24 +184,32 @@ object TelegramTdLibGuard {
             }
             val next = thumbnailQueue.poll() ?: return
             thumbnailInFlight.incrementAndGet()
-            next.auth.sendRequest(TdApi.DownloadFile(next.fileId, PRIORITY_THUMBNAIL, 0L, 0L, true)) { result ->
-                try {
-                    when (result) {
-                        is TdApi.File -> {
-                            recordSuccess()
-                            val path = result.local?.path
-                            if (!path.isNullOrBlank() && java.io.File(path).isFile) {
-                                mainHandler.post { next.onPathReady(path) }
-                            }
-                        }
-                        is TdApi.Error -> recordErrorIfFloodWait(result)
-                    }
-                } finally {
+            val delayMs = reserveMetadataDelayMs()
+            mainHandler.postDelayed({
+                if (isFloodWaiting()) {
                     thumbnailActiveKeys.remove(next.fileId)
                     thumbnailInFlight.decrementAndGet()
-                    pumpThumbnails()
+                    return@postDelayed
                 }
-            }
+                next.auth.sendRequest(TdApi.DownloadFile(next.fileId, PRIORITY_THUMBNAIL, 0L, 0L, true)) { result ->
+                    try {
+                        when (result) {
+                            is TdApi.File -> {
+                                recordSuccess()
+                                val path = result.local?.path
+                                if (!path.isNullOrBlank() && java.io.File(path).isFile) {
+                                    mainHandler.post { next.onPathReady(path) }
+                                }
+                            }
+                            is TdApi.Error -> recordErrorIfFloodWait(result)
+                        }
+                    } finally {
+                        thumbnailActiveKeys.remove(next.fileId)
+                        thumbnailInFlight.decrementAndGet()
+                        pumpThumbnails()
+                    }
+                }
+            }, delayMs)
         }
     }
 }

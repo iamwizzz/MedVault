@@ -6,8 +6,10 @@ import android.os.Looper
 import org.drinkless.tdlib.TdApi
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -17,6 +19,7 @@ import java.util.concurrent.atomic.AtomicInteger
  *
  * Guardrails:
  * - Persists chat/forum/topic metadata locally with TTL to prevent redundant fetches.
+ * - Persists parsed topic lecture/PDF listings to disk so restarts render instantaneously.
  * - Performs incremental syncs (only fetches newer messages since the last cached ID).
  * - Throttles chat discovery (max 2 in flight) and paginates history with pacing delays.
  * - Detects FLOOD_WAIT_X and pauses requests with exponential backoff.
@@ -28,15 +31,99 @@ class TelegramLibraryRepository(context: Context, private val auth: TelegramAuth
     private val timeoutHandler = Handler(Looper.getMainLooper())
 
     companion object {
-        private const val REQUEST_TIMEOUT_MS = 12_000L
-        private const val TOPICS_TTL_MS = 15L * 60L * 1000L
-        private const val PAGE_PACING_MS = 120L
+        private const val REQUEST_TIMEOUT_MS = 14_000L
+        private const val TOPICS_TTL_MS = 6L * 60L * 60L * 1000L
+        private const val PAGE_PACING_MS = 220L
         private const val MAX_HISTORY_PAGES = 25
         private const val DISCOVERY_CONCURRENCY = 2
+        private val diskIo = Executors.newSingleThreadExecutor()
         private val topicCache = ConcurrentHashMap<String, List<TelegramForumTopic>>()
         private val topicCacheTimestamp = ConcurrentHashMap<String, Long>()
         private val messageCache = ConcurrentHashMap<String, List<TdApi.Message>>()
         private val lectureSnapshotCache = ConcurrentHashMap<String, List<TelegramLecture>>()
+        private val pdfSnapshotCache = ConcurrentHashMap<String, List<TelegramPdfDocument>>()
+        private val diskWarmed = AtomicBoolean(false)
+
+        private fun metaDir(context: Context): File =
+            File(context.applicationContext.filesDir, "library_meta").apply { mkdirs() }
+
+        /** Loads previously cached lecture JSON files into memory once per process for instant Spotlight search. */
+        fun warmDiskCacheIfNeeded(context: Context) {
+            if (!diskWarmed.compareAndSet(false, true)) return
+            diskIo.execute {
+                runCatching {
+                    val dir = metaDir(context)
+                    dir.listFiles()?.forEach { file ->
+                        if (file.name.startsWith("lectures_") && file.name.endsWith(".json")) {
+                            val key = file.name.removePrefix("lectures_").removeSuffix(".json").replace('_', ':')
+                            if (!lectureSnapshotCache.containsKey(key)) {
+                                parseLectures(file.readText()).takeIf { it.isNotEmpty() }?.let {
+                                    lectureSnapshotCache[key] = it
+                                }
+                            }
+                        } else if (file.name.startsWith("pdfs_") && file.name.endsWith(".json")) {
+                            val key = file.name.removePrefix("pdfs_").removeSuffix(".json").replace('_', ':')
+                            if (!pdfSnapshotCache.containsKey(key)) {
+                                parseDocuments(file.readText()).takeIf { it.isNotEmpty() }?.let {
+                                    pdfSnapshotCache[key] = it
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        private fun parseLectures(raw: String): List<TelegramLecture> = runCatching {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    add(
+                        TelegramLecture(
+                            stableId = obj.getString("stableId"),
+                            chatId = obj.getLong("chatId"),
+                            topicId = obj.getInt("topicId"),
+                            messageId = obj.getLong("messageId"),
+                            title = obj.optString("title", "Lecture"),
+                            fileName = obj.optString("fileName", "lecture.mp4"),
+                            caption = obj.optString("caption", ""),
+                            fileId = obj.optInt("fileId", 0),
+                            fileSizeBytes = obj.optLong("fileSizeBytes", 0L),
+                            durationSeconds = obj.optInt("durationSeconds", 0),
+                            mimeType = obj.optString("mimeType", "video/*"),
+                            thumbnailFileId = if (obj.has("thumbnailFileId") && !obj.isNull("thumbnailFileId")) obj.optInt("thumbnailFileId") else null,
+                            messageDate = obj.optInt("messageDate", 0),
+                            subjectName = obj.optString("subjectName", "")
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+
+        private fun parseDocuments(raw: String): List<TelegramPdfDocument> = runCatching {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    add(
+                        TelegramPdfDocument(
+                            stableId = obj.getString("stableId"),
+                            chatId = obj.getLong("chatId"),
+                            topicId = obj.getInt("topicId"),
+                            messageId = obj.getLong("messageId"),
+                            title = obj.optString("title", "PDF document"),
+                            fileName = obj.optString("fileName", "document.pdf"),
+                            caption = obj.optString("caption", ""),
+                            fileId = obj.optInt("fileId", 0),
+                            fileSizeBytes = obj.optLong("fileSizeBytes", 0L),
+                            messageDate = obj.optInt("messageDate", 0),
+                            subjectName = obj.optString("subjectName", "")
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
 
         /** Zero-network local cache snapshot for Spotlight Search & cross-linking. */
         fun cachedLecturesSnapshot(): List<TelegramLecture> =
@@ -46,13 +133,97 @@ class TelegramLibraryRepository(context: Context, private val auth: TelegramAuth
             val key = "$chatId:$topicId"
             messageCache.remove(key)
             lectureSnapshotCache.remove(key)
+            pdfSnapshotCache.remove(key)
         }
+    }
+
+    fun cachedLecturesForTopic(topic: TelegramForumTopic): List<TelegramLecture> {
+        val key = "${topic.chatId}:${topic.topicId}"
+        lectureSnapshotCache[key]?.let { return it }
+        val file = File(metaDir(appContext), "lectures_${topic.chatId}_${topic.topicId}.json")
+        if (!file.isFile) return emptyList()
+        val parsed = runCatching { parseLectures(file.readText()) }.getOrDefault(emptyList())
+        if (parsed.isNotEmpty()) lectureSnapshotCache[key] = parsed
+        return parsed
+    }
+
+    fun cachedDocumentsForTopic(topic: TelegramForumTopic): List<TelegramPdfDocument> {
+        val key = "${topic.chatId}:${topic.topicId}"
+        pdfSnapshotCache[key]?.let { return it }
+        val file = File(metaDir(appContext), "pdfs_${topic.chatId}_${topic.topicId}.json")
+        if (!file.isFile) return emptyList()
+        val parsed = runCatching { parseDocuments(file.readText()) }.getOrDefault(emptyList())
+        if (parsed.isNotEmpty()) pdfSnapshotCache[key] = parsed
+        return parsed
+    }
+
+    private fun persistLectures(topic: TelegramForumTopic, lectures: List<TelegramLecture>) {
+        val key = "${topic.chatId}:${topic.topicId}"
+        lectureSnapshotCache[key] = lectures
+        diskIo.execute {
+            runCatching {
+                val array = JSONArray()
+                lectures.forEach { lec ->
+                    array.put(
+                        JSONObject()
+                            .put("stableId", lec.stableId)
+                            .put("chatId", lec.chatId)
+                            .put("topicId", lec.topicId)
+                            .put("messageId", lec.messageId)
+                            .put("title", lec.title)
+                            .put("fileName", lec.fileName)
+                            .put("caption", lec.caption)
+                            .put("fileId", lec.fileId)
+                            .put("fileSizeBytes", lec.fileSizeBytes)
+                            .put("durationSeconds", lec.durationSeconds)
+                            .put("mimeType", lec.mimeType)
+                            .put("thumbnailFileId", lec.thumbnailFileId)
+                            .put("messageDate", lec.messageDate)
+                            .put("subjectName", lec.subjectName)
+                    )
+                }
+                File(metaDir(appContext), "lectures_${topic.chatId}_${topic.topicId}.json").writeText(array.toString())
+            }
+        }
+    }
+
+    private fun persistDocuments(topic: TelegramForumTopic, docs: List<TelegramPdfDocument>) {
+        val key = "${topic.chatId}:${topic.topicId}"
+        pdfSnapshotCache[key] = docs
+        diskIo.execute {
+            runCatching {
+                val array = JSONArray()
+                docs.forEach { doc ->
+                    array.put(
+                        JSONObject()
+                            .put("stableId", doc.stableId)
+                            .put("chatId", doc.chatId)
+                            .put("topicId", doc.topicId)
+                            .put("messageId", doc.messageId)
+                            .put("title", doc.title)
+                            .put("fileName", doc.fileName)
+                            .put("caption", doc.caption)
+                            .put("fileId", doc.fileId)
+                            .put("fileSizeBytes", doc.fileSizeBytes)
+                            .put("messageDate", doc.messageDate)
+                            .put("subjectName", doc.subjectName)
+                    )
+                }
+                File(metaDir(appContext), "pdfs_${topic.chatId}_${topic.topicId}.json").writeText(array.toString())
+            }
+        }
+    }
+
+    fun readPersistedTopicsForEdition(edition: MedVaultEdition): List<TelegramForumTopic> {
+        val chatId = selectedChatId(edition) ?: return emptyList()
+        val cacheKey = "${edition.name}:$chatId"
+        return topicCache[cacheKey] ?: readPersistedTopics(cacheKey)?.first.orEmpty()
     }
 
     private fun requestWithTimeout(request: TdApi.Function<*>, callback: (TdApi.Object) -> Unit) {
         if (TelegramTdLibGuard.isFloodWaiting()) {
             val remaining = TelegramTdLibGuard.remainingWaitSeconds()
-            callback(TdApi.Error(429, "Telegram rate limit active. Retrying in ${remaining}s."))
+            callback(TdApi.Error(429, "Server is cooling down. Please wait ${remaining}s and retry."))
             return
         }
         val completed = AtomicBoolean(false)
@@ -61,18 +232,29 @@ class TelegramLibraryRepository(context: Context, private val auth: TelegramAuth
                 callback(TdApi.Error(408, "Request timed out. Check your connection and retry."))
             }
         }
-        timeoutHandler.postDelayed(timeout, REQUEST_TIMEOUT_MS)
-        auth.sendRequest(request) { result ->
-            if (completed.compareAndSet(false, true)) {
-                timeoutHandler.removeCallbacks(timeout)
-                if (result is TdApi.Error) {
-                    TelegramTdLibGuard.recordErrorIfFloodWait(result)
-                } else {
-                    TelegramTdLibGuard.recordSuccess()
+        val pacingDelay = TelegramTdLibGuard.reserveMetadataDelayMs()
+        timeoutHandler.postDelayed({
+            if (completed.get()) return@postDelayed
+            if (TelegramTdLibGuard.isFloodWaiting()) {
+                if (completed.compareAndSet(false, true)) {
+                    val rem = TelegramTdLibGuard.remainingWaitSeconds()
+                    callback(TdApi.Error(429, "Server is cooling down. Please wait ${rem}s and retry."))
                 }
-                callback(result)
+                return@postDelayed
             }
-        }
+            timeoutHandler.postDelayed(timeout, REQUEST_TIMEOUT_MS)
+            auth.sendRequest(request) { result ->
+                if (completed.compareAndSet(false, true)) {
+                    timeoutHandler.removeCallbacks(timeout)
+                    if (result is TdApi.Error) {
+                        TelegramTdLibGuard.recordErrorIfFloodWait(result)
+                    } else {
+                        TelegramTdLibGuard.recordSuccess()
+                    }
+                    callback(result)
+                }
+            }
+        }, pacingDelay)
     }
 
     fun selectedChatId(edition: MedVaultEdition): Long? =
@@ -149,7 +331,7 @@ class TelegramLibraryRepository(context: Context, private val auth: TelegramAuth
                 return@requestWithTimeout
             }
             if (result !is TdApi.Chats) {
-                callback(Result.failure(IllegalStateException("TDLib did not return the chat list.")))
+                callback(Result.failure(IllegalStateException("Library server did not return the list.")))
                 return@requestWithTimeout
             }
             val chatIds = result.chatIds.distinct()
@@ -268,7 +450,7 @@ class TelegramLibraryRepository(context: Context, private val auth: TelegramAuth
                     return@requestWithTimeout
                 }
                 if (result !is TdApi.ForumTopics) {
-                    callback(Result.failure(IllegalStateException("TDLib did not return forum topics.")))
+                    callback(Result.failure(IllegalStateException("Library server did not return subjects.")))
                     return@requestWithTimeout
                 }
                 val topicPage = result.topics
@@ -317,7 +499,7 @@ class TelegramLibraryRepository(context: Context, private val auth: TelegramAuth
             when (result) {
                 is TdApi.Messages -> callback(Result.success(result.messages.sortedByDescending { it.id }))
                 is TdApi.Error -> callback(Result.failure(IllegalStateException(result.message)))
-                else -> callback(Result.failure(IllegalStateException("TDLib did not return topic messages.")))
+                else -> callback(Result.failure(IllegalStateException("Library server did not return messages.")))
             }
         }
     }
@@ -466,7 +648,11 @@ class TelegramLibraryRepository(context: Context, private val auth: TelegramAuth
 
     private fun storeMessages(topic: TelegramForumTopic, cacheKey: String, messages: List<TdApi.Message>) {
         messageCache[cacheKey] = messages
-        lectureSnapshotCache[cacheKey] = extractLectures(topic, messages)
+        val lectures = extractLectures(topic, messages)
+        persistLectures(topic, lectures)
+        val docs = messages.mapNotNull { TelegramPdfDocument.fromMessage(topic.chatId, topic.topicId, it, topic.name) }
+            .distinctBy { it.stableId }
+        if (docs.isNotEmpty()) persistDocuments(topic, docs)
     }
 
     fun extractLectures(topic: TelegramForumTopic, messages: List<TdApi.Message>): List<TelegramLecture> =
