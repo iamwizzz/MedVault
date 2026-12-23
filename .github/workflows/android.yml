@@ -12,6 +12,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     env:
       ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -87,7 +89,25 @@ jobs:
       - name: Build signed release APK
         run: gradle --no-daemon assembleRelease
 
-      - name: Upload release APK
+      - name: Publish APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          APK_PATH="$(ls -1 app/build/outputs/apk/release/*.apk | head -n 1)"
+          test -s "$APK_PATH"
+          cp "$APK_PATH" app/build/outputs/apk/release/MedVault-Android.apk
+          TAG="apk-latest"
+          NOTES="Latest signed release build (${GITHUB_SHA::7}, run #${GITHUB_RUN_NUMBER})."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "MedVault Android (Latest)" --notes "$NOTES" --prerelease
+          else
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "MedVault Android (Latest)" --notes "$NOTES" --prerelease
+          fi
+          gh release upload "$TAG" app/build/outputs/apk/release/MedVault-Android.apk --clobber
+
+      - name: Upload release APK artifact
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: MedVault-Android
