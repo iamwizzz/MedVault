@@ -1,14 +1,18 @@
 package com.medvault.app
 
+import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import android.util.LruCache
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
@@ -17,14 +21,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddTask
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.*
@@ -40,6 +45,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -209,6 +215,9 @@ fun MedVaultPdfViewerScreen(
     onOpenExternal: (File, String) -> Unit
 ) {
     val context = LocalContext.current
+    val activity = remember(context) { context as? Activity }
+    val configuration = LocalConfiguration.current
+    val canTwoPage = configuration.screenWidthDp >= 720
     val haptics = rememberMedVaultHaptics()
     val toast = LocalLiquidToast.current
     val scope = rememberCoroutineScope()
@@ -217,7 +226,13 @@ fun MedVaultPdfViewerScreen(
     var currentPage by remember(file.absolutePath, initialPage) {
         mutableIntStateOf((initialPage ?: PdfReaderStore.lastPage(context, file)).coerceAtLeast(0))
     }
+    var twoPageMode by remember(canTwoPage) { mutableStateOf(false) }
+    val effectiveTwoPage = canTwoPage && twoPageMode
+    val pageCache = remember(file.absolutePath) {
+        object : LruCache<Int, Bitmap>(4) {}
+    }
     var bitmap by remember(file.absolutePath) { mutableStateOf<Bitmap?>(null) }
+    var secondBitmap by remember(file.absolutePath) { mutableStateOf<Bitmap?>(null) }
     var loading by remember(file.absolutePath) { mutableStateOf(true) }
     var error by remember(file.absolutePath) { mutableStateOf<String?>(null) }
     var darkTint by remember { mutableStateOf(PdfReaderStore.darkTint(context)) }
@@ -226,10 +241,17 @@ fun MedVaultPdfViewerScreen(
     }
     var showBookmarksDialog by remember { mutableStateOf(false) }
 
-    var scale by remember(currentPage) { mutableFloatStateOf(1f) }
-    var offset by remember(currentPage) { mutableStateOf(Offset.Zero) }
+    var scale by remember(currentPage, effectiveTwoPage) { mutableFloatStateOf(1f) }
+    var offset by remember(currentPage, effectiveTwoPage) { mutableStateOf(Offset.Zero) }
 
     val rendererHolder = remember(file.absolutePath) { mutableStateOf<Pair<ParcelFileDescriptor, PdfRenderer>?>(null) }
+
+    // Keep screen awake while actively reading study notes/PDFs.
+    DisposableEffect(activity) {
+        val window = activity?.window
+        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
 
     DisposableEffect(file.absolutePath) {
         val job = scope.launch(Dispatchers.IO) {
@@ -254,6 +276,7 @@ fun MedVaultPdfViewerScreen(
         onDispose {
             job.cancel()
             PdfReaderStore.saveLastPage(context, file, currentPage)
+            pageCache.evictAll()
             val pair = rendererHolder.value
             rendererHolder.value = null
             runCatching { pair?.second?.close() }
@@ -261,31 +284,55 @@ fun MedVaultPdfViewerScreen(
         }
     }
 
-    LaunchedEffect(rendererHolder.value, currentPage) {
+    fun renderPageIntoCache(renderer: PdfRenderer, pageIndex: Int): Bitmap? {
+        if (pageIndex !in 0 until renderer.pageCount) return null
+        pageCache.get(pageIndex)?.let { return it }
+        return runCatching {
+            synchronized(renderer) {
+                renderer.openPage(pageIndex).use { page ->
+                    val targetWidth = if (effectiveTwoPage) 1080 else 1440
+                    val targetHeight = (targetWidth.toFloat() * page.height / page.width.coerceAtLeast(1))
+                        .toInt().coerceIn(320, 2600)
+                    val out = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+                    out.eraseColor(android.graphics.Color.WHITE)
+                    page.render(out, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    pageCache.put(pageIndex, out)
+                    out
+                }
+            }
+        }.getOrNull()
+    }
+
+    LaunchedEffect(rendererHolder.value, currentPage, effectiveTwoPage) {
         val renderer = rendererHolder.value?.second ?: return@LaunchedEffect
         if (currentPage !in 0 until renderer.pageCount) return@LaunchedEffect
         PdfReaderStore.saveLastPage(context, file, currentPage)
-        val rendered = withContext(Dispatchers.IO) {
-            runCatching {
-                synchronized(renderer) {
-                    renderer.openPage(currentPage).use { page ->
-                        val targetWidth = 1440
-                        val targetHeight = (targetWidth.toFloat() * page.height / page.width.coerceAtLeast(1))
-                            .toInt().coerceIn(320, 2600)
-                        val out = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
-                        out.eraseColor(android.graphics.Color.WHITE)
-                        page.render(out, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        out
-                    }
-                }
-            }.getOrNull()
+        // Serve instantaneously from LRU cache when available.
+        pageCache.get(currentPage)?.let { bitmap = it }
+        if (effectiveTwoPage && currentPage + 1 < renderer.pageCount) {
+            pageCache.get(currentPage + 1)?.let { secondBitmap = it }
+        } else {
+            secondBitmap = null
         }
-        if (rendered != null) {
-            bitmap = rendered
+        val renderedPair = withContext(Dispatchers.IO) {
+            val first = renderPageIntoCache(renderer, currentPage)
+            val second = if (effectiveTwoPage && currentPage + 1 < renderer.pageCount) {
+                renderPageIntoCache(renderer, currentPage + 1)
+            } else null
+            first to second
+        }
+        renderedPair.first?.let { bitmap = it }
+        secondBitmap = renderedPair.second
+        // Background prefetch adjacent pages for instant turns.
+        launch(Dispatchers.IO) {
+            val prefetchNext = if (effectiveTwoPage) currentPage + 2 else currentPage + 1
+            renderPageIntoCache(renderer, prefetchNext)
+            renderPageIntoCache(renderer, currentPage - 1)
         }
     }
 
     val isCurrentPageBookmarked = pageBookmarks.any { it.pageIndex == currentPage }
+    val pageStep = if (effectiveTwoPage) 2 else 1
     val darkMatrix = remember {
         ColorFilter.colorMatrix(
             ColorMatrix(
@@ -317,7 +364,7 @@ fun MedVaultPdfViewerScreen(
             horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.Default.ArrowBack, "Back", tint = Color.White)
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White)
             }
             Column(Modifier.weight(1f)) {
                 Text(
@@ -329,10 +376,25 @@ fun MedVaultPdfViewerScreen(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    if (pageCount > 0) "Page ${currentPage + 1} of $pageCount" else "Offline PDF",
+                    if (pageCount > 0) {
+                        if (effectiveTwoPage && currentPage + 1 < pageCount) "Pages ${currentPage + 1}–${currentPage + 2} of $pageCount"
+                        else "Page ${currentPage + 1} of $pageCount"
+                    } else "Offline PDF",
                     color = MedVaultIOS.textSecondary,
                     fontSize = 11.sp
                 )
+            }
+            if (canTwoPage) {
+                IconButton(onClick = {
+                    twoPageMode = !twoPageMode
+                    haptics(MedVaultHaptics.Kind.SELECTION)
+                }) {
+                    Icon(
+                        Icons.Default.MenuBook,
+                        "Toggle two-page textbook spread",
+                        tint = if (twoPageMode) Color(0xFF55B8FF) else Color.White
+                    )
+                }
             }
             IconButton(onClick = {
                 val added = PdfReaderStore.toggleBookmark(context, file, title, currentPage)
@@ -379,12 +441,30 @@ fun MedVaultPdfViewerScreen(
             }
         }
 
-        // Page Viewport with Pinch-to-Zoom & Double-Tap Zoom
+        // Page Viewport with Pinch-to-Zoom, Double-Tap Zoom & Swipe Paging
         Box(
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .background(if (darkTint) Color(0xFF0A0B0F) else Color(0xFF14161D))
+                .pointerInput(currentPage, pageCount, scale, effectiveTwoPage) {
+                    if (scale <= 1.05f && pageCount > 1) {
+                        var totalDrag = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { totalDrag = 0f },
+                            onHorizontalDrag = { _, dragAmount -> totalDrag += dragAmount },
+                            onDragEnd = {
+                                if (totalDrag < -110f && currentPage + pageStep < pageCount) {
+                                    currentPage = (currentPage + pageStep).coerceAtMost(pageCount - 1)
+                                    haptics(MedVaultHaptics.Kind.SELECTION)
+                                } else if (totalDrag > 110f && currentPage > 0) {
+                                    currentPage = (currentPage - pageStep).coerceAtLeast(0)
+                                    haptics(MedVaultHaptics.Kind.SELECTION)
+                                }
+                            }
+                        )
+                    }
+                }
                 .pointerInput(currentPage) {
                     detectTapGestures(
                         onDoubleTap = {
@@ -424,6 +504,38 @@ fun MedVaultPdfViewerScreen(
                     Text(error.orEmpty(), color = Color(0xFFFF8A80), fontSize = 13.sp)
                     OutlinedButton(onClick = { onOpenExternal(file, title) }) {
                         Text("Open with external app")
+                    }
+                }
+                effectiveTwoPage && bitmap != null -> Row(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(8.dp)
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offset.x
+                            translationY = offset.y
+                        },
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Image(
+                        bitmap = bitmap!!.asImageBitmap(),
+                        contentDescription = "PDF page ${currentPage + 1}",
+                        contentScale = ContentScale.Fit,
+                        colorFilter = if (darkTint) darkMatrix else null,
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                    if (secondBitmap != null) {
+                        Image(
+                            bitmap = secondBitmap!!.asImageBitmap(),
+                            contentDescription = "PDF page ${currentPage + 2}",
+                            contentScale = ContentScale.Fit,
+                            colorFilter = if (darkTint) darkMatrix else null,
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
                     }
                 }
                 bitmap != null -> Image(
@@ -473,7 +585,10 @@ fun MedVaultPdfViewerScreen(
                 ) {
                     IconButton(
                         enabled = currentPage > 0,
-                        onClick = { currentPage--; haptics(MedVaultHaptics.Kind.SELECTION) }
+                        onClick = {
+                            currentPage = (currentPage - pageStep).coerceAtLeast(0)
+                            haptics(MedVaultHaptics.Kind.SELECTION)
+                        }
                     ) {
                         Icon(Icons.Default.ChevronLeft, "Previous page", tint = if (currentPage > 0) Color.White else MedVaultIOS.textTertiary)
                     }
@@ -481,7 +596,8 @@ fun MedVaultPdfViewerScreen(
                         Icon(Icons.Default.Bookmark, null, tint = Color(0xFF9BC4FF), modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(5.dp))
                         Text(
-                            "${currentPage + 1} / $pageCount" +
+                            if (effectiveTwoPage && currentPage + 1 < pageCount) "${currentPage + 1}–${currentPage + 2} / $pageCount"
+                            else "${currentPage + 1} / $pageCount" +
                                 if (pageBookmarks.isNotEmpty()) "  ·  ${pageBookmarks.size} saved" else "",
                             color = Color.White,
                             fontSize = 12.sp,
@@ -489,8 +605,11 @@ fun MedVaultPdfViewerScreen(
                         )
                     }
                     IconButton(
-                        enabled = currentPage < pageCount - 1,
-                        onClick = { currentPage++; haptics(MedVaultHaptics.Kind.SELECTION) }
+                        enabled = currentPage + pageStep <= pageCount - 1 || currentPage < pageCount - 1,
+                        onClick = {
+                            currentPage = (currentPage + pageStep).coerceAtMost(pageCount - 1)
+                            haptics(MedVaultHaptics.Kind.SELECTION)
+                        }
                     ) {
                         Icon(
                             Icons.Default.ChevronRight,

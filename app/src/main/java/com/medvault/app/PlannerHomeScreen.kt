@@ -15,12 +15,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -161,50 +163,79 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
         else destination = PlannerDestination.OVERVIEW
     }
 
+    val isTablet = LocalConfiguration.current.screenWidthDp >= 840
+    val sidebarContent: @Composable (Boolean) -> Unit = { inDrawer ->
+        Column(
+            Modifier
+                .fillMaxHeight()
+                .padding(horizontal = if (inDrawer) 16.dp else 14.dp, vertical = 22.dp)
+                .then(if (!inDrawer) Modifier.windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.navigationBars)) else Modifier)
+        ) {
+            Text("MEDVAULT", color = PlannerAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+            Text("Study Planner", color = PlannerInk, fontSize = if (inDrawer) 25.sp else 21.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(22.dp))
+            PlannerDestination.entries.forEach { item ->
+                val selected = destination == item
+                NavigationDrawerItem(
+                    icon = { Icon(item.icon, null) },
+                    label = { Text(item.label, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    selected = selected,
+                    onClick = {
+                        destination = item
+                        haptics(MedVaultHaptics.Kind.SELECTION)
+                        if (inDrawer) scope.launch { plannerDrawerState.close() }
+                    },
+                    shape = RoundedCornerShape(15.dp),
+                    colors = NavigationDrawerItemDefaults.colors(
+                        selectedContainerColor = PlannerAccent.copy(alpha = 0.16f),
+                        selectedIconColor = PlannerAccent,
+                        selectedTextColor = PlannerInk,
+                        unselectedIconColor = PlannerMuted,
+                        unselectedTextColor = PlannerMuted
+                    )
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+            NavigationDrawerItem(
+                icon = { Icon(Icons.AutoMirrored.Filled.ArrowBack, null) },
+                label = { Text("Back to MedVault", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                selected = false,
+                onClick = onBack,
+                colors = NavigationDrawerItemDefaults.colors(unselectedIconColor = PlannerMuted, unselectedTextColor = PlannerMuted)
+            )
+        }
+    }
+
     ModalNavigationDrawer(
         drawerState = plannerDrawerState,
-        gesturesEnabled = true,
+        gesturesEnabled = !isTablet,
         drawerContent = {
-            ModalDrawerSheet(
-                modifier = Modifier.width(304.dp).fillMaxHeight(),
-                drawerContainerColor = Color(0xF5111827),
-                drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp)
-            ) {
-                Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 22.dp)) {
-                    Text("MEDVAULT", color = PlannerAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-                    Text("Study Planner", color = PlannerInk, fontSize = 25.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(22.dp))
-                    PlannerDestination.entries.forEach { item ->
-                        val selected = destination == item
-                        NavigationDrawerItem(
-                            icon = { Icon(item.icon, null) },
-                            label = { Text(item.label, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal) },
-                            selected = selected,
-                            onClick = { destination = item; haptics(MedVaultHaptics.Kind.SELECTION); scope.launch { plannerDrawerState.close() } },
-                            shape = RoundedCornerShape(15.dp),
-                            colors = NavigationDrawerItemDefaults.colors(
-                                selectedContainerColor = PlannerAccent.copy(alpha = 0.16f),
-                                selectedIconColor = PlannerAccent,
-                                selectedTextColor = PlannerInk,
-                                unselectedIconColor = PlannerMuted,
-                                unselectedTextColor = PlannerMuted
-                            )
-                        )
-                    }
-                    Spacer(Modifier.weight(1f))
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
-                    NavigationDrawerItem(
-                        icon = { Icon(Icons.Default.ArrowBack, null) },
-                        label = { Text("Back to MedVault") },
-                        selected = false,
-                        onClick = onBack,
-                        colors = NavigationDrawerItemDefaults.colors(unselectedIconColor = PlannerMuted, unselectedTextColor = PlannerMuted)
-                    )
+            if (!isTablet) {
+                ModalDrawerSheet(
+                    modifier = Modifier.width(304.dp).fillMaxHeight(),
+                    drawerContainerColor = Color(0xF5111827),
+                    drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp)
+                ) {
+                    sidebarContent(true)
                 }
             }
         }
     ) {
+        Row(Modifier.fillMaxSize().ambientObsidianCanvas()) {
+            if (isTablet) {
+                Box(
+                    Modifier
+                        .width(232.dp)
+                        .fillMaxHeight()
+                        .background(Color(0x990D1422))
+                ) {
+                    sidebarContent(false)
+                }
+                Box(Modifier.width(1.dp).fillMaxHeight().background(Color.White.copy(alpha = 0.08f)))
+            }
         Scaffold(
+            modifier = Modifier.weight(1f).fillMaxHeight(),
             containerColor = Color.Transparent,
             floatingActionButton = {
                 if (destination != PlannerDestination.INSIGHTS) {
@@ -249,20 +280,23 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
             Column(
                 Modifier
                     .fillMaxSize()
-                    .ambientObsidianCanvas()
                     .padding(padding)
                     .padding(horizontal = 18.dp)
             ) {
                 Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { scope.launch { plannerDrawerState.open() } }) {
-                        Icon(Icons.Default.Menu, "Open planner navigation", tint = PlannerInk)
+                    if (!isTablet) {
+                        IconButton(onClick = { scope.launch { plannerDrawerState.open() } }) {
+                            Icon(Icons.Default.Menu, "Open planner navigation", tint = PlannerInk)
+                        }
                     }
                     Column(Modifier.weight(1f)) {
                         Text("STUDY PLANNER", color = PlannerAccent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                         Text(destination.label, color = PlannerInk, fontSize = 27.sp, fontWeight = FontWeight.Bold)
                     }
                     IconButton(onClick = { showReminderSettings = true }) { Icon(Icons.Default.NotificationsActive, "Reminder settings", tint = PlannerAccent) }
-                    IconButton(onClick = onBack) { Icon(Icons.Default.Close, "Close planner", tint = PlannerMuted) }
+                    if (!isTablet) {
+                        IconButton(onClick = onBack) { Icon(Icons.Default.Close, "Close planner", tint = PlannerMuted) }
+                    }
                 }
 
                 if (migrationError != null) {
@@ -392,6 +426,7 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
                     }
                 }
             }
+        }
         }
     }
 
