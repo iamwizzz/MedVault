@@ -89,8 +89,8 @@ class TelegramAuthManager private constructor(
                 pendingRequests.add(request to callback)
             }
             is State.Failed -> callback(TdApi.Error(503, (currentState as State.Failed).message))
-            State.Closed -> callback(TdApi.Error(503, "Telegram client is closed. Reconnect and retry."))
-            is State.Ready -> callback(TdApi.Error(503, "Telegram client is not ready. Retry this request."))
+            State.Closed -> callback(TdApi.Error(503, "Library connection is closed. Reconnect and retry."))
+            is State.Ready -> callback(TdApi.Error(503, "Library connection is not ready. Retry this request."))
         }
     }
 

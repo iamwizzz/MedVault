@@ -48,7 +48,7 @@ class TelegramRangeDataSource(
             fileSize > 0L -> (fileSize - position).coerceAtLeast(0L)
             else -> C.LENGTH_UNSET.toLong()
         }
-        if (position < 0L || (fileSize > 0L && position > fileSize)) throw IOException("Invalid Telegram seek position.")
+        if (position < 0L || (fileSize > 0L && position > fileSize)) throw IOException("Invalid seek position.")
         bytes = ByteArray(0)
         bytesOffset = 0
         opened = true
@@ -107,18 +107,18 @@ class TelegramRangeDataSource(
             if (remaining == 0L) return
         }
         val localPath = result.local?.path?.takeIf { it.isNotBlank() }
-            ?: throw IOException("Telegram did not return a local media path.")
+            ?: throw IOException("Media cache path is unavailable.")
         val diskFile = File(localPath)
-        if (!diskFile.isFile || diskFile.length() <= start) throw IOException("Telegram media range is not available.")
+        if (!diskFile.isFile || diskFile.length() <= start) throw IOException("Requested video segment is not ready yet.")
         if (path != localPath || file == null) {
             try { file?.close() } catch (_: IOException) { }
             file = RandomAccessFile(diskFile, "r")
             path = localPath
         }
         val readLength = minOf(limit, diskFile.length() - start).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-        if (readLength <= 0) throw IOException("Empty Telegram media range.")
+        if (readLength <= 0) throw IOException("Empty media segment received.")
         val chunk = ByteArray(readLength)
-        val handle = file ?: throw IOException("Unable to open Telegram media cache.")
+        val handle = file ?: throw IOException("Unable to open local media cache.")
         handle.seek(start)
         var count = 0
         while (count < chunk.size) {
@@ -127,7 +127,7 @@ class TelegramRangeDataSource(
             count += n
         }
         val skip = (position - start).toInt()
-        if (count <= skip) throw IOException("TDLib returned an incomplete media range.")
+        if (count <= skip) throw IOException("Incomplete media segment received.")
         bytes = if (count == chunk.size) chunk else chunk.copyOf(count)
         bytesOffset = skip
     }
@@ -135,7 +135,7 @@ class TelegramRangeDataSource(
     private fun downloadRange(offset: Long, limit: Long): TdApi.File {
         if (TelegramTdLibGuard.isFloodWaiting()) {
             val waitSeconds = TelegramTdLibGuard.remainingWaitSeconds()
-            throw IOException("Telegram rate limit active. Try again in ${waitSeconds}s.")
+            throw IOException("Stream is cooling down. Try again in ${waitSeconds}s.")
         }
         TelegramTdLibGuard.activateStream(auth, fileId)
         val latch = CountDownLatch(1)
@@ -144,7 +144,7 @@ class TelegramRangeDataSource(
             response.set(it)
             latch.countDown()
         }
-        if (!latch.await(120, TimeUnit.SECONDS)) throw IOException("Timed out waiting for Telegram video data.")
+        if (!latch.await(120, TimeUnit.SECONDS)) throw IOException("Timed out waiting for video data.")
         return when (val result = response.get()) {
             is TdApi.File -> {
                 TelegramTdLibGuard.recordSuccess()
@@ -152,10 +152,10 @@ class TelegramRangeDataSource(
             }
             is TdApi.Error -> {
                 val wait = TelegramTdLibGuard.recordErrorIfFloodWait(result)
-                if (wait != null) throw IOException("Telegram rate limit active. Pausing for ${wait}s.")
-                throw IOException("Telegram download error: ${result.message}")
+                if (wait != null) throw IOException("Stream is cooling down. Pausing for ${wait}s.")
+                throw IOException("Streaming error: ${result.message}")
             }
-            else -> throw IOException("Unexpected Telegram media response.")
+            else -> throw IOException("Unexpected streaming response.")
         }
     }
 }
