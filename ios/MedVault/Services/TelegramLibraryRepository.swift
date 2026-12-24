@@ -96,10 +96,15 @@ final class TelegramLibraryRepository: ObservableObject {
                 return
             }
 
-            // Concurrent batched discovery (max 4 in flight) — matches fast Android discovery.
+            // Throttled batched discovery (max 2 in flight) respecting shared TDLib flood guard.
             var candidates: [TelegramSourceCandidate] = []
-            let batchSize = 4
+            let batchSize = 2
             for start in stride(from: 0, to: chatIds.count, by: batchSize) {
+                if TelegramTdLibGuard.shared.isFloodWaiting() {
+                    let waitSecs = TelegramTdLibGuard.shared.remainingWaitSeconds()
+                    lastError = "Rate limited by server. Please retry in \(waitSecs)s."
+                    break
+                }
                 let slice = Array(chatIds[start..<min(start + batchSize, chatIds.count)])
                 let batchResults = await withTaskGroup(of: TelegramSourceCandidate?.self) { group in
                     for chatId in slice {
@@ -123,7 +128,7 @@ final class TelegramLibraryRepository: ObservableObject {
     }
 
     private nonisolated func inspectChatCandidate(chatId: Int64) async -> TelegramSourceCandidate? {
-        guard let chat = try? await sendTDLib(["@type": "getChat", "chat_id": chatId]) else {
+        guard let chat = try? await sendTDLibWithFloodGuard(["@type": "getChat", "chat_id": chatId]) else {
             return nil
         }
         let title = chat["title"] as? String ?? "Untitled"
@@ -137,7 +142,7 @@ final class TelegramLibraryRepository: ObservableObject {
             let isChannel = typeObj["is_channel"] as? Bool ?? false
             guard !isChannel,
                   let supergroupId = (typeObj["supergroup_id"] as? NSNumber)?.int64Value,
-                  let sg = try? await sendTDLib(["@type": "getSupergroup", "supergroup_id": supergroupId]) else {
+                  let sg = try? await sendTDLibWithFloodGuard(["@type": "getSupergroup", "supergroup_id": supergroupId]) else {
                 return nil
             }
             let isForum = sg["is_forum"] as? Bool ?? false

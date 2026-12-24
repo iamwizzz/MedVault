@@ -334,7 +334,14 @@ final class TelegramAuthManager: ObservableObject, TDLibClientProtocol {
         let apiId = Self.loadTelegramAPIID()
         let apiHash = Self.loadTelegramAPIHash()
         let (dbPath, filesPath) = tdlibDirectories()
-        let keyBase64 = databaseEncryptionKey().base64EncodedString()
+        let keyData: Data
+        do {
+            keyData = try databaseEncryptionKey()
+        } catch {
+            transitionState(.failed(error.localizedDescription))
+            return
+        }
+        let keyBase64 = keyData.base64EncodedString()
 
         let deviceModel = UIDevice.current.model
         let systemVersion = UIDevice.current.systemVersion
@@ -510,7 +517,27 @@ final class TelegramAuthManager: ObservableObject, TDLibClientProtocol {
         return (dbURL.path, filesURL.path)
     }
 
-    private func databaseEncryptionKey() -> Data {
+    enum KeychainKeyError: LocalizedError {
+        case readFailed(OSStatus)
+        case invalidStoredKey
+        case randomGenerationFailed(OSStatus)
+        case writeFailed(OSStatus)
+
+        var errorDescription: String? {
+            switch self {
+            case .readFailed(let status):
+                return "Unable to unlock secure storage (code \(status)). Please unlock your device and retry."
+            case .invalidStoredKey:
+                return "Secure database key is corrupted. Existing library data was preserved."
+            case .randomGenerationFailed(let status):
+                return "Secure random key generation failed (code \(status))."
+            case .writeFailed(let status):
+                return "Unable to save secure database key (code \(status))."
+            }
+        }
+    }
+
+    private func databaseEncryptionKey() throws -> Data {
         let service = "com.medvault.app.tdlib"
         let account = "database_encryption_key"
 
@@ -523,14 +550,24 @@ final class TelegramAuthManager: ObservableObject, TDLibClientProtocol {
         ]
 
         var result: AnyObject?
-        if SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-           let data = result as? Data,
-           data.count == 32 {
+        let readStatus = SecItemCopyMatching(query as CFDictionary, &result)
+        if readStatus == errSecSuccess {
+            guard let data = result as? Data, data.count == 32 else {
+                throw KeychainKeyError.invalidStoredKey
+            }
             return data
         }
 
+        // Never overwrite or rotate the key on transient errors (e.g. device locked).
+        guard readStatus == errSecItemNotFound else {
+            throw KeychainKeyError.readFailed(readStatus)
+        }
+
         var bytes = [UInt8](repeating: 0, count: 32)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        let randStatus = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        guard randStatus == errSecSuccess else {
+            throw KeychainKeyError.randomGenerationFailed(randStatus)
+        }
         let newKey = Data(bytes)
 
         let addQuery: [String: Any] = [
@@ -540,8 +577,18 @@ final class TelegramAuthManager: ObservableObject, TDLibClientProtocol {
             kSecValueData as String: newKey,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
-        SecItemDelete(addQuery as CFDictionary)
-        SecItemAdd(addQuery as CFDictionary, nil)
+        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+        if addStatus == errSecDuplicateItem {
+            var retryResult: AnyObject?
+            let retryStatus = SecItemCopyMatching(query as CFDictionary, &retryResult)
+            if retryStatus == errSecSuccess, let existing = retryResult as? Data, existing.count == 32 {
+                return existing
+            }
+            throw KeychainKeyError.readFailed(retryStatus)
+        }
+        guard addStatus == errSecSuccess else {
+            throw KeychainKeyError.writeFailed(addStatus)
+        }
         return newKey
     }
 

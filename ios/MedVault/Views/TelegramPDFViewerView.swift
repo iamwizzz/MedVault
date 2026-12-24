@@ -21,6 +21,7 @@ struct TelegramPDFViewerView: View {
     @State private var sliderValue: Double = 0
     @State private var errorMessage: String?
     @State private var observerToken: UUID?
+    @State private var requestHandle: TDLibRequestHandle?
     @State private var showingPageBookmarks = false
     @State private var jumpToPageTrigger: Int?
     @State private var toastText: String?
@@ -224,7 +225,7 @@ struct TelegramPDFViewerView: View {
             handleFileUpdate(file)
         }
 
-        _ = TelegramAuthManager.shared.sendRequest([
+        requestHandle = TelegramAuthManager.shared.sendRequest([
             "@type": "downloadFile",
             "file_id": telegramFileId,
             "priority": TelegramTdLibGuard.priorityPDF,
@@ -234,6 +235,7 @@ struct TelegramPDFViewerView: View {
         ]) { response in
             if (response["@type"] as? String) == "error" {
                 let code = (response["code"] as? NSNumber)?.intValue ?? -1
+                if code == 499 { return }
                 let msg = response["message"] as? String ?? "Failed to download PDF."
                 TelegramTdLibGuard.shared.recordErrorIfFloodWait(code: code, message: msg)
                 DispatchQueue.main.async {
@@ -274,6 +276,8 @@ struct TelegramPDFViewerView: View {
     }
 
     private func cleanupObserver() {
+        requestHandle?.cancel()
+        requestHandle = nil
         if telegramFileId > 0 {
             TelegramTdLibGuard.shared.releasePDF(fileId: telegramFileId)
         }

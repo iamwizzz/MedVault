@@ -38,6 +38,7 @@ final class DownloadStore: ObservableObject {
     @Published private(set) var downloadedLectures: [DownloadedLecture] = []
     @Published private(set) var downloadedPDFs: [DownloadedPDF] = []
     @Published private(set) var activeDownloads: [String: ActiveDownloadItem] = [:]
+    @Published private(set) var lastPersistenceError: String?
 
     private struct Snapshot: Codable {
         var lectures: [DownloadedLecture]
@@ -65,6 +66,8 @@ final class DownloadStore: ObservableObject {
     private let offlineDir: URL
     private let client: TDLibClientProtocol
     private var queue: [String: QueuedEntry] = [:]
+    private var transferGenerations: [String: Int] = [:]
+    private var nextGeneration: Int = 1
     private var inflightHandles: [String: TDLibRequestHandle] = [:]
     private var updateObserverToken: UUID?
     private var authCancellable: AnyCancellable?
@@ -320,6 +323,10 @@ final class DownloadStore: ObservableObject {
     }
 
     private func requestTDLibDownload(for entry: QueuedEntry) {
+        let generation = nextGeneration
+        nextGeneration += 1
+        transferGenerations[entry.stableId] = generation
+
         let priority = entry.isPDF ? TelegramTdLibGuard.priorityPDF : TelegramTdLibGuard.priorityDownload
         let handle = client.sendRequest([
             "@type": "downloadFile",
@@ -331,6 +338,7 @@ final class DownloadStore: ObservableObject {
         ], timeoutSeconds: 30) { [weak self] response in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                guard self.transferGenerations[entry.stableId] == generation else { return }
                 self.inflightHandles.removeValue(forKey: entry.stableId)
                 guard self.queue[entry.stableId]?.status == .downloading else { return }
                 if (response["@type"] as? String) == "error" {
@@ -575,39 +583,53 @@ final class DownloadStore: ObservableObject {
     // MARK: - Persistence & Relaunch Recovery
 
     private func load() {
-        guard let data = try? Data(contentsOf: metadataURL),
-              let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data) else {
-            return
+        guard FileManager.default.fileExists(atPath: metadataURL.path) else { return }
+        do {
+            let data = try Data(contentsOf: metadataURL)
+            let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
+            downloadedLectures = snapshot.lectures.filter { FileManager.default.fileExists(atPath: $0.localPath) }
+            downloadedPDFs = snapshot.pdfs.filter { FileManager.default.fileExists(atPath: $0.localPath) }
+        } catch {
+            lastPersistenceError = "Failed to load offline index: \(error.localizedDescription)"
         }
-        downloadedLectures = snapshot.lectures.filter { FileManager.default.fileExists(atPath: $0.localPath) }
-        downloadedPDFs = snapshot.pdfs.filter { FileManager.default.fileExists(atPath: $0.localPath) }
     }
 
     private func save() {
         let snapshot = Snapshot(lectures: downloadedLectures, pdfs: downloadedPDFs)
-        if let data = try? JSONEncoder().encode(snapshot) {
-            try? data.write(to: metadataURL, options: .atomic)
+        do {
+            let data = try JSONEncoder().encode(snapshot)
+            try data.write(to: metadataURL, options: .atomic)
+            lastPersistenceError = nil
+        } catch {
+            lastPersistenceError = "Failed to save offline index: \(error.localizedDescription)"
         }
     }
 
     private func loadQueueAndRecover() {
-        guard let data = try? Data(contentsOf: queueURL),
-              let saved = try? JSONDecoder().decode([String: QueuedEntry].self, from: data) else {
-            return
-        }
-        for (key, var entry) in saved {
-            // Re-queue any in-flight downloads from previous session.
-            if entry.status == .downloading {
-                entry.status = .queued
+        guard FileManager.default.fileExists(atPath: queueURL.path) else { return }
+        do {
+            let data = try Data(contentsOf: queueURL)
+            let saved = try JSONDecoder().decode([String: QueuedEntry].self, from: data)
+            for (key, var entry) in saved {
+                // Re-queue any in-flight downloads from previous session.
+                if entry.status == .downloading {
+                    entry.status = .queued
+                }
+                queue[key] = entry
+                syncActiveItem(from: entry)
             }
-            queue[key] = entry
-            syncActiveItem(from: entry)
+        } catch {
+            lastPersistenceError = "Failed to recover download queue: \(error.localizedDescription)"
         }
     }
 
     private func saveQueue() {
-        if let data = try? JSONEncoder().encode(queue) {
-            try? data.write(to: queueURL, options: .atomic)
+        do {
+            let data = try JSONEncoder().encode(queue)
+            try data.write(to: queueURL, options: .atomic)
+            lastPersistenceError = nil
+        } catch {
+            lastPersistenceError = "Failed to save download queue: \(error.localizedDescription)"
         }
     }
 }
