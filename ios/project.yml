@@ -31,7 +31,7 @@ targets:
         CURRENT_PROJECT_VERSION: 1
         SWIFT_VERSION: "5.9"
         ARCHS: arm64
-        SUPPORTED_PLATFORMS: iphoneos
+        SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_FILE: MedVault/Info.plist
         CODE_SIGN_ENTITLEMENTS: MedVault/MedVault.entitlements
@@ -56,8 +56,24 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.medvault.app.tests
         SWIFT_VERSION: "5.9"
+        SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
         CODE_SIGNING_ALLOWED: "NO"
         CODE_SIGNING_REQUIRED: "NO"
         CODE_SIGN_IDENTITY: ""
     dependencies:
       - target: MedVault
+
+schemes:
+  MedVault:
+    build:
+      targets:
+        MedVault: all
+        MedVaultTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - MedVaultTests
+    archive:
+      config: Release

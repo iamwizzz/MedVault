@@ -65,11 +65,14 @@ final class DownloadStore: ObservableObject {
     private let queueURL: URL
     private let offlineDir: URL
     private let client: TDLibClientProtocol
+    private let coordinator: TelegramTdLibGuard
+    private let isClientReady: () -> Bool
+
     private var queue: [String: QueuedEntry] = [:]
     private var transferGenerations: [String: Int] = [:]
     private var nextGeneration: Int = 1
+    private var activeTickets: [String: TDLibConsumerTicket] = [:]
     private var inflightHandles: [String: TDLibRequestHandle] = [:]
-    private var updateObserverToken: UUID?
     private var authCancellable: AnyCancellable?
     private var floodWaitUntilMs: Int64 = 0
 
@@ -77,11 +80,25 @@ final class DownloadStore: ObservableObject {
         let baseURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         let dir = baseURL.appendingPathComponent("MedVault", isDirectory: true)
-        self.init(baseDirectory: dir, client: TelegramAuthManager.shared, observeUpdates: true)
+        self.init(
+            baseDirectory: dir,
+            client: TelegramAuthManager.shared,
+            coordinator: .shared,
+            isClientReady: { TelegramAuthManager.shared.state.isReady },
+            observeUpdates: true
+        )
     }
 
-    init(baseDirectory: URL, client: TDLibClientProtocol, observeUpdates: Bool = false) {
+    init(
+        baseDirectory: URL,
+        client: TDLibClientProtocol,
+        coordinator: TelegramTdLibGuard = .shared,
+        isClientReady: @escaping () -> Bool = { TelegramAuthManager.shared.state.isReady },
+        observeUpdates: Bool = false
+    ) {
         self.client = client
+        self.coordinator = coordinator
+        self.isClientReady = isClientReady
         self.offlineDir = baseDirectory.appendingPathComponent("OfflineMedia", isDirectory: true)
         try? FileManager.default.createDirectory(at: offlineDir, withIntermediateDirectories: true)
         self.metadataURL = baseDirectory.appendingPathComponent("downloads.json")
@@ -90,7 +107,6 @@ final class DownloadStore: ObservableObject {
         load()
         loadQueueAndRecover()
         if observeUpdates {
-            startObservingTDLibUpdates()
             observeAuthForRecovery()
         }
     }
@@ -177,16 +193,13 @@ final class DownloadStore: ObservableObject {
         guard var entry = queue[stableId] else { return }
         entry.status = .paused
         queue[stableId] = entry
+        transferGenerations.removeValue(forKey: stableId)
         inflightHandles.removeValue(forKey: stableId)?.cancel()
+        if let ticket = activeTickets.removeValue(forKey: stableId) {
+            _ = coordinator.releaseConsumer(ticket, cancelIfUnused: true, client: client)
+        }
         syncActiveItem(from: entry)
         saveQueue()
-
-        _ = client.sendRequest([
-            "@type": "cancelDownloadFile",
-            "file_id": entry.fileId,
-            "only_if_pending": false
-        ], timeoutSeconds: 10) { _ in }
-
         pumpQueue()
     }
 
@@ -202,19 +215,14 @@ final class DownloadStore: ObservableObject {
     }
 
     func cancelDownload(stableId: String) {
-        guard let entry = queue.removeValue(forKey: stableId) else { return }
+        guard queue.removeValue(forKey: stableId) != nil else { return }
+        transferGenerations.removeValue(forKey: stableId)
         inflightHandles.removeValue(forKey: stableId)?.cancel()
+        if let ticket = activeTickets.removeValue(forKey: stableId) {
+            _ = coordinator.releaseConsumer(ticket, cancelIfUnused: true, client: client)
+        }
         activeDownloads.removeValue(forKey: stableId)
         saveQueue()
-
-        if !queue.values.contains(where: { $0.fileId == entry.fileId }) {
-            _ = client.sendRequest([
-                "@type": "cancelDownloadFile",
-                "file_id": entry.fileId,
-                "only_if_pending": false
-            ], timeoutSeconds: 10) { _ in }
-        }
-
         pumpQueue()
     }
 
@@ -232,6 +240,7 @@ final class DownloadStore: ObservableObject {
         do {
             try FileManager.default.copyItem(at: url, to: destURL)
         } catch {
+            lastPersistenceError = "Failed to import file: \(error.localizedDescription)"
             return
         }
 
@@ -285,11 +294,11 @@ final class DownloadStore: ObservableObject {
 
     // MARK: - Queue & Concurrency
 
-    private func pumpQueue() {
-        guard TelegramAuthManager.shared.state.isReady else { return }
+    func pumpQueue() {
+        guard isClientReady() else { return }
 
-        if TelegramTdLibGuard.shared.isFloodWaiting() {
-            let delaySec = Double(max(TelegramTdLibGuard.shared.remainingWaitSeconds(), 1)) + 0.2
+        if coordinator.isFloodWaiting() {
+            let delaySec = Double(max(coordinator.remainingWaitSeconds(), 1)) + 0.2
             Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(min(delaySec, 30.0) * 1_000_000_000))
                 self?.pumpQueue()
@@ -327,7 +336,46 @@ final class DownloadStore: ObservableObject {
         nextGeneration += 1
         transferGenerations[entry.stableId] = generation
 
+        // Release any stale ticket for this stableId before registering the new attempt.
+        if let oldTicket = activeTickets.removeValue(forKey: entry.stableId) {
+            _ = coordinator.releaseConsumer(oldTicket, cancelIfUnused: false, client: client)
+        }
+
+        let stableId = entry.stableId
+        let role: TDLibTransferRole = entry.isPDF ? .pdf : .download
+        let ticket = coordinator.registerConsumer(
+            fileId: entry.fileId,
+            role: role,
+            owner: "download-\(stableId)-g\(generation)"
+        ) { [weak self] file in
+            Task { @MainActor [weak self] in
+                self?.processFileObject(file, expectedStableId: stableId, expectedGeneration: generation)
+            }
+        }
+        activeTickets[stableId] = ticket
+
+        coordinator.scheduleTransferOperation(ticket: ticket, client: client) { [weak self] activeTicket in
+            Task { @MainActor [weak self] in
+                guard let self,
+                      self.transferGenerations[stableId] == generation,
+                      self.queue[stableId]?.status == .downloading else {
+                    return
+                }
+                self.dispatchTDLibDownload(for: entry, ticket: activeTicket, generation: generation)
+            }
+        }
+    }
+
+    private func dispatchTDLibDownload(for entry: QueuedEntry, ticket: TDLibConsumerTicket, generation: Int) {
         let priority = entry.isPDF ? TelegramTdLibGuard.priorityPDF : TelegramTdLibGuard.priorityDownload
+        coordinator.markTransferDispatched(
+            fileId: entry.fileId,
+            generation: ticket.generation,
+            offset: 0,
+            limit: 0,
+            priority: priority
+        )
+
         let handle = client.sendRequest([
             "@type": "downloadFile",
             "file_id": entry.fileId,
@@ -336,6 +384,8 @@ final class DownloadStore: ObservableObject {
             "limit": 0,
             "synchronous": false
         ], timeoutSeconds: 30) { [weak self] response in
+            guard let self else { return }
+            self.coordinator.clearTransferHandle(fileId: entry.fileId, generation: ticket.generation, consumerToken: ticket.token)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 guard self.transferGenerations[entry.stableId] == generation else { return }
@@ -344,23 +394,39 @@ final class DownloadStore: ObservableObject {
                 if (response["@type"] as? String) == "error" {
                     let code = (response["code"] as? NSNumber)?.intValue ?? -1
                     let msg = response["message"] as? String ?? "Download failed."
-                    self.handleDownloadError(stableId: entry.stableId, code: code, message: msg)
+                    self.handleDownloadError(stableId: entry.stableId, generation: generation, code: code, message: msg)
                 } else {
-                    TelegramTdLibGuard.shared.recordSuccess()
-                    self.processFileObject(response)
+                    self.coordinator.recordSuccess()
+                    self.coordinator.recordTransferUpdate(response)
+                    self.processFileObject(response, expectedStableId: entry.stableId, expectedGeneration: generation)
                 }
             }
         }
         if let handle {
-            inflightHandles[entry.stableId] = handle
+            if transferGenerations[entry.stableId] == generation, queue[entry.stableId]?.status == .downloading {
+                inflightHandles[entry.stableId] = handle
+                coordinator.attachTransferHandle(fileId: entry.fileId, generation: ticket.generation, consumerToken: ticket.token, handle: handle)
+            } else {
+                handle.cancel()
+            }
         }
     }
 
-    private func handleDownloadError(stableId: String, code: Int, message: String) {
-        guard var entry = queue[stableId], entry.status == .downloading else { return }
-        if code == 499 { return } // Explicitly cancelled.
+    private func handleDownloadError(stableId: String, generation: Int, code: Int, message: String) {
+        guard transferGenerations[stableId] == generation,
+              var entry = queue[stableId],
+              entry.status == .downloading else {
+            return
+        }
+        if code == 499 { return }
 
-        if let waitSec = TelegramTdLibGuard.shared.recordErrorIfFloodWait(code: code, message: message) {
+        if let ticket = activeTickets.removeValue(forKey: stableId) {
+            coordinator.recordTransferFailure(fileId: ticket.fileId, generation: ticket.generation, code: code, message: message)
+            _ = coordinator.releaseConsumer(ticket, cancelIfUnused: false, client: client)
+        }
+        transferGenerations.removeValue(forKey: stableId)
+
+        if let waitSec = coordinator.recordErrorIfFloodWait(code: code, message: message) {
             floodWaitUntilMs = Int64(Date().timeIntervalSince1970 * 1000) + Int64(waitSec) * 1000
             entry.status = .queued
             entry.errorMessage = "Rate limited (\(waitSec)s)"
@@ -393,18 +459,6 @@ final class DownloadStore: ObservableObject {
         }
     }
 
-    private func startObservingTDLibUpdates() {
-        updateObserverToken = TelegramAuthManager.shared.addUpdateObserver { [weak self] update in
-            guard (update["@type"] as? String) == "updateFile",
-                  let file = update["file"] as? [String: Any] else {
-                return
-            }
-            Task { @MainActor [weak self] in
-                self?.processFileObject(file)
-            }
-        }
-    }
-
     private func observeAuthForRecovery() {
         authCancellable = TelegramAuthManager.shared.$state
             .receive(on: DispatchQueue.main)
@@ -415,13 +469,26 @@ final class DownloadStore: ObservableObject {
             }
     }
 
-    func processFileObject(_ file: [String: Any]) {
+    /// Processes a TDLib `file` object for a specific active attempt (rejecting stale generations).
+    func processFileObject(_ file: [String: Any], expectedStableId: String? = nil, expectedGeneration: Int? = nil) {
         guard let fileId = (file["id"] as? NSNumber)?.intValue,
               let local = file["local"] as? [String: Any] else {
             return
         }
 
-        let matchingEntries = queue.values.filter { $0.fileId == fileId && $0.status == .downloading }
+        let matchingEntries: [QueuedEntry]
+        if let expectedStableId {
+            guard let expectedGeneration,
+                  transferGenerations[expectedStableId] == expectedGeneration,
+                  let entry = queue[expectedStableId],
+                  entry.fileId == fileId,
+                  entry.status == .downloading else {
+                return
+            }
+            matchingEntries = [entry]
+        } else {
+            matchingEntries = queue.values.filter { $0.fileId == fileId && $0.status == .downloading }
+        }
         guard !matchingEntries.isEmpty else { return }
 
         let size = max(
@@ -433,6 +500,7 @@ final class DownloadStore: ObservableObject {
         let tdlibPath = local["path"] as? String ?? ""
 
         for var entry in matchingEntries {
+            let gen = expectedGeneration ?? transferGenerations[entry.stableId]
             entry.downloadedBytes = downloaded
             if size > 0 { entry.totalBytes = size }
             queue[entry.stableId] = entry
@@ -440,17 +508,23 @@ final class DownloadStore: ObservableObject {
 
             if completed, !tdlibPath.isEmpty {
                 if let lecture = entry.lecture {
-                    finalizeLecture(lecture, expectedSize: entry.totalBytes, from: tdlibPath)
+                    finalizeLecture(lecture, expectedSize: entry.totalBytes, expectedGeneration: gen, from: tdlibPath)
                 } else if let pdf = entry.pdf {
-                    finalizePDF(pdf, expectedSize: entry.totalBytes, from: tdlibPath)
+                    finalizePDF(pdf, expectedSize: entry.totalBytes, expectedGeneration: gen, from: tdlibPath)
                 }
             }
         }
     }
 
-    private func finalizeLecture(_ lecture: TelegramLecture, expectedSize: Int64, from sourcePath: String) {
+    private func finalizeLecture(_ lecture: TelegramLecture, expectedSize: Int64, expectedGeneration: Int?, from sourcePath: String) {
+        guard let expectedGeneration,
+              transferGenerations[lecture.stableId] == expectedGeneration,
+              queue[lecture.stableId]?.status == .downloading else {
+            return
+        }
+
         guard verifySourceFile(at: sourcePath, expectedSize: expectedSize) else {
-            markFailed(stableId: lecture.stableId, message: "Downloaded file is incomplete.")
+            markFailed(stableId: lecture.stableId, expectedGeneration: expectedGeneration, message: "Downloaded file is incomplete.")
             return
         }
 
@@ -465,17 +539,13 @@ final class DownloadStore: ObservableObject {
             let dstSize = fileSize(at: destURL.path)
             guard dstSize > 0, (srcSize == 0 || dstSize == srcSize) else {
                 try? FileManager.default.removeItem(at: destURL)
-                markFailed(stableId: lecture.stableId, message: "File copy verification failed.")
+                markFailed(stableId: lecture.stableId, expectedGeneration: expectedGeneration, message: "File copy verification failed.")
                 return
             }
         } catch {
-            markFailed(stableId: lecture.stableId, message: error.localizedDescription)
+            markFailed(stableId: lecture.stableId, expectedGeneration: expectedGeneration, message: error.localizedDescription)
             return
         }
-
-        queue.removeValue(forKey: lecture.stableId)
-        activeDownloads.removeValue(forKey: lecture.stableId)
-        saveQueue()
 
         let record = DownloadedLecture(
             fileId: lecture.stableId,
@@ -494,12 +564,27 @@ final class DownloadStore: ObservableObject {
         downloadedLectures.removeAll { $0.fileId == lecture.stableId }
         downloadedLectures.insert(record, at: 0)
         save()
+
+        transferGenerations.removeValue(forKey: lecture.stableId)
+        inflightHandles.removeValue(forKey: lecture.stableId)
+        if let ticket = activeTickets.removeValue(forKey: lecture.stableId) {
+            _ = coordinator.releaseConsumer(ticket, cancelIfUnused: false, client: client)
+        }
+        queue.removeValue(forKey: lecture.stableId)
+        activeDownloads.removeValue(forKey: lecture.stableId)
+        saveQueue()
         pumpQueue()
     }
 
-    private func finalizePDF(_ pdf: TelegramStudyDocument, expectedSize: Int64, from sourcePath: String) {
+    private func finalizePDF(_ pdf: TelegramStudyDocument, expectedSize: Int64, expectedGeneration: Int?, from sourcePath: String) {
+        guard let expectedGeneration,
+              transferGenerations[pdf.stableId] == expectedGeneration,
+              queue[pdf.stableId]?.status == .downloading else {
+            return
+        }
+
         guard verifySourceFile(at: sourcePath, expectedSize: expectedSize) else {
-            markFailed(stableId: pdf.stableId, message: "Downloaded PDF is incomplete.")
+            markFailed(stableId: pdf.stableId, expectedGeneration: expectedGeneration, message: "Downloaded PDF is incomplete.")
             return
         }
 
@@ -512,17 +597,13 @@ final class DownloadStore: ObservableObject {
             let dstSize = fileSize(at: destURL.path)
             guard dstSize > 0, (srcSize == 0 || dstSize == srcSize) else {
                 try? FileManager.default.removeItem(at: destURL)
-                markFailed(stableId: pdf.stableId, message: "PDF copy verification failed.")
+                markFailed(stableId: pdf.stableId, expectedGeneration: expectedGeneration, message: "PDF copy verification failed.")
                 return
             }
         } catch {
-            markFailed(stableId: pdf.stableId, message: error.localizedDescription)
+            markFailed(stableId: pdf.stableId, expectedGeneration: expectedGeneration, message: error.localizedDescription)
             return
         }
-
-        queue.removeValue(forKey: pdf.stableId)
-        activeDownloads.removeValue(forKey: pdf.stableId)
-        saveQueue()
 
         let record = DownloadedPDF(
             stableId: pdf.stableId,
@@ -535,6 +616,15 @@ final class DownloadStore: ObservableObject {
         downloadedPDFs.removeAll { $0.stableId == pdf.stableId }
         downloadedPDFs.insert(record, at: 0)
         save()
+
+        transferGenerations.removeValue(forKey: pdf.stableId)
+        inflightHandles.removeValue(forKey: pdf.stableId)
+        if let ticket = activeTickets.removeValue(forKey: pdf.stableId) {
+            _ = coordinator.releaseConsumer(ticket, cancelIfUnused: false, client: client)
+        }
+        queue.removeValue(forKey: pdf.stableId)
+        activeDownloads.removeValue(forKey: pdf.stableId)
+        saveQueue()
         pumpQueue()
     }
 
@@ -552,8 +642,13 @@ final class DownloadStore: ObservableObject {
         (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.int64Value ?? 0
     }
 
-    private func markFailed(stableId: String, message: String) {
+    private func markFailed(stableId: String, expectedGeneration: Int?, message: String) {
+        if let expectedGeneration, transferGenerations[stableId] != expectedGeneration { return }
         guard var entry = queue[stableId] else { return }
+        transferGenerations.removeValue(forKey: stableId)
+        if let ticket = activeTickets.removeValue(forKey: stableId) {
+            _ = coordinator.releaseConsumer(ticket, cancelIfUnused: false, client: client)
+        }
         entry.status = .failed
         entry.errorMessage = message
         queue[stableId] = entry

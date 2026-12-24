@@ -10,7 +10,65 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  test:
+    name: Build & Run XCTest Suite
+    runs-on: macos-26
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          fi
+
+      - name: Write test Secrets.xcconfig
+        run: |
+          cat > ios/Secrets.xcconfig <<EOF
+          TELEGRAM_API_ID = 0
+          TELEGRAM_API_HASH =
+          EOF
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec ios/project.yml
+
+      - name: Select available iPhone Simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          SIM_ID=$(xcrun simctl list devices available iPhone -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          for runtime, devices in sorted(data.get("devices", {}).items(), reverse=True):
+              for d in devices:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      print(d["udid"])
+                      sys.exit(0)
+          sys.exit(1)
+          ')
+          echo "id=$SIM_ID" >> "$GITHUB_OUTPUT"
+          echo "Selected simulator UDID: $SIM_ID"
+
+      - name: Run MedVaultTests on iOS Simulator
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project ios/MedVault.xcodeproj \
+            -scheme MedVault \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "id=${{ steps.sim.outputs.id }}" \
+            -derivedDataPath ios/DerivedDataTests \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            test
+
+  build-and-release:
+    name: Build & Package Unsigned IPA
+    needs: test
     runs-on: macos-26
     permissions:
       contents: write
@@ -25,17 +83,18 @@ jobs:
             HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           fi
 
-      - name: Write Secrets.xcconfig
+      - name: Validate & write Secrets.xcconfig
         env:
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
         run: |
           if [ -z "${TELEGRAM_API_ID:-}" ] || [ "${TELEGRAM_API_ID:-0}" = "0" ] || [ -z "${TELEGRAM_API_HASH:-}" ]; then
-            echo "::warning::TELEGRAM_API_ID or TELEGRAM_API_HASH secret is missing; login will fail in this build."
+            echo "::error::TELEGRAM_API_ID or TELEGRAM_API_HASH secret is missing; refusing to package an invalid release IPA."
+            exit 1
           fi
           cat > ios/Secrets.xcconfig <<EOF
-          TELEGRAM_API_ID = ${TELEGRAM_API_ID:-0}
-          TELEGRAM_API_HASH = ${TELEGRAM_API_HASH:-}
+          TELEGRAM_API_ID = ${TELEGRAM_API_ID}
+          TELEGRAM_API_HASH = ${TELEGRAM_API_HASH}
           EOF
 
       - name: Generate Xcode project
@@ -43,6 +102,7 @@ jobs:
 
       - name: Build unsigned iOS app (arm64)
         run: |
+          set -euo pipefail
           xcodebuild \
             -project ios/MedVault.xcodeproj \
             -scheme MedVault \
@@ -57,7 +117,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             build
 
-      - name: Package MedVault-unsigned.ipa
+      - name: Package & verify MedVault-unsigned.ipa
         run: |
           set -euo pipefail
           APP_PATH="ios/DerivedData/Build/Products/Release-iphoneos/MedVault.app"
@@ -67,6 +127,7 @@ jobs:
           cp -R "$APP_PATH" build_ipa/Payload/MedVault.app
           (cd build_ipa && zip -qry ../MedVault-unsigned.ipa Payload)
           test -s MedVault-unsigned.ipa
+          unzip -l MedVault-unsigned.ipa | grep -q "Payload/MedVault.app/MedVault"
           ls -lh MedVault-unsigned.ipa
 
       - name: Publish unsigned IPA to GitHub Release
@@ -75,7 +136,7 @@ jobs:
         run: |
           set -euo pipefail
           TAG="ios-fresh-latest"
-          NOTES="Latest unsigned iOS build from ios-fresh (${GITHUB_SHA::7}, run #${GITHUB_RUN_NUMBER})."
+          NOTES="Verified unsigned iOS build (XCTest passed) from ios-fresh (${GITHUB_SHA::7}, run #${GITHUB_RUN_NUMBER})."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "MedVault iOS (Unsigned / SideStore)" --notes "$NOTES" --prerelease
           else

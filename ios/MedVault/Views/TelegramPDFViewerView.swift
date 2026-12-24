@@ -1,6 +1,184 @@
 import PDFKit
 import SwiftUI
 
+/// Manages coordinated TDLib PDF transfer lifecycle outside the SwiftUI View struct
+/// so cancellation, multi-consumer sharing, session isolation, and late-callback
+/// rejection are deterministic and directly testable.
+@MainActor
+final class PDFTransferController: ObservableObject {
+    @Published private(set) var document: PDFDocument?
+    @Published private(set) var resolvedPath: String = ""
+    @Published private(set) var progress: Double = 0
+    @Published private(set) var totalPages: Int = 0
+    @Published private(set) var errorMessage: String?
+
+    private let client: TDLibClientProtocol
+    private let coordinator: TelegramTdLibGuard
+    private var activeSessionId: UUID?
+    private var activeTicket: TDLibConsumerTicket?
+    private var activeRequestHandle: TDLibRequestHandle?
+    private var activeFileId: Int = 0
+
+    nonisolated init(
+        client: TDLibClientProtocol = TelegramAuthManager.shared,
+        coordinator: TelegramTdLibGuard = .shared
+    ) {
+        self.client = client
+        self.coordinator = coordinator
+    }
+
+    func load(fileId: Int, localFilePath: String? = nil) {
+        cancel()
+
+        if let localFilePath,
+           FileManager.default.fileExists(atPath: localFilePath),
+           let doc = PDFDocument(url: URL(fileURLWithPath: localFilePath)) {
+            self.resolvedPath = localFilePath
+            self.document = doc
+            self.totalPages = doc.pageCount
+            self.progress = 1
+            self.errorMessage = nil
+            return
+        }
+
+        guard fileId > 0 else {
+            self.errorMessage = "PDF file is unavailable."
+            return
+        }
+
+        if coordinator.isFloodWaiting() {
+            let secs = coordinator.remainingWaitSeconds()
+            self.errorMessage = "Server cooling down. Please wait \(secs)s and retry."
+            return
+        }
+
+        let sessionId = UUID()
+        self.activeSessionId = sessionId
+        self.activeFileId = fileId
+        self.errorMessage = nil
+        self.progress = 0
+
+        let ticket = coordinator.registerConsumer(
+            fileId: fileId,
+            role: .pdf,
+            owner: "pdf-viewer-\(sessionId.uuidString.prefix(8))"
+        ) { [weak self] file in
+            Task { @MainActor [weak self] in
+                self?.handleFileUpdate(file, sessionId: sessionId, fileId: fileId)
+            }
+        }
+        self.activeTicket = ticket
+
+        coordinator.scheduleTransferOperation(ticket: ticket, client: client) { [weak self] activeTicket in
+            guard let self else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.activeSessionId == sessionId else { return }
+                self.dispatchDownload(ticket: activeTicket, sessionId: sessionId)
+            }
+        }
+    }
+
+    private func dispatchDownload(ticket: TDLibConsumerTicket, sessionId: UUID) {
+        guard activeSessionId == sessionId else { return }
+        if coordinator.isFloodWaiting() {
+            let secs = coordinator.remainingWaitSeconds()
+            errorMessage = "Server cooling down. Please wait \(secs)s and retry."
+            _ = coordinator.releaseConsumer(ticket, cancelIfUnused: false, client: client)
+            if activeTicket == ticket { activeTicket = nil }
+            return
+        }
+
+        coordinator.markTransferDispatched(
+            fileId: ticket.fileId,
+            generation: ticket.generation,
+            offset: 0,
+            limit: 0,
+            priority: TelegramTdLibGuard.priorityPDF
+        )
+
+        let handle = client.sendRequest([
+            "@type": "downloadFile",
+            "file_id": ticket.fileId,
+            "priority": TelegramTdLibGuard.priorityPDF,
+            "offset": 0,
+            "limit": 0,
+            "synchronous": false
+        ], timeoutSeconds: 30) { [weak self] response in
+            guard let self else { return }
+            self.coordinator.clearTransferHandle(fileId: ticket.fileId, generation: ticket.generation, consumerToken: ticket.token)
+            Task { @MainActor [weak self] in
+                guard let self, self.activeSessionId == sessionId else { return }
+                self.activeRequestHandle = nil
+
+                if (response["@type"] as? String) == "error" {
+                    let code = (response["code"] as? NSNumber)?.intValue ?? -1
+                    if code == 499 { return }
+                    let msg = response["message"] as? String ?? "Failed to download PDF."
+                    self.coordinator.recordTransferFailure(fileId: ticket.fileId, generation: ticket.generation, code: code, message: msg)
+                    self.errorMessage = msg
+                    _ = self.coordinator.releaseConsumer(ticket, cancelIfUnused: false, client: self.client)
+                    if self.activeTicket == ticket { self.activeTicket = nil }
+                    return
+                }
+                self.coordinator.recordSuccess()
+                self.coordinator.recordTransferUpdate(response)
+            }
+        }
+        if let handle {
+            if activeSessionId == sessionId {
+                activeRequestHandle = handle
+                coordinator.attachTransferHandle(fileId: ticket.fileId, generation: ticket.generation, consumerToken: ticket.token, handle: handle)
+            } else {
+                handle.cancel()
+            }
+        }
+    }
+
+    func handleFileUpdate(_ file: [String: Any], sessionId: UUID, fileId: Int) {
+        guard activeSessionId == sessionId, activeFileId == fileId else { return }
+
+        let size = max(
+            (file["size"] as? NSNumber)?.doubleValue ?? 0,
+            (file["expected_size"] as? NSNumber)?.doubleValue ?? 0
+        )
+        guard let local = file["local"] as? [String: Any] else { return }
+        let downloaded = (local["downloaded_size"] as? NSNumber)?.doubleValue ?? 0
+        let completed = local["is_downloading_completed"] as? Bool ?? false
+        let path = local["path"] as? String ?? ""
+
+        if size > 0 {
+            self.progress = min(max(downloaded / size, 0), 1)
+        }
+        if completed, !path.isEmpty, FileManager.default.fileExists(atPath: path) {
+            if let doc = PDFDocument(url: URL(fileURLWithPath: path)) {
+                self.resolvedPath = path
+                self.document = doc
+                self.totalPages = doc.pageCount
+                self.progress = 1
+                self.releaseActiveTicket(cancelIfUnused: false)
+            } else {
+                self.errorMessage = "Could not open downloaded PDF."
+                self.releaseActiveTicket(cancelIfUnused: false)
+            }
+        }
+    }
+
+    func cancel() {
+        activeSessionId = nil
+        activeFileId = 0
+        let handle = activeRequestHandle
+        activeRequestHandle = nil
+        handle?.cancel()
+        releaseActiveTicket(cancelIfUnused: true)
+    }
+
+    private func releaseActiveTicket(cancelIfUnused: Bool) {
+        guard let ticket = activeTicket else { return }
+        activeTicket = nil
+        _ = coordinator.releaseConsumer(ticket, cancelIfUnused: cancelIfUnused, client: client)
+    }
+}
+
 struct TelegramPDFViewerView: View {
     let title: String
     let stableId: String
@@ -12,16 +190,9 @@ struct TelegramPDFViewerView: View {
 
     @StateObject private var settings = AppSettingsStore.shared
     @StateObject private var bookmarks = BookmarksStore.shared
+    @StateObject private var transfer = PDFTransferController()
 
-    @State private var document: PDFDocument?
-    @State private var resolvedPath: String = ""
-    @State private var progress: Double = 0
     @State private var currentPageIndex: Int = 0
-    @State private var totalPages: Int = 0
-    @State private var sliderValue: Double = 0
-    @State private var errorMessage: String?
-    @State private var observerToken: UUID?
-    @State private var requestHandle: TDLibRequestHandle?
     @State private var showingPageBookmarks = false
     @State private var jumpToPageTrigger: Int?
     @State private var toastText: String?
@@ -45,21 +216,19 @@ struct TelegramPDFViewerView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            if let document {
+            if let document = transfer.document {
                 PDFKitRepresentable(
                     document: document,
                     initialPageIndex: currentPageIndex,
                     jumpToPageIndex: $jumpToPageTrigger,
-                    onPageChanged: { page, total in
+                    onPageChanged: { page, _ in
                         currentPageIndex = page
-                        totalPages = total
-                        sliderValue = Double(page)
                         settings.setLastPdfPage(page, for: stableId)
                     }
                 )
                 .colorInvert(settings.pdfDarkTint)
                 .ignoresSafeArea(edges: .bottom)
-            } else if let errorMessage {
+            } else if let errorMessage = transfer.errorMessage {
                 VStack(spacing: 12) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.largeTitle)
@@ -69,13 +238,18 @@ struct TelegramPDFViewerView: View {
                         .foregroundStyle(MedVaultTheme.textSecondary)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 24)
+                    Button("Retry") {
+                        transfer.load(fileId: telegramFileId, localFilePath: localFilePath)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
                 }
             } else {
                 VStack(spacing: 14) {
-                    ProgressView(value: progress > 0 ? progress : nil)
+                    ProgressView(value: transfer.progress > 0 ? transfer.progress : nil)
                         .frame(width: 200)
                         .tint(MedVaultTheme.accentPrimary)
-                    Text(progress > 0 ? "Downloading PDF (\(Int(progress * 100))%)..." : "Fetching PDF...")
+                    Text(transfer.progress > 0 ? "Downloading PDF (\(Int(transfer.progress * 100))%)..." : "Fetching PDF...")
                         .font(.subheadline)
                         .foregroundStyle(MedVaultTheme.textSecondary)
                 }
@@ -135,8 +309,8 @@ struct TelegramPDFViewerView: View {
                         }
                     }
 
-                    if !resolvedPath.isEmpty {
-                        ShareLink(item: URL(fileURLWithPath: resolvedPath)) {
+                    if !transfer.resolvedPath.isEmpty {
+                        ShareLink(item: URL(fileURLWithPath: transfer.resolvedPath)) {
                             Label("Open / Share Externally", systemImage: "square.and.arrow.up")
                         }
                     }
@@ -186,104 +360,12 @@ struct TelegramPDFViewerView: View {
                 }
             }
         }
-        .onAppear(perform: loadPDF)
-        .onDisappear(perform: cleanupObserver)
-    }
-
-    private func loadPDF() {
-        currentPageIndex = settings.lastPdfPage(for: stableId)
-        sliderValue = Double(currentPageIndex)
-
-        if let localFilePath,
-           FileManager.default.fileExists(atPath: localFilePath),
-           let doc = PDFDocument(url: URL(fileURLWithPath: localFilePath)) {
-            self.resolvedPath = localFilePath
-            self.document = doc
-            self.totalPages = doc.pageCount
-            return
+        .onAppear {
+            currentPageIndex = settings.lastPdfPage(for: stableId)
+            transfer.load(fileId: telegramFileId, localFilePath: localFilePath)
         }
-
-        guard telegramFileId > 0 else {
-            errorMessage = "PDF file is unavailable."
-            return
-        }
-
-        if TelegramTdLibGuard.shared.isFloodWaiting() {
-            let secs = TelegramTdLibGuard.shared.remainingWaitSeconds()
-            errorMessage = "Server cooling down. Please wait \(secs)s and retry."
-            return
-        }
-
-        let targetId = telegramFileId
-        TelegramTdLibGuard.shared.activatePDF(fileId: targetId)
-        observerToken = TelegramAuthManager.shared.addUpdateObserver { update in
-            guard (update["@type"] as? String) == "updateFile",
-                  let file = update["file"] as? [String: Any],
-                  (file["id"] as? NSNumber)?.intValue == targetId else {
-                return
-            }
-            handleFileUpdate(file)
-        }
-
-        requestHandle = TelegramAuthManager.shared.sendRequest([
-            "@type": "downloadFile",
-            "file_id": telegramFileId,
-            "priority": TelegramTdLibGuard.priorityPDF,
-            "offset": 0,
-            "limit": 0,
-            "synchronous": false
-        ]) { response in
-            if (response["@type"] as? String) == "error" {
-                let code = (response["code"] as? NSNumber)?.intValue ?? -1
-                if code == 499 { return }
-                let msg = response["message"] as? String ?? "Failed to download PDF."
-                TelegramTdLibGuard.shared.recordErrorIfFloodWait(code: code, message: msg)
-                DispatchQueue.main.async {
-                    self.errorMessage = msg
-                }
-                return
-            }
-            TelegramTdLibGuard.shared.recordSuccess()
-            handleFileUpdate(response)
-        }
-    }
-
-    private func handleFileUpdate(_ file: [String: Any]) {
-        let size = max(
-            (file["size"] as? NSNumber)?.doubleValue ?? 0,
-            (file["expected_size"] as? NSNumber)?.doubleValue ?? 0
-        )
-        guard let local = file["local"] as? [String: Any] else { return }
-        let downloaded = (local["downloaded_size"] as? NSNumber)?.doubleValue ?? 0
-        let completed = local["is_downloading_completed"] as? Bool ?? false
-        let path = local["path"] as? String ?? ""
-
-        DispatchQueue.main.async {
-            if size > 0 {
-                self.progress = min(max(downloaded / size, 0), 1)
-            }
-            if completed, !path.isEmpty, FileManager.default.fileExists(atPath: path) {
-                if let doc = PDFDocument(url: URL(fileURLWithPath: path)) {
-                    self.resolvedPath = path
-                    self.document = doc
-                    self.totalPages = doc.pageCount
-                    self.cleanupObserver()
-                } else {
-                    self.errorMessage = "Could not open downloaded PDF."
-                }
-            }
-        }
-    }
-
-    private func cleanupObserver() {
-        requestHandle?.cancel()
-        requestHandle = nil
-        if telegramFileId > 0 {
-            TelegramTdLibGuard.shared.releasePDF(fileId: telegramFileId)
-        }
-        if let token = observerToken {
-            TelegramAuthManager.shared.removeUpdateObserver(token)
-            observerToken = nil
+        .onDisappear {
+            transfer.cancel()
         }
     }
 

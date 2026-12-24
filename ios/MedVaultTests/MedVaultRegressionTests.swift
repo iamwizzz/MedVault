@@ -1,9 +1,10 @@
 import AVFoundation
+import PDFKit
 import UniformTypeIdentifiers
 import XCTest
 @testable import MedVault
 
-// MARK: - Mock TDLib Client
+// MARK: - Behavioral Mock TDLib Client
 
 private final class MockTDLibClient: TDLibClientProtocol {
     struct RecordedRequest {
@@ -13,9 +14,11 @@ private final class MockTDLibClient: TDLibClientProtocol {
     }
 
     private let lock = NSLock()
-    var requests: [RecordedRequest] = []
-    var cancelledIds: Set<String> = []
+    private(set) var requests: [RecordedRequest] = []
+    private(set) var cancelledRequestIds: Set<String> = []
+    private(set) var cancelDownloadFileIds: [Int] = []
     var handler: (([String: Any]) -> [String: Any]?)?
+    var autoDispatch: Bool = true
 
     @discardableResult
     func sendRequest(
@@ -24,27 +27,200 @@ private final class MockTDLibClient: TDLibClientProtocol {
         completion: @escaping ([String: Any]) -> Void
     ) -> TDLibRequestHandle? {
         let id = UUID().uuidString
-        let handle = TDLibRequestHandle(id: id, manager: TelegramAuthManager.shared)
+        let reqType = request["@type"] as? String ?? ""
+
+        let doneLock = NSLock()
+        var completed = false
+        let exactOnce: ([String: Any]) -> Void = { resp in
+            doneLock.lock()
+            guard !completed else {
+                doneLock.unlock()
+                return
+            }
+            completed = true
+            doneLock.unlock()
+            completion(resp)
+        }
+
+        let handle = TDLibRequestHandle(id: id) { [weak self] in
+            self?.lock.lock()
+            self?.cancelledRequestIds.insert(id)
+            self?.lock.unlock()
+            exactOnce(["@type": "error", "code": 499, "message": "Request cancelled."])
+        }
 
         lock.lock()
-        requests.append(RecordedRequest(id: id, payload: request, completion: completion))
+        requests.append(RecordedRequest(id: id, payload: request, completion: exactOnce))
+        if reqType == "cancelDownloadFile",
+           let fid = (request["file_id"] as? NSNumber)?.intValue {
+            cancelDownloadFileIds.append(fid)
+        }
         let customHandler = handler
+        let shouldDispatch = autoDispatch
         lock.unlock()
 
-        if let response = customHandler?(request) {
-            DispatchQueue.global().async {
-                completion(response)
+        if shouldDispatch, let response = customHandler?(request) {
+            DispatchQueue.global(qos: .userInitiated).async {
+                exactOnce(response)
             }
         }
         return handle
     }
+
+    func countRequests(ofType type: String) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return requests.filter { ($0.payload["@type"] as? String) == type }.count
+    }
+
+    func lastRequest(ofType type: String) -> RecordedRequest? {
+        lock.lock()
+        defer { lock.unlock() }
+        return requests.last { ($0.payload["@type"] as? String) == type }
+    }
+
+    func requests(ofType type: String) -> [RecordedRequest] {
+        lock.lock()
+        defer { lock.unlock() }
+        return requests.filter { ($0.payload["@type"] as? String) == type }
+    }
+
+    func wasCancelled(_ id: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelledRequestIds.contains(id)
+    }
+}
+
+// MARK: - Real StreamDataSink Double
+
+private final class MockStreamDataSink: StreamDataSink {
+    private let lock = NSLock()
+    let hasContentInfoRequest: Bool
+    let hasDataRequest: Bool
+    let requestedOffset: Int64
+    let requestedLength: Int64
+    let requestsAllDataToEndOfResource: Bool
+
+    private var _currentOffset: Int64
+    private var _isCancelled = false
+    private var _isFinished = false
+    private(set) var receivedData = Data()
+    private(set) var chunkSizes: [Int] = []
+    private(set) var contentType: String?
+    private(set) var contentLength: Int64?
+    private(set) var byteRangeSupported: Bool?
+    private(set) var finishCount = 0
+    private(set) var finishError: Error?
+
+    init(
+        requestedOffset: Int64 = 0,
+        requestedLength: Int64 = 0,
+        requestsAllDataToEndOfResource: Bool = false,
+        hasContentInfoRequest: Bool = true,
+        hasDataRequest: Bool = true
+    ) {
+        self.requestedOffset = requestedOffset
+        self.requestedLength = requestedLength
+        self.requestsAllDataToEndOfResource = requestsAllDataToEndOfResource
+        self._currentOffset = requestedOffset
+        self.hasContentInfoRequest = hasContentInfoRequest
+        self.hasDataRequest = hasDataRequest
+    }
+
+    var currentOffset: Int64 {
+        lock.lock(); defer { lock.unlock() }
+        return _currentOffset
+    }
+
+    var isCancelled: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return _isCancelled
+    }
+
+    var isFinished: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return _isFinished
+    }
+
+    func cancel() {
+        lock.lock()
+        _isCancelled = true
+        lock.unlock()
+    }
+
+    func setContentInfo(contentType: String, isByteRangeAccessSupported: Bool, contentLength: Int64?) {
+        lock.lock()
+        self.contentType = contentType
+        self.byteRangeSupported = isByteRangeAccessSupported
+        if let contentLength {
+            self.contentLength = contentLength
+        }
+        lock.unlock()
+    }
+
+    func respond(with data: Data) {
+        lock.lock()
+        guard !_isCancelled && !_isFinished else {
+            lock.unlock()
+            return
+        }
+        receivedData.append(data)
+        chunkSizes.append(data.count)
+        _currentOffset += Int64(data.count)
+        lock.unlock()
+    }
+
+    func finishLoading(with error: Error?) {
+        lock.lock()
+        finishCount += 1
+        finishError = error
+        _isFinished = true
+        lock.unlock()
+    }
+}
+
+// MARK: - Helpers
+
+private func makePatternData(count: Int) -> Data {
+    var bytes = [UInt8](repeating: 0, count: count)
+    for i in 0..<count {
+        bytes[i] = UInt8((i * 31 + 17) & 0xFF)
+    }
+    return Data(bytes)
+}
+
+private func makeTempFile(data: Data, ext: String = "mp4") throws -> URL {
+    let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent("medvault_test_\(UUID().uuidString).\(ext)")
+    try data.write(to: url)
+    return url
+}
+
+private func makeLecture(stableId: String = "1:1:100", fileId: Int = 5001, size: Int64 = 1024) -> TelegramLecture {
+    TelegramLecture(
+        stableId: stableId,
+        chatId: 1,
+        topicId: 1,
+        messageId: 100,
+        title: "Lecture \(stableId)",
+        fileName: "lec.mp4",
+        caption: "",
+        fileId: fileId,
+        fileSizeBytes: size,
+        durationSeconds: 60,
+        mimeType: "video/mp4",
+        thumbnailFileId: nil,
+        messageDate: 0
+    )
 }
 
 // MARK: - Regression Tests
 
 final class MedVaultRegressionTests: XCTestCase {
 
-    // 1. Late TDLib callback after cancellation/timeout must be ignored and exact-once enforced.
+    // MARK: 1. Auth & Cancellation
+
     func testLateTDLibCallbackAfterCancelDoesNotMutateOrDoubleComplete() {
         let manager = TelegramAuthManager.shared
         var callCount = 0
@@ -66,68 +242,616 @@ final class MedVaultRegressionTests: XCTestCase {
         wait(for: [exp], timeout: 2.0)
     }
 
-    // 2 & 3. Unknown-size streaming + zero-size empty file must not succeed with 0 bytes.
-    func testUnknownSizeAndZeroSizeStreamingviaAVAsset() async throws {
-        let tempFile = FileManager.default.temporaryDirectory.appendingPathComponent("test_stream_\(UUID().uuidString).mp4")
-        let sampleData = Data(repeating: 0xAB, count: 1024)
-        try sampleData.write(to: tempFile)
-        defer { try? FileManager.default.removeItem(at: tempFile) }
+    // MARK: 2. Streaming Byte-Range, EOF, Unknown/Zero Size, Bounded Memory & Coordination
+
+    func testStreamExactByteRangeDelivery() async throws {
+        let sample = makePatternData(count: 8192)
+        let tempURL = try makeTempFile(data: sample)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
 
         let mock = MockTDLibClient()
-        var getFileCalls = 0
         mock.handler = { req in
-            let type = req["@type"] as? String ?? ""
-            switch type {
-            case "getFile":
-                getFileCalls += 1
-                // First call returns unknown size 0; second call discovers 1024 bytes.
-                let size = getFileCalls == 1 ? 0 : sampleData.count
+            switch req["@type"] as? String {
+            case "getFile", "downloadFile":
                 return [
                     "@type": "file",
-                    "id": 42,
-                    "size": size,
-                    "expected_size": size,
-                    "local": [
-                        "path": tempFile.path,
-                        "is_downloading_completed": getFileCalls > 1,
-                        "downloaded_size": size
-                    ]
-                ]
-            case "downloadFile":
-                return [
-                    "@type": "file",
-                    "id": 42,
-                    "size": sampleData.count,
-                    "expected_size": sampleData.count,
-                    "local": [
-                        "path": tempFile.path,
-                        "is_downloading_completed": true,
-                        "downloaded_size": sampleData.count
-                    ]
+                    "id": 101,
+                    "size": sample.count,
+                    "expected_size": sample.count,
+                    "local": ["path": tempURL.path, "downloaded_size": sample.count, "is_downloading_completed": true]
                 ]
             case "getFileDownloadedPrefixSize":
-                let offset = (req["offset"] as? NSNumber)?.int64Value ?? 0
-                return ["@type": "fileDownloadedPrefixSize", "size": max(0, Int64(sampleData.count) - offset)]
+                let off = (req["offset"] as? NSNumber)?.int64Value ?? 0
+                return ["@type": "fileDownloadedPrefixSize", "size": max(0, Int64(sample.count) - off)]
             default:
                 return ["@type": "ok"]
             }
         }
 
-        let loader = TelegramStreamResourceLoader(fileId: 42, expectedSize: 0, mimeType: "video/mp4", client: mock)
-        XCTAssertNotNil(loader.makeAsset())
+        let coordinator = TelegramTdLibGuard(client: mock)
+        let loader = TelegramStreamResourceLoader(fileId: 101, expectedSize: Int64(sample.count), mimeType: "video/mp4", client: mock, coordinator: coordinator)
+        let sink = MockStreamDataSink(requestedOffset: 512, requestedLength: 1500)
+
+        await loader.handle(sink: sink)
+
+        XCTAssertNil(sink.finishError)
+        XCTAssertEqual(sink.finishCount, 1)
+        XCTAssertEqual(sink.contentLength, Int64(sample.count))
+        XCTAssertEqual(sink.byteRangeSupported, true)
+        XCTAssertEqual(sink.receivedData, sample.subdata(in: 512..<2012))
+
         loader.cancelAll()
+        XCTAssertEqual(coordinator.activeConsumerCount(fileId: 101), 0)
     }
 
-    // 4. Stream loader cancellation clears active tasks & handles immediately.
-    func testStreamLoaderCancellation() {
+    func testStreamMultipleNonOverlappingRanges() async throws {
+        let sample = makePatternData(count: 8192)
+        let tempURL = try makeTempFile(data: sample)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
         let mock = MockTDLibClient()
-        let loader = TelegramStreamResourceLoader(fileId: 77, expectedSize: 4096, mimeType: "video/mp4", client: mock)
-        let asset = loader.makeAsset()
-        XCTAssertNotNil(asset)
+        mock.handler = { req in
+            switch req["@type"] as? String {
+            case "getFile", "downloadFile":
+                return [
+                    "@type": "file",
+                    "id": 102,
+                    "size": sample.count,
+                    "expected_size": sample.count,
+                    "local": ["path": tempURL.path, "downloaded_size": sample.count, "is_downloading_completed": true]
+                ]
+            default:
+                return ["@type": "ok"]
+            }
+        }
+
+        let coordinator = TelegramTdLibGuard(client: mock)
+        let loader = TelegramStreamResourceLoader(fileId: 102, expectedSize: Int64(sample.count), mimeType: "video/mp4", client: mock, coordinator: coordinator)
+
+        let sinkA = MockStreamDataSink(requestedOffset: 0, requestedLength: 1024)
+        let sinkB = MockStreamDataSink(requestedOffset: 4096, requestedLength: 2048)
+
+        await loader.handle(sink: sinkA, requestKey: ObjectIdentifier(sinkA))
+        await loader.handle(sink: sinkB, requestKey: ObjectIdentifier(sinkB))
+
+        XCTAssertNil(sinkA.finishError)
+        XCTAssertNil(sinkB.finishError)
+        XCTAssertEqual(sinkA.receivedData, sample.subdata(in: 0..<1024))
+        XCTAssertEqual(sinkB.receivedData, sample.subdata(in: 4096..<6144))
+
         loader.cancelAll()
     }
 
-    // 5 & 6. PlayerManager state machine reflects real AVPlayer state and rejects stale items.
+    func testStreamOverlappingRangesSuppressDuplicateDownloadRPCs() async throws {
+        let sample = makePatternData(count: 4096)
+        let tempURL = try makeTempFile(data: sample)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let mock = MockTDLibClient()
+        mock.handler = { req in
+            switch req["@type"] as? String {
+            case "getFile":
+                return [
+                    "@type": "file",
+                    "id": 103,
+                    "size": sample.count,
+                    "expected_size": sample.count,
+                    "local": ["path": tempURL.path, "downloaded_size": 0, "is_downloading_completed": false]
+                ]
+            case "downloadFile":
+                // Partial response — bytes become available via getFileDownloadedPrefixSize.
+                return [
+                    "@type": "file",
+                    "id": 103,
+                    "size": sample.count,
+                    "expected_size": sample.count,
+                    "local": ["path": tempURL.path, "downloaded_size": sample.count, "is_downloading_completed": false]
+                ]
+            case "getFileDownloadedPrefixSize":
+                let off = (req["offset"] as? NSNumber)?.int64Value ?? 0
+                return ["@type": "fileDownloadedPrefixSize", "size": max(0, Int64(sample.count) - off)]
+            default:
+                return ["@type": "ok"]
+            }
+        }
+
+        let coordinator = TelegramTdLibGuard(client: mock)
+        let loader = TelegramStreamResourceLoader(fileId: 103, expectedSize: Int64(sample.count), mimeType: "video/mp4", client: mock, coordinator: coordinator)
+
+        let sinkA = MockStreamDataSink(requestedOffset: 0, requestedLength: 4096)
+        let sinkB = MockStreamDataSink(requestedOffset: 1024, requestedLength: 2048)
+
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await loader.handle(sink: sinkA, requestKey: ObjectIdentifier(sinkA)) }
+            group.addTask { await loader.handle(sink: sinkB, requestKey: ObjectIdentifier(sinkB)) }
+        }
+
+        XCTAssertNil(sinkA.finishError)
+        XCTAssertNil(sinkB.finishError)
+        XCTAssertEqual(sinkA.receivedData, sample)
+        XCTAssertEqual(sinkB.receivedData, sample.subdata(in: 1024..<3072))
+        XCTAssertLessThanOrEqual(mock.countRequests(ofType: "downloadFile"), 2)
+
+        loader.cancelAll()
+    }
+
+    func testStreamEOFClampingAndBeyondEOFError() async throws {
+        let sample = makePatternData(count: 8192)
+        let tempURL = try makeTempFile(data: sample)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let mock = MockTDLibClient()
+        mock.handler = { req in
+            switch req["@type"] as? String {
+            case "getFile", "downloadFile":
+                return [
+                    "@type": "file",
+                    "id": 104,
+                    "size": sample.count,
+                    "expected_size": sample.count,
+                    "local": ["path": tempURL.path, "downloaded_size": sample.count, "is_downloading_completed": true]
+                ]
+            default:
+                return ["@type": "ok"]
+            }
+        }
+
+        let coordinator = TelegramTdLibGuard(client: mock)
+        let loader = TelegramStreamResourceLoader(fileId: 104, expectedSize: Int64(sample.count), mimeType: "video/mp4", client: mock, coordinator: coordinator)
+
+        let clampedSink = MockStreamDataSink(requestedOffset: 7000, requestedLength: 3000)
+        await loader.handle(sink: clampedSink, requestKey: ObjectIdentifier(clampedSink))
+        XCTAssertNil(clampedSink.finishError)
+        XCTAssertEqual(clampedSink.receivedData, sample.subdata(in: 7000..<8192))
+
+        let beyondSink = MockStreamDataSink(requestedOffset: 9000, requestedLength: 500)
+        await loader.handle(sink: beyondSink, requestKey: ObjectIdentifier(beyondSink))
+        XCTAssertNotNil(beyondSink.finishError)
+        XCTAssertTrue(beyondSink.receivedData.isEmpty)
+
+        loader.cancelAll()
+    }
+
+    func testStreamUnknownFileSizeDiscoveredProgressively() async throws {
+        let sample = makePatternData(count: 4096)
+        let tempURL = try makeTempFile(data: sample)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let mock = MockTDLibClient()
+        var getFileCalls = 0
+        mock.handler = { req in
+            switch req["@type"] as? String {
+            case "getFile":
+                getFileCalls += 1
+                let discovered = getFileCalls == 1 ? 0 : sample.count
+                return [
+                    "@type": "file",
+                    "id": 105,
+                    "size": discovered,
+                    "expected_size": discovered,
+                    "local": [
+                        "path": tempURL.path,
+                        "downloaded_size": discovered,
+                        "is_downloading_completed": getFileCalls > 1
+                    ]
+                ]
+            case "downloadFile":
+                return [
+                    "@type": "file",
+                    "id": 105,
+                    "size": sample.count,
+                    "expected_size": sample.count,
+                    "local": ["path": tempURL.path, "downloaded_size": sample.count, "is_downloading_completed": true]
+                ]
+            case "getFileDownloadedPrefixSize":
+                return ["@type": "fileDownloadedPrefixSize", "size": 0]
+            default:
+                return ["@type": "ok"]
+            }
+        }
+
+        let coordinator = TelegramTdLibGuard(client: mock)
+        let loader = TelegramStreamResourceLoader(fileId: 105, expectedSize: 0, mimeType: "video/mp4", client: mock, coordinator: coordinator)
+        let sink = MockStreamDataSink(requestedOffset: 0, requestedLength: 0, requestsAllDataToEndOfResource: true)
+
+        await loader.handle(sink: sink)
+
+        XCTAssertNil(sink.finishError)
+        XCTAssertEqual(sink.contentLength, Int64(sample.count))
+        XCTAssertEqual(sink.receivedData, sample)
+        loader.cancelAll()
+    }
+
+    func testStreamZeroSizeFileFailsInsteadOfReturningEmptySuccess() async throws {
+        let emptyURL = try makeTempFile(data: Data())
+        defer { try? FileManager.default.removeItem(at: emptyURL) }
+
+        let mock = MockTDLibClient()
+        mock.handler = { req in
+            switch req["@type"] as? String {
+            case "getFile", "downloadFile":
+                return [
+                    "@type": "file",
+                    "id": 106,
+                    "size": 0,
+                    "expected_size": 0,
+                    "local": ["path": emptyURL.path, "downloaded_size": 0, "is_downloading_completed": true]
+                ]
+            default:
+                return ["@type": "ok"]
+            }
+        }
+
+        let coordinator = TelegramTdLibGuard(client: mock)
+        let loader = TelegramStreamResourceLoader(fileId: 106, expectedSize: 0, mimeType: "video/mp4", client: mock, coordinator: coordinator)
+        let sink = MockStreamDataSink(requestedOffset: 0, requestedLength: 0, requestsAllDataToEndOfResource: true)
+
+        await loader.handle(sink: sink)
+
+        XCTAssertNotNil(sink.finishError)
+        XCTAssertEqual(sink.finishCount, 1)
+        XCTAssertTrue(sink.receivedData.isEmpty)
+        loader.cancelAll()
+    }
+
+    func testStreamFailedTDLibRequestSurfacesError() async {
+        let mock = MockTDLibClient()
+        mock.handler = { _ in
+            ["@type": "error", "code": 404, "message": "File not found"]
+        }
+
+        let coordinator = TelegramTdLibGuard(client: mock)
+        let loader = TelegramStreamResourceLoader(fileId: 107, expectedSize: 0, mimeType: "video/mp4", client: mock, coordinator: coordinator)
+        let sink = MockStreamDataSink(requestedOffset: 0, requestedLength: 1024)
+
+        await loader.handle(sink: sink)
+
+        XCTAssertNotNil(sink.finishError)
+        XCTAssertEqual(sink.finishCount, 1)
+        loader.cancelAll()
+    }
+
+    func testStreamCancellationAndReplacementIsolation() async throws {
+        let sample = makePatternData(count: 2048)
+        let tempURL = try makeTempFile(data: sample)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let mock = MockTDLibClient()
+        mock.autoDispatch = false // Hold requests open until explicitly cancelled or replaced.
+
+        let coordinator = TelegramTdLibGuard(client: mock)
+        let loaderA = TelegramStreamResourceLoader(fileId: 108, expectedSize: 0, mimeType: "video/mp4", client: mock, coordinator: coordinator)
+        let sinkA = MockStreamDataSink(requestedOffset: 0, requestedLength: 1024)
+        let keyA = ObjectIdentifier(sinkA)
+
+        let taskA = Task {
+            await loaderA.handle(sink: sinkA, requestKey: keyA)
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        // Replace with loaderB on the same fileId, then cancel loaderA.
+        let loaderB = TelegramStreamResourceLoader(fileId: 108, expectedSize: Int64(sample.count), mimeType: "video/mp4", client: mock, coordinator: coordinator)
+        loaderA.cancelAll(cancelIfUnused: true)
+        await taskA.value
+
+        // Cancelling loaderA while loaderB holds a consumer MUST NOT cancel the underlying TDLib file!
+        XCTAssertEqual(coordinator.activeConsumerCount(fileId: 108), 1)
+        XCTAssertTrue(mock.cancelDownloadFileIds.isEmpty)
+        XCTAssertEqual(sinkA.finishCount, 0)
+
+        // Release loaderB and verify clean coordinator teardown.
+        loaderB.cancelAll(cancelIfUnused: true)
+        XCTAssertEqual(coordinator.activeConsumerCount(fileId: 108), 0)
+    }
+
+    func testStreamBoundedSliceMemoryForLargeFile() async throws {
+        let totalBytes = 1_536_000 // 1.5 MB (> 5 slices of 256 KB)
+        let sample = makePatternData(count: totalBytes)
+        let tempURL = try makeTempFile(data: sample)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let mock = MockTDLibClient()
+        mock.handler = { req in
+            switch req["@type"] as? String {
+            case "getFile", "downloadFile":
+                return [
+                    "@type": "file",
+                    "id": 109,
+                    "size": totalBytes,
+                    "expected_size": totalBytes,
+                    "local": ["path": tempURL.path, "downloaded_size": totalBytes, "is_downloading_completed": true]
+                ]
+            default:
+                return ["@type": "ok"]
+            }
+        }
+
+        let coordinator = TelegramTdLibGuard(client: mock)
+        let loader = TelegramStreamResourceLoader(fileId: 109, expectedSize: Int64(totalBytes), mimeType: "video/mp4", client: mock, coordinator: coordinator)
+        let sink = MockStreamDataSink(requestedOffset: 0, requestedLength: 0, requestsAllDataToEndOfResource: true)
+
+        await loader.handle(sink: sink)
+
+        XCTAssertNil(sink.finishError)
+        XCTAssertEqual(sink.receivedData, sample)
+        XCTAssertTrue(sink.chunkSizes.allSatisfy { $0 <= Int(TelegramStreamResourceLoader.readSliceSize) })
+        XCTAssertGreaterThanOrEqual(sink.chunkSizes.count, 6)
+        loader.cancelAll()
+    }
+
+    // MARK: 3. Central TDLib Transfer Coordinator Tests
+
+    func testCoordinatorSharedConsumersPromotePriorityAndPreserveTransfer() {
+        let mock = MockTDLibClient()
+        let coordinator = TelegramTdLibGuard(client: mock)
+
+        let dlTicket = coordinator.registerConsumer(fileId: 201, role: .download, owner: "dl")
+        coordinator.markTransferDispatched(fileId: 201, generation: dlTicket.generation)
+        XCTAssertEqual(coordinator.activePriority(fileId: 201), TDLibTransferRole.download.rawValue)
+
+        let streamTicket = coordinator.registerConsumer(fileId: 201, role: .stream, owner: "stream")
+        XCTAssertEqual(coordinator.activeConsumerCount(fileId: 201), 2)
+        XCTAssertEqual(coordinator.activePriority(fileId: 201), TDLibTransferRole.stream.rawValue)
+
+        // Releasing stream keeps download alive with NO cancelDownloadFile!
+        let cancelledOnFirst = coordinator.releaseConsumer(streamTicket, cancelIfUnused: true, client: mock)
+        XCTAssertFalse(cancelledOnFirst)
+        XCTAssertTrue(mock.cancelDownloadFileIds.isEmpty)
+        XCTAssertEqual(coordinator.activeConsumerCount(fileId: 201), 1)
+        XCTAssertEqual(coordinator.activePriority(fileId: 201), TDLibTransferRole.download.rawValue)
+
+        // Releasing final consumer sends cancelDownloadFile and drops record.
+        let cancelledOnLast = coordinator.releaseConsumer(dlTicket, cancelIfUnused: true, client: mock)
+        XCTAssertTrue(cancelledOnLast)
+        XCTAssertEqual(mock.cancelDownloadFileIds, [201])
+        XCTAssertEqual(coordinator.activeTransferCount(), 0)
+    }
+
+    func testCoordinatorCompletedTransferDoesNotSendCancelDownloadFile() {
+        let mock = MockTDLibClient()
+        let coordinator = TelegramTdLibGuard(client: mock)
+
+        let ticket = coordinator.registerConsumer(fileId: 202, role: .pdf, owner: "pdf")
+        coordinator.markTransferDispatched(fileId: 202, generation: ticket.generation)
+        coordinator.recordTransferUpdate([
+            "id": 202,
+            "size": 500,
+            "expected_size": 500,
+            "local": ["path": "/tmp/fake.pdf", "downloaded_size": 500, "is_downloading_completed": true]
+        ])
+
+        let cancelled = coordinator.releaseConsumer(ticket, cancelIfUnused: true, client: mock)
+        XCTAssertFalse(cancelled)
+        XCTAssertTrue(mock.cancelDownloadFileIds.isEmpty)
+    }
+
+    func testCoordinatorFloodWaitBlocksAndResumesScheduling() {
+        let mock = MockTDLibClient()
+        let coordinator = TelegramTdLibGuard(client: mock)
+
+        var dispatched = false
+        let ticket = coordinator.registerConsumer(fileId: 203, role: .download, owner: "dl")
+
+        coordinator.setFloodWait(seconds: 5)
+        coordinator.scheduleTransferOperation(ticket: ticket, client: mock) { _ in
+            dispatched = true
+        }
+        XCTAssertFalse(dispatched)
+        XCTAssertEqual(coordinator.queuedOperationCount(), 1)
+
+        // Clearing flood wait immediately pumps the queued operation.
+        coordinator.setFloodWait(seconds: 0)
+        XCTAssertTrue(dispatched)
+        XCTAssertEqual(coordinator.queuedOperationCount(), 0)
+        _ = coordinator.releaseConsumer(ticket, cancelIfUnused: false, client: mock)
+    }
+
+    func testCoordinatorPriorityAndSlotReleaseOnFailure() {
+        let mock = MockTDLibClient()
+        let coordinator = TelegramTdLibGuard(client: mock, maxConcurrentDownloads: 1)
+
+        var order: [Int] = []
+        let t1 = coordinator.registerConsumer(fileId: 301, role: .download, owner: "dl1")
+        let t2 = coordinator.registerConsumer(fileId: 302, role: .download, owner: "dl2")
+        let s1 = coordinator.registerConsumer(fileId: 303, role: .stream, owner: "stream")
+
+        coordinator.scheduleTransferOperation(ticket: t1, client: mock) { _ in order.append(301) }
+        coordinator.scheduleTransferOperation(ticket: t2, client: mock) { _ in order.append(302) }
+        // Stream has its own reserved foreground slot so downloads never block playback.
+        coordinator.scheduleTransferOperation(ticket: s1, client: mock) { _ in order.append(303) }
+
+        XCTAssertEqual(order, [301, 303])
+        XCTAssertEqual(coordinator.queuedOperationCount(), 1)
+
+        // Failing t1 releases the download slot and lets t2 progress.
+        coordinator.recordTransferFailure(fileId: 301, generation: t1.generation, code: 500, message: "Server error")
+        XCTAssertEqual(order, [301, 303, 302])
+        XCTAssertEqual(coordinator.queuedOperationCount(), 0)
+
+        _ = coordinator.releaseConsumer(t1, cancelIfUnused: false, client: mock)
+        _ = coordinator.releaseConsumer(t2, cancelIfUnused: false, client: mock)
+        _ = coordinator.releaseConsumer(s1, cancelIfUnused: false, client: mock)
+    }
+
+    // MARK: 4. DownloadStore State Machine & Generation Isolation
+
+    @MainActor
+    func testDownloadCancelThenImmediateRetryUsesNewGeneration() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dl_retry_\(UUID().uuidString)", isDirectory: true)
+        let sourceData = makePatternData(count: 1024)
+        let sourceURL = try makeTempFile(data: sourceData)
+        defer {
+            try? FileManager.default.removeItem(at: tempDir)
+            try? FileManager.default.removeItem(at: sourceURL)
+        }
+
+        let mock = MockTDLibClient()
+        mock.autoDispatch = false
+        let coordinator = TelegramTdLibGuard(client: mock)
+        let store = DownloadStore(baseDirectory: tempDir, client: mock, coordinator: coordinator, isClientReady: { true }, observeUpdates: false)
+
+        let lec = makeLecture(stableId: "1:1:100", fileId: 6001, size: Int64(sourceData.count))
+        store.downloadLecture(lec)
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        let firstReq = try XCTUnwrap(mock.requests(ofType: "downloadFile").first)
+        store.cancelDownload(stableId: lec.stableId)
+        XCTAssertTrue(store.activeDownloads.isEmpty)
+
+        // Immediate retry registers a fresh generation.
+        store.downloadLecture(lec)
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        // Stale completion from attempt 1 must NOT finalize attempt 2.
+        firstReq.completion([
+            "@type": "file",
+            "id": 6001,
+            "size": sourceData.count,
+            "expected_size": sourceData.count,
+            "local": ["path": sourceURL.path, "downloaded_size": sourceData.count, "is_downloading_completed": true]
+        ])
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(store.downloadedLectures.isEmpty)
+
+        // Completion from attempt 2 succeeds cleanly.
+        let secondReq = try XCTUnwrap(mock.requests(ofType: "downloadFile").last)
+        secondReq.completion([
+            "@type": "file",
+            "id": 6001,
+            "size": sourceData.count,
+            "expected_size": sourceData.count,
+            "local": ["path": sourceURL.path, "downloaded_size": sourceData.count, "is_downloading_completed": true]
+        ])
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(store.downloadedLectures.count, 1)
+        XCTAssertTrue(store.activeDownloads.isEmpty)
+    }
+
+    @MainActor
+    func testDownloadPauseThenResumeAndSharedStreamProtection() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dl_pause_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let mock = MockTDLibClient()
+        mock.autoDispatch = false
+        let coordinator = TelegramTdLibGuard(client: mock)
+        let store = DownloadStore(baseDirectory: tempDir, client: mock, coordinator: coordinator, isClientReady: { true }, observeUpdates: false)
+
+        // Stream consumer holds the same fileId.
+        let streamTicket = coordinator.registerConsumer(fileId: 6002, role: .stream, owner: "stream")
+
+        let lec = makeLecture(stableId: "1:1:102", fileId: 6002, size: 2048)
+        store.downloadLecture(lec)
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        store.pauseDownload(stableId: lec.stableId)
+        XCTAssertEqual(store.activeDownloads[lec.stableId]?.status, .paused)
+        // Must NOT send cancelDownloadFile because stream still owns fileId 6002!
+        XCTAssertTrue(mock.cancelDownloadFileIds.isEmpty)
+        XCTAssertEqual(coordinator.activeConsumerCount(fileId: 6002), 1)
+
+        // Resume re-dispatches cleanly.
+        store.resumeDownload(stableId: lec.stableId)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(store.activeDownloads[lec.stableId]?.status, .downloading)
+        XCTAssertEqual(coordinator.activeConsumerCount(fileId: 6002), 2)
+
+        _ = coordinator.releaseConsumer(streamTicket, cancelIfUnused: false, client: mock)
+        store.cancelDownload(stableId: lec.stableId)
+        XCTAssertEqual(mock.cancelDownloadFileIds, [6002])
+    }
+
+    @MainActor
+    func testDownloadQueueRecoveryDuplicatePreventionAndCorruptQueueError() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dl_test_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let mock = MockTDLibClient()
+        mock.autoDispatch = false
+        let coordinator = TelegramTdLibGuard(client: mock)
+        let store1 = DownloadStore(baseDirectory: tempDir, client: mock, coordinator: coordinator, isClientReady: { false }, observeUpdates: false)
+
+        let lec1 = makeLecture(stableId: "1:1:100", fileId: 5001)
+        let lec1Dup = makeLecture(stableId: "1:2:101", fileId: 5001)
+
+        store1.downloadLecture(lec1)
+        store1.downloadLecture(lec1)
+        store1.downloadLecture(lec1Dup)
+        XCTAssertEqual(store1.activeDownloads.count, 1)
+
+        // Relaunch recovery keeps the entry.
+        let store2 = DownloadStore(baseDirectory: tempDir, client: mock, coordinator: coordinator, isClientReady: { false }, observeUpdates: false)
+        XCTAssertEqual(store2.activeDownloads.count, 1)
+        XCTAssertEqual(store2.activeDownloads["1:1:100"]?.fileId, 5001)
+
+        // Late update after cancellation does nothing.
+        store2.cancelDownload(stableId: "1:1:100")
+        store2.processFileObject([
+            "id": 5001,
+            "size": 1024,
+            "local": ["path": "/tmp/nonexistent.mp4", "downloaded_size": 1024, "is_downloading_completed": true]
+        ])
+        XCTAssertTrue(store2.activeDownloads.isEmpty)
+        XCTAssertTrue(store2.downloadedLectures.isEmpty)
+
+        // Corrupt download_queue.json surfaces lastPersistenceError instead of silently ignoring.
+        try Data("{corrupt json".utf8).write(to: tempDir.appendingPathComponent("download_queue.json"))
+        let storeCorrupt = DownloadStore(baseDirectory: tempDir, client: mock, coordinator: coordinator, isClientReady: { false }, observeUpdates: false)
+        XCTAssertNotNil(storeCorrupt.lastPersistenceError)
+    }
+
+    // MARK: 5. PDF Transfer Lifecycle & Multi-Consumer Tests
+
+    @MainActor
+    func testPDFOpenCloseCancelsWhenSoleConsumerAndReopenIgnoresLateCallback() async throws {
+        let mock = MockTDLibClient()
+        mock.autoDispatch = false
+        let coordinator = TelegramTdLibGuard(client: mock)
+        let pdf = PDFTransferController(client: mock, coordinator: coordinator)
+
+        pdf.load(fileId: 7001)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(coordinator.activeConsumerCount(fileId: 7001), 1)
+        let firstReq = try XCTUnwrap(mock.requests(ofType: "downloadFile").first)
+
+        // Dismiss cancels underlying transfer because PDF is the sole consumer.
+        pdf.cancel()
+        XCTAssertEqual(coordinator.activeConsumerCount(fileId: 7001), 0)
+        XCTAssertEqual(mock.cancelDownloadFileIds, [7001])
+
+        // Reopen same PDF; late error from session 1 must NOT mutate session 2.
+        pdf.load(fileId: 7001)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        firstReq.completion(["@type": "error", "code": 500, "message": "Stale error"])
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        XCTAssertNil(pdf.errorMessage)
+        XCTAssertEqual(coordinator.activeConsumerCount(fileId: 7001), 1)
+        pdf.cancel()
+    }
+
+    @MainActor
+    func testPDFClosePreservesTransferWhenDownloadConsumerRemains() async throws {
+        let mock = MockTDLibClient()
+        mock.autoDispatch = false
+        let coordinator = TelegramTdLibGuard(client: mock)
+        let dlTicket = coordinator.registerConsumer(fileId: 7002, role: .download, owner: "dl")
+
+        let pdf = PDFTransferController(client: mock, coordinator: coordinator)
+        pdf.load(fileId: 7002)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(coordinator.activeConsumerCount(fileId: 7002), 2)
+
+        pdf.cancel()
+        XCTAssertTrue(mock.cancelDownloadFileIds.isEmpty)
+        XCTAssertEqual(coordinator.activeConsumerCount(fileId: 7002), 1)
+
+        _ = coordinator.releaseConsumer(dlTicket, cancelIfUnused: false, client: mock)
+    }
+
+    // MARK: 6. Player State Machine & Helpers
+
     @MainActor
     func testPlayerStateMachineAndStaleObserverProtection() {
         let pm = PlayerManager.shared
@@ -135,109 +859,31 @@ final class MedVaultRegressionTests: XCTestCase {
         XCTAssertEqual(pm.playbackState, .idle)
         XCTAssertFalse(pm.isPlaying)
 
-        // Calling syncStateFromPlayer with an unrelated AVPlayer must be ignored.
         let stalePlayer = AVPlayer()
         pm.syncStateFromPlayer(stalePlayer)
         XCTAssertEqual(pm.playbackState, .idle)
         XCTAssertFalse(pm.isPlaying)
     }
 
-    // 7 & 8. DownloadStore prevents duplicates (by stableId & fileId) and recovers queue on relaunch.
-    @MainActor
-    func testDownloadQueueRecoveryAndDuplicatePrevention() {
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dl_test_\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let mock = MockTDLibClient()
-        let store1 = DownloadStore(baseDirectory: tempDir, client: mock, observeUpdates: false)
-
-        let lec1 = TelegramLecture(
-            stableId: "1:1:100",
-            chatId: 1,
-            topicId: 1,
-            messageId: 100,
-            title: "Lecture 1",
-            fileName: "lec1.mp4",
-            caption: "",
-            fileId: 5001,
-            fileSizeBytes: 1024,
-            durationSeconds: 60,
-            mimeType: "video/mp4",
-            thumbnailFileId: nil,
-            messageDate: 0
-        )
-        // Duplicate with different stableId but same fileId must be rejected.
-        let lec1DuplicateFileId = TelegramLecture(
-            stableId: "1:2:101",
-            chatId: 1,
-            topicId: 2,
-            messageId: 101,
-            title: "Lecture 1 Copy",
-            fileName: "lec1.mp4",
-            caption: "",
-            fileId: 5001,
-            fileSizeBytes: 1024,
-            durationSeconds: 60,
-            mimeType: "video/mp4",
-            thumbnailFileId: nil,
-            messageDate: 0
-        )
-
-        store1.downloadLecture(lec1)
-        store1.downloadLecture(lec1)
-        store1.downloadLecture(lec1DuplicateFileId)
-        XCTAssertEqual(store1.activeDownloads.count, 1)
-
-        // Simulate app relaunch with a new DownloadStore reading the persisted queue.
-        let store2 = DownloadStore(baseDirectory: tempDir, client: mock, observeUpdates: false)
-        XCTAssertEqual(store2.activeDownloads.count, 1)
-        XCTAssertEqual(store2.activeDownloads["1:1:100"]?.fileId, 5001)
-
-        // Cancel removes from queue and persists empty state.
-        store2.cancelDownload(stableId: "1:1:100")
-        XCTAssertTrue(store2.activeDownloads.isEmpty)
-
-        let store3 = DownloadStore(baseDirectory: tempDir, client: mock, observeUpdates: false)
-        XCTAssertTrue(store3.activeDownloads.isEmpty)
-    }
-
-    // 9. Content-type UTI resolution must never return public.data for video documents.
     func testStreamContentTypeResolution() {
-        let octetMp4 = TelegramStreamResourceLoader.resolveContentType(
-            mimeType: "application/octet-stream",
-            fileName: "cardiology_01.mp4"
+        XCTAssertEqual(
+            TelegramStreamResourceLoader.resolveContentType(mimeType: "application/octet-stream", fileName: "cardiology_01.mp4"),
+            UTType.mpeg4Movie.identifier
         )
-        XCTAssertEqual(octetMp4, UTType.mpeg4Movie.identifier)
-
-        let wildcardMov = TelegramStreamResourceLoader.resolveContentType(
-            mimeType: "video/*",
-            fileName: "surgery_02.mov"
+        XCTAssertEqual(
+            TelegramStreamResourceLoader.resolveContentType(mimeType: "video/*", fileName: "surgery_02.mov"),
+            UTType.quickTimeMovie.identifier
         )
-        XCTAssertEqual(wildcardMov, UTType.quickTimeMovie.identifier)
-
-        let unknownNoExt = TelegramStreamResourceLoader.resolveContentType(
-            mimeType: "application/octet-stream",
-            fileName: "lecture_file"
+        XCTAssertEqual(
+            TelegramStreamResourceLoader.resolveContentType(mimeType: "application/octet-stream", fileName: "lecture_file"),
+            UTType.mpeg4Movie.identifier
         )
-        XCTAssertEqual(unknownNoExt, UTType.mpeg4Movie.identifier)
     }
 
-    // 11. Flood-wait parser extracts exact retry seconds across TDLib formats.
     func testFloodWaitParsing() {
-        XCTAssertEqual(
-            TelegramTdLibGuard.parseFloodWaitSeconds(code: 429, message: "Too Many Requests: retry after 17"),
-            17
-        )
-        XCTAssertEqual(
-            TelegramTdLibGuard.parseFloodWaitSeconds(code: 429, message: "FLOOD_WAIT_42"),
-            42
-        )
-        XCTAssertEqual(
-            TelegramTdLibGuard.parseFloodWaitSeconds(code: 429, message: "TOO_MANY_REQUESTS"),
-            15
-        )
-        XCTAssertNil(
-            TelegramTdLibGuard.parseFloodWaitSeconds(code: 404, message: "File not found")
-        )
+        XCTAssertEqual(TelegramTdLibGuard.parseFloodWaitSeconds(code: 429, message: "Too Many Requests: retry after 17"), 17)
+        XCTAssertEqual(TelegramTdLibGuard.parseFloodWaitSeconds(code: 429, message: "FLOOD_WAIT_42"), 42)
+        XCTAssertEqual(TelegramTdLibGuard.parseFloodWaitSeconds(code: 429, message: "TOO_MANY_REQUESTS"), 15)
+        XCTAssertNil(TelegramTdLibGuard.parseFloodWaitSeconds(code: 404, message: "File not found"))
     }
 }

@@ -2,20 +2,91 @@ import AVFoundation
 import Foundation
 import UniformTypeIdentifiers
 
+/// Abstract byte-sink interface implemented by `AVResourceLoadingSink` in production
+/// and by `MockStreamDataSink` in unit tests so tests exercise the real resource-loader
+/// byte-range, alignment, EOF, unknown-size, overlapping-range, and cancellation engine.
+protocol StreamDataSink: AnyObject {
+    var hasContentInfoRequest: Bool { get }
+    var hasDataRequest: Bool { get }
+    var requestedOffset: Int64 { get }
+    var requestedLength: Int64 { get }
+    var requestsAllDataToEndOfResource: Bool { get }
+    var currentOffset: Int64 { get }
+    var isCancelled: Bool { get }
+    var isFinished: Bool { get }
+
+    func setContentInfo(contentType: String, isByteRangeAccessSupported: Bool, contentLength: Int64?)
+    func respond(with data: Data)
+    func finishLoading(with error: Error?)
+}
+
+private final class AVResourceLoadingSink: StreamDataSink {
+    private let request: AVAssetResourceLoadingRequest
+    private let workQueue: DispatchQueue
+
+    init(request: AVAssetResourceLoadingRequest, workQueue: DispatchQueue) {
+        self.request = request
+        self.workQueue = workQueue
+    }
+
+    var hasContentInfoRequest: Bool { request.contentInformationRequest != nil }
+    var hasDataRequest: Bool { request.dataRequest != nil }
+    var requestedOffset: Int64 { request.dataRequest?.requestedOffset ?? 0 }
+    var requestedLength: Int64 { Int64(request.dataRequest?.requestedLength ?? 0) }
+    var requestsAllDataToEndOfResource: Bool { request.dataRequest?.requestsAllDataToEndOfResource ?? false }
+    var currentOffset: Int64 { request.dataRequest?.currentOffset ?? 0 }
+    var isCancelled: Bool { request.isCancelled }
+    var isFinished: Bool { request.isFinished }
+
+    func setContentInfo(contentType: String, isByteRangeAccessSupported: Bool, contentLength: Int64?) {
+        workQueue.sync {
+            guard !request.isCancelled && !request.isFinished,
+                  let info = request.contentInformationRequest else { return }
+            info.contentType = contentType
+            info.isByteRangeAccessSupported = isByteRangeAccessSupported
+            if let contentLength, contentLength > 0 {
+                info.contentLength = contentLength
+            }
+        }
+    }
+
+    func respond(with data: Data) {
+        workQueue.sync {
+            guard !request.isCancelled && !request.isFinished else { return }
+            request.dataRequest?.respond(with: data)
+        }
+    }
+
+    func finishLoading(with error: Error?) {
+        workQueue.sync {
+            guard !request.isCancelled && !request.isFinished else { return }
+            if let error {
+                request.finishLoading(with: error)
+            } else {
+                request.finishLoading()
+            }
+        }
+    }
+}
+
 /// Bridges AVURLAsset byte-range requests to TDLib sparse file downloads.
 ///
-/// Anti-flood design:
-/// - Event-driven via TDLib `updateFile` push notifications instead of rapid polling.
-/// - 1024-byte aligned `downloadFile` windows (small probe window for 2-byte probes, 1MB for playback).
-/// - Reads directly from disk once `is_downloading_completed == true` (zero extra RPCs).
-/// - Shares global `TelegramTdLibGuard` flood-wait backoff and single active stream priority.
-/// - Serializes all `AVAssetResourceLoadingRequest` mutations onto `workQueue`.
+/// Key guarantees:
+/// - Registers a `.stream` consumer ticket with the central `TelegramTdLibGuard` coordinator.
+/// - Releases its consumer ticket idempotently on `cancelAll()` / `deinit` (cancelling the
+///   underlying TDLib transfer only when no other consumer needs that `fileId`).
+/// - Suppresses duplicate/overlapping in-flight `downloadFile` windows across concurrent
+///   range requests on the same loader.
+/// - Event-driven via coordinator-dispatched `updateFile` notifications.
+/// - Bounded memory: reads at most 256 KB per slice (`readSliceSize`), never buffering whole files.
+/// - Accurate EOF handling for both completed and partial sparse files.
 final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
     private let fileId: Int
     private let expectedSize: Int64
     private let mimeType: String
     private let fileName: String
     private let client: TDLibClientProtocol
+    private let coordinator: TelegramTdLibGuard
     private let useLiveGuard: Bool
 
     private let workQueue = DispatchQueue(label: "com.medvault.tg.stream.loader", qos: .userInitiated)
@@ -24,24 +95,26 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
     private var activeHandles: [ObjectIdentifier: TDLibRequestHandle] = [:]
     private var finishedRequests: Set<ObjectIdentifier> = []
     private var waiters: [UUID: () -> Void] = [:]
+    private var activeWindows: [ObjectIdentifier: ClosedRange<Int64>] = [:]
 
     private var cachedLocalPath: String?
     private var cachedFileSize: Int64
     private var isDownloadCompleted = false
-    private var updateObserverToken: UUID?
+    private var consumerTicket: TDLibConsumerTicket?
     private var isCancelledAll = false
 
-    private static let alignment: Int64 = 1024
-    private static let probeWindowThreshold: Int64 = 64 * 1024
-    private static let streamWindowSize: Int64 = 1024 * 1024
-    private static let readSliceSize: Int64 = 256 * 1024
+    static let alignment: Int64 = 1024
+    static let probeWindowThreshold: Int64 = 64 * 1024
+    static let streamWindowSize: Int64 = 1024 * 1024
+    static let readSliceSize: Int64 = 256 * 1024
 
     init(
         fileId: Int,
         expectedSize: Int64,
         mimeType: String,
         fileName: String = "",
-        client: TDLibClientProtocol = TelegramAuthManager.shared
+        client: TDLibClientProtocol = TelegramAuthManager.shared,
+        coordinator: TelegramTdLibGuard = .shared
     ) {
         self.fileId = fileId
         self.expectedSize = max(0, expectedSize)
@@ -49,22 +122,20 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         self.mimeType = mimeType
         self.fileName = fileName
         self.client = client
+        self.coordinator = coordinator
         self.useLiveGuard = (client as AnyObject) === TelegramAuthManager.shared
         super.init()
 
-        if useLiveGuard {
-            TelegramTdLibGuard.shared.activateStream(fileId: fileId, client: client)
-            updateObserverToken = TelegramAuthManager.shared.addUpdateObserver { [weak self] update in
-                guard let self,
-                      (update["@type"] as? String) == "updateFile",
-                      let file = update["file"] as? [String: Any],
-                      (file["id"] as? NSNumber)?.intValue == self.fileId else {
-                    return
-                }
-                self.absorbFileObject(file)
-                self.wakeAllWaiters()
-            }
+        let ticket = coordinator.registerConsumer(
+            fileId: fileId,
+            role: .stream,
+            owner: "stream-\(fileId)-\(ObjectIdentifier(self).hashValue)"
+        ) { [weak self] file in
+            guard let self else { return }
+            self.absorbFileObject(file)
+            self.wakeAllWaiters()
         }
+        withLock { self.consumerTicket = ticket }
     }
 
     static func makeStreamURL(fileId: Int, fileSizeBytes: Int64, mimeType: String, fileName: String = "") -> URL? {
@@ -104,27 +175,28 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         return asset
     }
 
-    func cancelAll() {
-        let (tasks, handles, token) = withLock { () -> ([Task<Void, Never>], [TDLibRequestHandle], UUID?) in
+    func cancelAll(cancelIfUnused: Bool = true) {
+        let (tasks, handles, ticket) = withLock { () -> ([Task<Void, Never>], [TDLibRequestHandle], TDLibConsumerTicket?) in
             isCancelledAll = true
             let t = Array(activeTasks.values)
             let h = Array(activeHandles.values)
             activeTasks.removeAll()
             activeHandles.removeAll()
-            let tok = updateObserverToken
-            updateObserverToken = nil
+            activeWindows.removeAll()
+            let tok = consumerTicket
+            consumerTicket = nil
             return (t, h, tok)
-        }
-        if let token {
-            TelegramAuthManager.shared.removeUpdateObserver(token)
         }
         for handle in handles { handle.cancel() }
         for task in tasks { task.cancel() }
+        if let ticket {
+            _ = coordinator.releaseConsumer(ticket, cancelIfUnused: cancelIfUnused, client: client)
+        }
         wakeAllWaiters()
     }
 
     deinit {
-        cancelAll()
+        cancelAll(cancelIfUnused: true)
     }
 
     // MARK: - AVAssetResourceLoaderDelegate
@@ -137,9 +209,10 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         if withLock({ isCancelledAll }) {
             return false
         }
+        let sink = AVResourceLoadingSink(request: loadingRequest, workQueue: workQueue)
         let task = Task { [weak self] in
             guard let self else { return }
-            await self.handle(loadingRequest: loadingRequest)
+            await self.handle(sink: sink, requestKey: key)
         }
         withLock {
             activeTasks[key]?.cancel()
@@ -155,6 +228,23 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
     ) {
         let key = ObjectIdentifier(loadingRequest)
         let (task, handle) = withLock { () -> (Task<Void, Never>?, TDLibRequestHandle?) in
+            activeWindows.removeValue(forKey: key)
+            let existingTask = activeTasks.removeValue(forKey: key)
+            let existingHandle = activeHandles.removeValue(forKey: key)
+            if existingTask != nil {
+                finishedRequests.insert(key)
+            }
+            return (existingTask, existingHandle)
+        }
+        handle?.cancel()
+        task?.cancel()
+        wakeAllWaiters()
+    }
+
+    /// Cancels an active sink request cleanly (used by tests and internal teardown).
+    func cancelRequest(key: ObjectIdentifier) {
+        let (task, handle) = withLock { () -> (Task<Void, Never>?, TDLibRequestHandle?) in
+            activeWindows.removeValue(forKey: key)
             finishedRequests.insert(key)
             return (activeTasks.removeValue(forKey: key), activeHandles.removeValue(forKey: key))
         }
@@ -210,96 +300,98 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         try Task.checkCancellation()
     }
 
-    private func onWorkQueue(_ block: () -> Void) {
-        workQueue.sync(execute: block)
-    }
-
-    private func finishRequest(_ loadingRequest: AVAssetResourceLoadingRequest, key: ObjectIdentifier, error: Error? = nil) {
+    private func finishRequest(_ sink: StreamDataSink, key: ObjectIdentifier, error: Error? = nil) {
         let shouldFinish = withLock { () -> Bool in
             guard !finishedRequests.contains(key) else { return false }
             finishedRequests.insert(key)
             return true
         }
         guard shouldFinish else { return }
-        onWorkQueue {
-            guard !loadingRequest.isCancelled && !loadingRequest.isFinished else { return }
-            if let error {
-                loadingRequest.finishLoading(with: error)
-            } else {
-                loadingRequest.finishLoading()
-            }
+        if !sink.isCancelled && !sink.isFinished {
+            sink.finishLoading(with: error)
         }
     }
 
-    func handle(loadingRequest: AVAssetResourceLoadingRequest) async {
-        let key = ObjectIdentifier(loadingRequest)
+    /// Processes a single byte-range loading request against TDLib sparse file storage.
+    func handle(sink: StreamDataSink, requestKey: ObjectIdentifier = ObjectIdentifier(NSObject())) async {
         defer {
             withLock {
-                _ = activeTasks.removeValue(forKey: key)
-                _ = activeHandles.removeValue(forKey: key)
-                _ = finishedRequests.remove(key)
+                _ = activeTasks.removeValue(forKey: requestKey)
+                _ = activeHandles.removeValue(forKey: requestKey)
+                _ = activeWindows.removeValue(forKey: requestKey)
+                _ = finishedRequests.remove(requestKey)
             }
         }
 
         do {
             try Task.checkCancellation()
+            if withLock({ isCancelledAll }) || sink.isCancelled {
+                return
+            }
+
             var fileInfo = withLock {
                 (size: cachedFileSize, path: cachedLocalPath, completed: isDownloadCompleted)
             }
             if fileInfo.size == 0 || fileInfo.path == nil || (!fileInfo.completed && fileInfo.path?.isEmpty == true) {
-                fileInfo = try await refreshFileMetadata(requestKey: key)
+                fileInfo = try await refreshFileMetadata(requestKey: requestKey)
             }
 
             var totalSize = max(withLock { cachedFileSize }, fileInfo.size)
             withLock { cachedFileSize = totalSize }
 
             let resolvedUTI = Self.resolveContentType(mimeType: mimeType, fileName: fileName)
-            onWorkQueue {
-                guard !loadingRequest.isCancelled && !loadingRequest.isFinished else { return }
-                if let infoRequest = loadingRequest.contentInformationRequest {
-                    infoRequest.contentType = resolvedUTI
-                    infoRequest.isByteRangeAccessSupported = true
-                    if totalSize > 0 {
-                        infoRequest.contentLength = totalSize
-                    }
-                }
+            if sink.hasContentInfoRequest && !sink.isCancelled && !sink.isFinished {
+                sink.setContentInfo(
+                    contentType: resolvedUTI,
+                    isByteRangeAccessSupported: true,
+                    contentLength: totalSize > 0 ? totalSize : nil
+                )
             }
 
-            if let dataRequest = loadingRequest.dataRequest {
+            if sink.hasDataRequest {
                 try await fulfill(
-                    dataRequest: dataRequest,
-                    loadingRequest: loadingRequest,
-                    requestKey: key,
+                    sink: sink,
+                    requestKey: requestKey,
                     initialTotalSize: &totalSize
                 )
             }
 
-            if !Task.isCancelled && !loadingRequest.isCancelled {
-                finishRequest(loadingRequest, key: key, error: nil)
+            if !Task.isCancelled && !sink.isCancelled && !withLock({ isCancelledAll }) {
+                finishRequest(sink, key: requestKey, error: nil)
             }
         } catch is CancellationError {
             // Cancelled cleanly by AVPlayer seek/teardown.
         } catch {
-            if !Task.isCancelled && !loadingRequest.isCancelled {
-                finishRequest(loadingRequest, key: key, error: error)
+            if !Task.isCancelled && !sink.isCancelled && !withLock({ isCancelledAll }) {
+                finishRequest(sink, key: requestKey, error: error)
             }
         }
     }
 
+    private func hasOverlappingActiveWindow(start: Int64, end: Int64, excluding key: ObjectIdentifier) -> Bool {
+        withLock {
+            for (otherKey, range) in activeWindows where otherKey != key {
+                if range.lowerBound <= start && range.upperBound >= end {
+                    return true
+                }
+            }
+            return false
+        }
+    }
+
     private func fulfill(
-        dataRequest: AVAssetResourceLoadingDataRequest,
-        loadingRequest: AVAssetResourceLoadingRequest,
+        sink: StreamDataSink,
         requestKey: ObjectIdentifier,
         initialTotalSize: inout Int64
     ) async throws {
-        let wantsAllToEnd = dataRequest.requestsAllDataToEndOfResource
-        let explicitLength = Int64(dataRequest.requestedLength)
+        let wantsAllToEnd = sink.requestsAllDataToEndOfResource
+        let explicitLength = sink.requestedLength
         if !wantsAllToEnd && explicitLength <= 0 {
             return
         }
 
-        var currentOffset = dataRequest.currentOffset
-        let explicitEndOffset: Int64 = wantsAllToEnd ? Int64.max : (dataRequest.requestedOffset + explicitLength)
+        var currentOffset = sink.currentOffset
+        let explicitEndOffset: Int64 = wantsAllToEnd ? Int64.max : (sink.requestedOffset + explicitLength)
         var bytesDelivered: Int64 = 0
 
         let isSmallProbe = !wantsAllToEnd && explicitLength <= Self.probeWindowThreshold
@@ -309,12 +401,12 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         var lastMetadataRefreshAt: Date = .distantPast
         var lastPrefixCheckAt: Date = .distantPast
         var lastProgressAt = Date()
-        let stallTimeoutSeconds: TimeInterval = 45
-        let fallbackPollSeconds: TimeInterval = useLiveGuard ? 0.75 : 0.05
+        let stallTimeoutSeconds: TimeInterval = useLiveGuard ? 45 : 3.0
+        let fallbackPollSeconds: TimeInterval = useLiveGuard ? 0.75 : 0.03
 
         while true {
             try Task.checkCancellation()
-            if loadingRequest.isCancelled || withLock({ isCancelledAll }) {
+            if sink.isCancelled || withLock({ isCancelledAll }) {
                 throw CancellationError()
             }
 
@@ -337,7 +429,7 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
             // Fast path: entire file already downloaded on disk — zero TDLib RPCs needed.
             if state.completed, let path = state.path, !path.isEmpty {
                 let diskSize = fileSizeOnDisk(at: path) ?? 0
-                let authoritativeEnd = max(knownTotal, diskSize)
+                let authoritativeEnd = diskSize > 0 ? diskSize : knownTotal
                 if authoritativeEnd == 0 || currentOffset >= authoritativeEnd {
                     if bytesDelivered == 0 {
                         throw TelegramLibraryError.tdlibError(code: 404, message: "Media file is empty or unavailable.")
@@ -346,8 +438,7 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
                 }
                 let toRead = Int(min(Self.readSliceSize, min(effectiveEnd, authoritativeEnd) - currentOffset))
                 if toRead > 0, let chunk = readFileChunk(path: path, offset: currentOffset, length: toRead), !chunk.isEmpty {
-                    let delivered = deliverChunk(chunk, to: dataRequest, loadingRequest: loadingRequest, key: requestKey)
-                    if !delivered { throw CancellationError() }
+                    guard deliverChunk(chunk, to: sink, key: requestKey) else { throw CancellationError() }
                     currentOffset += Int64(chunk.count)
                     bytesDelivered += Int64(chunk.count)
                     lastProgressAt = Date()
@@ -360,11 +451,11 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
                 }
             }
 
-            // Request aligned byte window from TDLib when advancing past half the previous window.
+            // Request aligned byte window from TDLib unless another active request already covers it.
             let alignedStart = alignDown(currentOffset)
             if lastRequestedWindowStart < 0 || currentOffset >= lastRequestedWindowStart + max(windowSize / 2, Self.alignment) {
-                if useLiveGuard && TelegramTdLibGuard.shared.isFloodWaiting() {
-                    let secs = TelegramTdLibGuard.shared.remainingWaitSeconds()
+                if coordinator.isFloodWaiting() {
+                    let secs = coordinator.remainingWaitSeconds()
                     throw TelegramLibraryError.tdlibError(code: 429, message: "Rate limit cooldown. Please wait \(secs)s and retry.")
                 }
 
@@ -380,23 +471,40 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
                     reqLimit = min(reqLimit, alignUp(available))
                 }
                 reqLimit = max(reqLimit, Self.alignment)
+                let windowEnd = alignedStart + reqLimit
 
-                let dlResp = try await sendTDLibWithRetry([
-                    "@type": "downloadFile",
-                    "file_id": fileId,
-                    "priority": TelegramTdLibGuard.priorityStream,
-                    "offset": alignedStart,
-                    "limit": reqLimit,
-                    "synchronous": false
-                ], requestKey: requestKey)
+                if !hasOverlappingActiveWindow(start: alignedStart, end: windowEnd, excluding: requestKey) {
+                    withLock { activeWindows[requestKey] = alignedStart...windowEnd }
+                    if let ticket = withLock({ consumerTicket }) {
+                        coordinator.markTransferDispatched(
+                            fileId: fileId,
+                            generation: ticket.generation,
+                            offset: alignedStart,
+                            limit: reqLimit,
+                            priority: TelegramTdLibGuard.priorityStream
+                        )
+                    }
 
-                let absorbed = absorbFileObject(dlResp)
-                if absorbed.size > 0 {
-                    initialTotalSize = max(initialTotalSize, absorbed.size)
-                    let discoveredSize = initialTotalSize
-                    onWorkQueue {
-                        guard !loadingRequest.isCancelled && !loadingRequest.isFinished else { return }
-                        loadingRequest.contentInformationRequest?.contentLength = discoveredSize
+                    let dlResp = try await sendTDLibWithRetry([
+                        "@type": "downloadFile",
+                        "file_id": fileId,
+                        "priority": TelegramTdLibGuard.priorityStream,
+                        "offset": alignedStart,
+                        "limit": reqLimit,
+                        "synchronous": false
+                    ], requestKey: requestKey)
+
+                    coordinator.recordTransferUpdate(dlResp)
+                    let absorbed = absorbFileObject(dlResp)
+                    if absorbed.size > 0 {
+                        initialTotalSize = max(initialTotalSize, absorbed.size)
+                        if sink.hasContentInfoRequest && !sink.isCancelled && !sink.isFinished {
+                            sink.setContentInfo(
+                                contentType: Self.resolveContentType(mimeType: mimeType, fileName: fileName),
+                                isByteRangeAccessSupported: true,
+                                contentLength: initialTotalSize
+                            )
+                        }
                     }
                 }
                 lastRequestedWindowStart = alignedStart
@@ -412,21 +520,22 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
             }
 
             if availablePrefix <= 0 {
-                // Periodically refresh metadata (at most once per 1.5s on live TDLib) to discover size or EOF.
                 if now.timeIntervalSince(lastMetadataRefreshAt) >= (useLiveGuard ? 1.5 : 0.05) {
                     let meta = try await refreshFileMetadata(requestKey: requestKey)
                     lastMetadataRefreshAt = Date()
                     if meta.size > 0 {
                         initialTotalSize = max(initialTotalSize, meta.size)
-                        let discoveredSize = initialTotalSize
-                        onWorkQueue {
-                            guard !loadingRequest.isCancelled && !loadingRequest.isFinished else { return }
-                            loadingRequest.contentInformationRequest?.contentLength = discoveredSize
+                        if sink.hasContentInfoRequest && !sink.isCancelled && !sink.isFinished {
+                            sink.setContentInfo(
+                                contentType: Self.resolveContentType(mimeType: mimeType, fileName: fileName),
+                                isByteRangeAccessSupported: true,
+                                contentLength: initialTotalSize
+                            )
                         }
                     }
                     if meta.completed {
                         let diskSize = meta.path.flatMap { fileSizeOnDisk(at: $0) } ?? 0
-                        let authoritativeEnd = max(initialTotalSize, diskSize)
+                        let authoritativeEnd = diskSize > 0 ? diskSize : initialTotalSize
                         if authoritativeEnd == 0 || currentOffset >= authoritativeEnd {
                             if bytesDelivered == 0 {
                                 throw TelegramLibraryError.tdlibError(code: 404, message: "Media file is empty or unavailable.")
@@ -437,7 +546,6 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
                     }
                 }
 
-                // Wait for TDLib `updateFile` push notification (or fallback timeout).
                 try await waitForFileUpdate(maxSeconds: fallbackPollSeconds)
                 continue
             }
@@ -462,8 +570,7 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
             }
 
             if let chunk = readFileChunk(path: path, offset: currentOffset, length: toRead), !chunk.isEmpty {
-                let delivered = deliverChunk(chunk, to: dataRequest, loadingRequest: loadingRequest, key: requestKey)
-                if !delivered { throw CancellationError() }
+                guard deliverChunk(chunk, to: sink, key: requestKey) else { throw CancellationError() }
                 currentOffset += Int64(chunk.count)
                 bytesDelivered += Int64(chunk.count)
                 lastProgressAt = Date()
@@ -484,21 +591,11 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         }
     }
 
-    private func deliverChunk(
-        _ chunk: Data,
-        to dataRequest: AVAssetResourceLoadingDataRequest,
-        loadingRequest: AVAssetResourceLoadingRequest,
-        key: ObjectIdentifier
-    ) -> Bool {
-        var delivered = false
+    private func deliverChunk(_ chunk: Data, to sink: StreamDataSink, key: ObjectIdentifier) -> Bool {
         let alreadyFinished = withLock { finishedRequests.contains(key) || isCancelledAll }
-        if alreadyFinished || Task.isCancelled { return false }
-        onWorkQueue {
-            guard !loadingRequest.isCancelled && !loadingRequest.isFinished else { return }
-            dataRequest.respond(with: chunk)
-            delivered = true
-        }
-        return delivered
+        if alreadyFinished || Task.isCancelled || sink.isCancelled || sink.isFinished { return false }
+        sink.respond(with: chunk)
+        return true
     }
 
     // MARK: - Alignment
@@ -518,6 +615,7 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
             "@type": "getFile",
             "file_id": fileId
         ], requestKey: requestKey)
+        coordinator.recordTransferUpdate(resp)
         return absorbFileObject(resp)
     }
 
@@ -591,8 +689,8 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         var attempt = 0
         while true {
             try Task.checkCancellation()
-            if useLiveGuard && TelegramTdLibGuard.shared.isFloodWaiting() {
-                let waitSec = TelegramTdLibGuard.shared.remainingWaitSeconds()
+            if coordinator.isFloodWaiting() {
+                let waitSec = coordinator.remainingWaitSeconds()
                 if waitSec > 15 {
                     throw TelegramLibraryError.tdlibError(code: 429, message: "Server cooling down. Please wait \(waitSec)s and retry.")
                 }
@@ -601,21 +699,18 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
 
             do {
                 let result = try await sendTDLibOnce(request, requestKey: requestKey, timeoutSeconds: 18.0)
-                if useLiveGuard { TelegramTdLibGuard.shared.recordSuccess() }
+                coordinator.recordSuccess()
                 return result
             } catch is CancellationError {
                 throw CancellationError()
             } catch let TelegramLibraryError.tdlibError(code, message) where code == 429 || message.uppercased().contains("FLOOD_WAIT") {
                 attempt += 1
-                let waitSec = useLiveGuard
-                    ? (TelegramTdLibGuard.shared.recordErrorIfFloodWait(code: code, message: message) ?? 5)
-                    : 5
+                let waitSec = coordinator.recordErrorIfFloodWait(code: code, message: message) ?? 5
                 if attempt >= maxAttempts || waitSec > 15 {
                     throw TelegramLibraryError.tdlibError(code: 429, message: "Server cooling down. Please wait \(waitSec)s and retry.")
                 }
                 try await Task.sleep(nanoseconds: UInt64(waitSec) * 1_000_000_000)
             } catch let TelegramLibraryError.tdlibError(code, message) where code == 400 || code == 404 {
-                // Non-retryable file/request error (e.g., deleted message or invalid file ID).
                 throw TelegramLibraryError.tdlibError(code: code, message: message)
             } catch {
                 attempt += 1
@@ -663,8 +758,17 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
                         finish(.success(response))
                     }
                 }
+                stateLock.lock()
+                let alreadyDone = resumed
+                stateLock.unlock()
                 if let handle {
-                    self.withLock { self.activeHandles[requestKey] = handle }
+                    if alreadyDone {
+                        // Do not retain a completed handle.
+                    } else if Task.isCancelled {
+                        handle.cancel()
+                    } else {
+                        self.withLock { self.activeHandles[requestKey] = handle }
+                    }
                 }
             }
         } onCancel: { [weak self] in

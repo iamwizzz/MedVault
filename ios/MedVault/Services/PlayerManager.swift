@@ -47,6 +47,7 @@ final class PlayerManager: ObservableObject {
     private var activePlayerItem: AVPlayerItem?
     private var activeVideoOutput: AVPlayerItemVideoOutput?
     private var activeStreamFileId: Int = 0
+    private var playbackGeneration: UInt64 = 0
     private var resourceLoader: TelegramStreamResourceLoader?
     private var timeObserver: Any?
     private var timeObserverPlayer: AVPlayer?
@@ -310,12 +311,14 @@ final class PlayerManager: ObservableObject {
         let wasPlaying = !userInitiatedPause && (player.timeControlStatus == .playing || playbackState == .playing || playbackState == .buffering || playbackState == .preparing)
         let targetRate = isTempBoostActive ? 2.0 : playbackRate
 
+        let expectedGen = playbackGeneration
         // Cancel stale pending seeks so rapid scrubbing lands cleanly on the latest position.
         item.cancelPendingSeeks()
         player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak item, weak player] finished in
             Task { @MainActor [weak self, weak item, weak player] in
                 guard let self, let player, let item,
                       finished,
+                      self.playbackGeneration == expectedGen,
                       self.player === player,
                       self.activePlayerItem === item else { return }
                 if wasPlaying && !self.userInitiatedPause {
@@ -654,12 +657,14 @@ final class PlayerManager: ObservableObject {
 
         guard AppSettingsStore.shared.autoPlayNext, nextLectureInPlaylist != nil else { return }
         cancelAutoPlayNext()
+        let expectedGen = playbackGeneration
         autoPlayTask = Task { @MainActor [weak self] in
             guard let self else { return }
             for remaining in stride(from: 5, through: 1, by: -1) {
+                if Task.isCancelled || self.playbackGeneration != expectedGen { return }
                 self.autoPlayCountdown = remaining
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
-                if Task.isCancelled { return }
+                if Task.isCancelled || self.playbackGeneration != expectedGen { return }
             }
             self.autoPlayCountdown = nil
             self.playNextNow()
@@ -677,6 +682,7 @@ final class PlayerManager: ObservableObject {
     }
 
     private func tearDownPlayer(releaseStream: Bool) {
+        playbackGeneration &+= 1
         cancelAutoPlayNext()
         if let token = timeObserver {
             timeObserverPlayer?.removeTimeObserver(token)
@@ -708,14 +714,11 @@ final class PlayerManager: ObservableObject {
         player?.replaceCurrentItem(with: nil)
         player = nil
         activePlayerItem = nil
-        resourceLoader?.cancelAll()
-        resourceLoader = nil
 
-        let streamToRelease = activeStreamFileId
+        // Resource loader owns and releases its coordinator stream ticket idempotently.
+        resourceLoader?.cancelAll(cancelIfUnused: releaseStream)
+        resourceLoader = nil
         activeStreamFileId = 0
-        if releaseStream && streamToRelease > 0 {
-            TelegramTdLibGuard.shared.releaseStream(fileId: streamToRelease)
-        }
 
         isTempBoostActive = false
         userInitiatedPause = false

@@ -11,14 +11,26 @@ import UIKit
 final class TDLibRequestHandle: @unchecked Sendable {
     let id: String
     private weak var manager: TelegramAuthManager?
+    private let cancelAction: (() -> Void)?
 
     init(id: String, manager: TelegramAuthManager) {
         self.id = id
         self.manager = manager
+        self.cancelAction = nil
+    }
+
+    init(id: String, onCancel: @escaping () -> Void) {
+        self.id = id
+        self.manager = nil
+        self.cancelAction = onCancel
     }
 
     func cancel() {
-        manager?.cancelRequest(id: id)
+        if let cancelAction {
+            cancelAction()
+        } else {
+            manager?.cancelRequest(id: id)
+        }
     }
 }
 
@@ -293,6 +305,11 @@ final class TelegramAuthManager: ObservableObject, TDLibClientProtocol {
            let entry = callbacks.removeValue(forKey: extra) {
             entry.timeoutWorkItem.cancel()
             entry.completion(object)
+        }
+
+        if (object["@type"] as? String) == "updateFile",
+           let file = object["file"] as? [String: Any] {
+            TelegramTdLibGuard.shared.recordTransferUpdate(file)
         }
 
         let observers = Array(updateObservers.values)
