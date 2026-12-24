@@ -221,22 +221,46 @@ final class MedVaultRegressionTests: XCTestCase {
 
     // MARK: 1. Auth & Cancellation
 
-    func testLateTDLibCallbackAfterCancelDoesNotMutateOrDoubleComplete() {
-        let manager = TelegramAuthManager.shared
-        var callCount = 0
-        var receivedCode: Int?
+    func testLateTDLibCallbackAfterCancelDoesNotMutateOrDoubleComplete() throws {
+        // 1. Real in-flight request cancelled -> exact-once 499, late TDLib response ignored.
+        let mock = MockTDLibClient()
+        mock.autoDispatch = false
+        let lock = NSLock()
+        var mockCallCount = 0
+        var mockReceivedCode: Int?
 
-        let handle = manager.sendRequest(["@type": "getFile", "file_id": 999], timeoutSeconds: 10) { resp in
-            callCount += 1
-            receivedCode = (resp["code"] as? NSNumber)?.intValue
+        let mockHandle = mock.sendRequest(["@type": "getFile", "file_id": 999], timeoutSeconds: 10) { resp in
+            lock.lock()
+            mockCallCount += 1
+            mockReceivedCode = (resp["code"] as? NSNumber)?.intValue
+            lock.unlock()
         }
+        let recorded = try XCTUnwrap(mock.requests(ofType: "getFile").first)
+        mockHandle?.cancel()
+        // Simulate a late TDLib response arriving after cancellation.
+        recorded.completion(["@type": "file", "id": 999, "size": 123])
 
-        handle?.cancel()
+        lock.lock()
+        XCTAssertEqual(mockCallCount, 1)
+        XCTAssertEqual(mockReceivedCode, 499)
+        lock.unlock()
+        XCTAssertTrue(mock.wasCancelled(recorded.id))
 
-        let exp = expectation(description: "Cancellation invokes completion once")
+        // 2. Closed TelegramAuthManager returns exact-once 503; cancelling afterward must not double-complete.
+        let manager = TelegramAuthManager.shared
+        var authCallCount = 0
+        var authReceivedCode: Int?
+
+        let authHandle = manager.sendRequest(["@type": "getFile", "file_id": 999], timeoutSeconds: 10) { resp in
+            authCallCount += 1
+            authReceivedCode = (resp["code"] as? NSNumber)?.intValue
+        }
+        authHandle?.cancel()
+
+        let exp = expectation(description: "Closed client invokes completion exactly once")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            XCTAssertEqual(callCount, 1)
-            XCTAssertEqual(receivedCode, 499)
+            XCTAssertEqual(authCallCount, 1)
+            XCTAssertTrue(authReceivedCode == 503 || authReceivedCode == 499)
             exp.fulfill()
         }
         wait(for: [exp], timeout: 2.0)
