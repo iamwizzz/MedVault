@@ -1,4 +1,5 @@
 import AVFoundation
+import UniformTypeIdentifiers
 import XCTest
 @testable import MedVault
 
@@ -223,5 +224,45 @@ final class MedVaultRegressionTests: XCTestCase {
         let badData = Data("{not valid json".utf8)
         XCTAssertThrowsError(try MedVaultBackupManager.shared.importBackupData(badData))
         XCTAssertTrue(BookmarksStore.shared.bookmarks.contains { $0.title == "Cardio Lecture" })
+    }
+
+    // 10. Content-type UTI resolution must never return public.data for video documents.
+    func testStreamContentTypeResolution() {
+        let octetMp4 = TelegramStreamResourceLoader.resolveContentType(
+            mimeType: "application/octet-stream",
+            fileName: "cardiology_01.mp4"
+        )
+        XCTAssertEqual(octetMp4, UTType.mpeg4Movie.identifier)
+
+        let wildcardMov = TelegramStreamResourceLoader.resolveContentType(
+            mimeType: "video/*",
+            fileName: "surgery_02.mov"
+        )
+        XCTAssertEqual(wildcardMov, UTType.quickTimeMovie.identifier)
+
+        let unknownNoExt = TelegramStreamResourceLoader.resolveContentType(
+            mimeType: "application/octet-stream",
+            fileName: "lecture_file"
+        )
+        XCTAssertEqual(unknownNoExt, UTType.mpeg4Movie.identifier)
+    }
+
+    // 11. Flood-wait parser extracts exact retry seconds across TDLib formats.
+    func testFloodWaitParsing() {
+        XCTAssertEqual(
+            TelegramTdLibGuard.parseFloodWaitSeconds(code: 429, message: "Too Many Requests: retry after 17"),
+            17
+        )
+        XCTAssertEqual(
+            TelegramTdLibGuard.parseFloodWaitSeconds(code: 429, message: "FLOOD_WAIT_42"),
+            42
+        )
+        XCTAssertEqual(
+            TelegramTdLibGuard.parseFloodWaitSeconds(code: 429, message: "TOO_MANY_REQUESTS"),
+            15
+        )
+        XCTAssertNil(
+            TelegramTdLibGuard.parseFloodWaitSeconds(code: 404, message: "File not found")
+        )
     }
 }

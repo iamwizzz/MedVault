@@ -57,7 +57,7 @@ final class DownloadStore: ObservableObject {
         var errorMessage: String?
     }
 
-    private let maxConcurrentDownloads = 2
+    private let maxConcurrentDownloads = 1
     private let maxRetries = 3
 
     private let metadataURL: URL
@@ -285,6 +285,15 @@ final class DownloadStore: ObservableObject {
     private func pumpQueue() {
         guard TelegramAuthManager.shared.state.isReady else { return }
 
+        if TelegramTdLibGuard.shared.isFloodWaiting() {
+            let delaySec = Double(max(TelegramTdLibGuard.shared.remainingWaitSeconds(), 1)) + 0.2
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(min(delaySec, 30.0) * 1_000_000_000))
+                self?.pumpQueue()
+            }
+            return
+        }
+
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         if floodWaitUntilMs > nowMs {
             let delaySec = min(Double(floodWaitUntilMs - nowMs) / 1000.0 + 0.2, 30.0)
@@ -311,7 +320,7 @@ final class DownloadStore: ObservableObject {
     }
 
     private func requestTDLibDownload(for entry: QueuedEntry) {
-        let priority = entry.isPDF ? 22 : 12
+        let priority = entry.isPDF ? TelegramTdLibGuard.priorityPDF : TelegramTdLibGuard.priorityDownload
         let handle = client.sendRequest([
             "@type": "downloadFile",
             "file_id": entry.fileId,
@@ -329,6 +338,7 @@ final class DownloadStore: ObservableObject {
                     let msg = response["message"] as? String ?? "Download failed."
                     self.handleDownloadError(stableId: entry.stableId, code: code, message: msg)
                 } else {
+                    TelegramTdLibGuard.shared.recordSuccess()
                     self.processFileObject(response)
                 }
             }
@@ -342,9 +352,7 @@ final class DownloadStore: ObservableObject {
         guard var entry = queue[stableId], entry.status == .downloading else { return }
         if code == 499 { return } // Explicitly cancelled.
 
-        if code == 429 || message.uppercased().contains("FLOOD_WAIT") {
-            let digits = message.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
-            let waitSec = min(max(Int(digits) ?? 5, 1), 60)
+        if let waitSec = TelegramTdLibGuard.shared.recordErrorIfFloodWait(code: code, message: message) {
             floodWaitUntilMs = Int64(Date().timeIntervalSince1970 * 1000) + Int64(waitSec) * 1000
             entry.status = .queued
             entry.errorMessage = "Rate limited (\(waitSec)s)"

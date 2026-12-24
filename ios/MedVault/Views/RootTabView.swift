@@ -38,17 +38,19 @@ struct RootTabView: View {
             }
             .tint(MedVaultTheme.accentPrimary)
 
-            if pm.isMiniPlayerVisible {
+            if pm.isMiniPlayerVisible && !pm.isPictureInPictureActive {
                 MiniPlayerOverlay()
                     .padding(.horizontal, 12)
                     .padding(.bottom, 56)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+
+            if pm.player != nil {
+                TelegramVideoPlayerView()
+                    .zIndex(pm.isPresentedFullscreen ? 50 : -1)
+            }
         }
         .background(MedVaultTheme.bgCanvas.ignoresSafeArea())
-        .fullScreenCover(isPresented: $pm.isPresentedFullscreen) {
-            TelegramVideoPlayerView()
-        }
     }
 }
 
@@ -145,7 +147,6 @@ private struct FeedHomeView: View {
     @StateObject private var planner = PlannerDatabase.shared
     @StateObject private var watchHistory = WatchHistoryStore.shared
     @StateObject private var settings = AppSettingsStore.shared
-    @StateObject private var qbank = QBankStore.shared
     @StateObject private var repository = TelegramLibraryRepository.shared
 
     @State private var showingSpotlight = false
@@ -195,27 +196,6 @@ private struct FeedHomeView: View {
                                 LibraryView(fixedEdition: .revision)
                             } label: {
                                 quickTile(title: "Rapid Revision", subtitle: "High-yield videos", icon: "bolt.fill", tint: MedVaultTheme.accentRed)
-                            }
-                            .buttonStyle(.plain)
-                        }
-
-                        HStack(spacing: 12) {
-                            NavigationLink {
-                                QBankPracticeView(dailyMode: true)
-                            } label: {
-                                quickTile(
-                                    title: "Daily Dose",
-                                    subtitle: qbank.dailyCompletedToday ? "✓ Done · \(qbank.streak)d" : "Streak \(qbank.streak)d",
-                                    icon: "flame.fill",
-                                    tint: MedVaultTheme.accentAmber
-                                )
-                            }
-                            .buttonStyle(.plain)
-
-                            NavigationLink {
-                                MedicalUpdatesView()
-                            } label: {
-                                quickTile(title: "Medical Updates", subtitle: "Exam radar & news", icon: "newspaper.fill", tint: MedVaultTheme.accentPrimary)
                             }
                             .buttonStyle(.plain)
                         }

@@ -8,8 +8,6 @@ struct QBankPracticeView: View {
         var id: String { rawValue }
     }
 
-    let dailyMode: Bool
-
     @StateObject private var store = QBankStore.shared
     @State private var pool: Pool = .all
     @State private var selectedSubject: String = "All"
@@ -27,9 +25,6 @@ struct QBankPracticeView: View {
     }
 
     private var filteredQuestions: [MedVaultMcq] {
-        if dailyMode {
-            return [store.dailyMcq()]
-        }
         var base = store.starterMcqs
         switch pool {
         case .all: break
@@ -47,36 +42,34 @@ struct QBankPracticeView: View {
             VStack(alignment: .leading, spacing: 16) {
                 statsHeader
 
-                if !dailyMode {
-                    Picker("Pool", selection: $pool) {
-                        Text("All").tag(Pool.all)
-                        Text("Mistakes (\(store.mistakeIds.count))").tag(Pool.mistakes)
-                        Text("Saved (\(store.bookmarkedIds.count))").tag(Pool.saved)
-                    }
-                    .pickerStyle(.segmented)
-                    .onChange(of: pool) { _ in resetQuestionState() }
+                Picker("Pool", selection: $pool) {
+                    Text("All").tag(Pool.all)
+                    Text("Mistakes (\(store.mistakeIds.count))").tag(Pool.mistakes)
+                    Text("Saved (\(store.bookmarkedIds.count))").tag(Pool.saved)
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: pool) { _ in resetQuestionState() }
 
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(subjects, id: \.self) { subject in
-                                Button(subject) {
-                                    selectedSubject = subject
-                                    resetQuestionState()
-                                }
-                                .font(.caption.weight(.medium))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(selectedSubject == subject ? MedVaultTheme.accentPrimary : MedVaultTheme.bgSurfacePrimary)
-                                .foregroundStyle(.white)
-                                .clipShape(Capsule())
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(subjects, id: \.self) { subject in
+                            Button(subject) {
+                                selectedSubject = subject
+                                resetQuestionState()
                             }
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(selectedSubject == subject ? MedVaultTheme.accentPrimary : MedVaultTheme.bgSurfacePrimary)
+                            .foregroundStyle(.white)
+                            .clipShape(Capsule())
                         }
                     }
-
-                    Toggle("Timed Mode (30s / question)", isOn: $timedMode)
-                        .font(.subheadline)
-                        .onChange(of: timedMode) { _ in resetTimer() }
                 }
+
+                Toggle("Timed Mode (30s / question)", isOn: $timedMode)
+                    .font(.subheadline)
+                    .onChange(of: timedMode) { _ in resetTimer() }
 
                 if filteredQuestions.isEmpty {
                     Text("No MCQs match this filter yet.")
@@ -93,7 +86,7 @@ struct QBankPracticeView: View {
             .padding(16)
         }
         .background(MedVaultTheme.bgCanvas.ignoresSafeArea())
-        .navigationTitle(dailyMode ? "Daily Dose" : "QBank Practice")
+        .navigationTitle("QBank Practice")
         .navigationBarTitleDisplayMode(.inline)
         .task {
             while timerActive {
@@ -114,18 +107,13 @@ struct QBankPracticeView: View {
     private var statsHeader: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text(dailyMode ? "Streak: \(store.streak)d" : "Solved: \(store.totalAttempted)")
+                Text("Solved: \(store.totalAttempted)")
                     .font(.headline)
                 Text("Accuracy: \(store.accuracyPercent)%")
                     .font(.caption)
                     .foregroundStyle(MedVaultTheme.textSecondary)
             }
             Spacer()
-            if dailyMode && store.dailyCompletedToday {
-                Label("Done", systemImage: "checkmark.circle.fill")
-                    .font(.caption.bold())
-                    .foregroundStyle(MedVaultTheme.accentGreen)
-            }
         }
         .padding(14)
         .background(MedVaultTheme.bgSurfacePrimary)
@@ -215,16 +203,14 @@ struct QBankPracticeView: View {
                         .tint(MedVaultTheme.accentAmber)
                     }
 
-                    if !dailyMode {
-                        Button("Next Question") {
-                            currentIndex += 1
-                            selectedOption = nil
-                            revealed = false
-                            plannerToast = false
-                            resetTimer()
-                        }
-                        .buttonStyle(.borderedProminent)
+                    Button("Next Question") {
+                        currentIndex += 1
+                        selectedOption = nil
+                        revealed = false
+                        plannerToast = false
+                        resetTimer()
                     }
+                    .buttonStyle(.borderedProminent)
                 }
             }
         }
@@ -270,7 +256,7 @@ struct QBankPracticeView: View {
     private func submitAnswer(for q: MedVaultMcq) {
         revealed = true
         let isCorrect = (selectedOption == q.answerIndex)
-        store.recordAttempt(mcqId: q.id, correct: isCorrect, dailyMode: dailyMode)
+        store.recordAttempt(mcqId: q.id, correct: isCorrect, dailyMode: false)
     }
 
     private func resetQuestionState() {

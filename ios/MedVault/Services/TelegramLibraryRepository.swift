@@ -479,19 +479,10 @@ final class TelegramLibraryRepository: ObservableObject {
 
     func fetchThumbnailIfNeeded(fileId: Int?) async {
         guard let fileId, fileId > 0, thumbnailPaths[fileId] == nil else { return }
-        if let resp = try? await sendTDLib([
-            "@type": "downloadFile",
-            "file_id": fileId,
-            "priority": 1,
-            "offset": 0,
-            "limit": 0,
-            "synchronous": true
-        ]),
-           let local = resp["local"] as? [String: Any],
-           let path = local["path"] as? String,
-           !path.isEmpty,
-           FileManager.default.fileExists(atPath: path) {
-            thumbnailPaths[fileId] = path
+        TelegramTdLibGuard.shared.requestThumbnail(fileId: fileId) { [weak self] path in
+            Task { @MainActor [weak self] in
+                self?.thumbnailPaths[fileId] = path
+            }
         }
     }
 
@@ -554,37 +545,57 @@ final class TelegramLibraryRepository: ObservableObject {
     // MARK: - Flood Guard & Async TDLib Bridge
 
     private func sendTDLibWithFloodGuard(_ request: [String: Any]) async throws -> [String: Any] {
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        if floodWaitUntilMs > nowMs {
-            let waitSec = min(Int((floodWaitUntilMs - nowMs) / 1000) + 1, 30)
-            try await Task.sleep(nanoseconds: UInt64(waitSec) * 1_000_000_000)
+        let guardMgr = TelegramTdLibGuard.shared
+        if guardMgr.isFloodWaiting() {
+            let waitSec = guardMgr.remainingWaitSeconds()
+            floodWaitUntilMs = Int64(Date().timeIntervalSince1970 * 1000) + Int64(waitSec) * 1000
+            throw TelegramLibraryError.tdlibError(code: 429, message: "Server cooling down. Please wait \(waitSec)s and retry.")
+        }
+
+        let delayMs = guardMgr.reserveMetadataDelayMs()
+        if delayMs > 0 {
+            try await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
         }
 
         do {
-            return try await sendTDLib(request)
+            let resp = try await sendTDLib(request)
+            guardMgr.recordSuccess()
+            return resp
         } catch let TelegramLibraryError.tdlibError(code, message) where code == 429 || message.uppercased().contains("FLOOD_WAIT") {
-            let digits = message.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
-            let waitSeconds = min(max(Int(digits) ?? 5, 1), 300)
+            let waitSeconds = guardMgr.recordErrorIfFloodWait(code: code, message: message) ?? 15
             floodWaitUntilMs = Int64(Date().timeIntervalSince1970 * 1000) + Int64(waitSeconds) * 1000
-            if waitSeconds <= 15 {
-                try await Task.sleep(nanoseconds: UInt64(waitSeconds) * 1_000_000_000)
-                return try await sendTDLib(request)
-            }
-            throw TelegramLibraryError.tdlibError(code: code, message: "Server cooling down. Please wait \(waitSeconds)s and retry.")
+            throw TelegramLibraryError.tdlibError(code: 429, message: "Server cooling down. Please wait \(waitSeconds)s and retry.")
         }
     }
 
     nonisolated func sendTDLib(_ request: [String: Any]) async throws -> [String: Any] {
-        try await withCheckedThrowingContinuation { continuation in
-            TelegramAuthManager.shared.sendRequest(request) { response in
-                if (response["@type"] as? String) == "error" {
-                    let code = (response["code"] as? NSNumber)?.intValue ?? -1
-                    let msg = response["message"] as? String ?? "Library server error"
-                    continuation.resume(throwing: TelegramLibraryError.tdlibError(code: code, message: msg))
-                } else {
-                    continuation.resume(returning: response)
+        var capturedHandle: TDLibRequestHandle?
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let lock = NSLock()
+                var resumed = false
+                func finish(_ result: Result<[String: Any], Error>) {
+                    lock.lock()
+                    guard !resumed else {
+                        lock.unlock()
+                        return
+                    }
+                    resumed = true
+                    lock.unlock()
+                    continuation.resume(with: result)
+                }
+                capturedHandle = TelegramAuthManager.shared.sendRequest(request) { response in
+                    if (response["@type"] as? String) == "error" {
+                        let code = (response["code"] as? NSNumber)?.intValue ?? -1
+                        let msg = response["message"] as? String ?? "Library server error"
+                        finish(.failure(code == 499 ? CancellationError() : TelegramLibraryError.tdlibError(code: code, message: msg)))
+                    } else {
+                        finish(.success(response))
+                    }
                 }
             }
+        } onCancel: {
+            capturedHandle?.cancel()
         }
     }
 }

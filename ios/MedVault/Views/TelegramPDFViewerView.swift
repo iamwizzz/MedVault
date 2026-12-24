@@ -243,7 +243,14 @@ struct TelegramPDFViewerView: View {
             return
         }
 
+        if TelegramTdLibGuard.shared.isFloodWaiting() {
+            let secs = TelegramTdLibGuard.shared.remainingWaitSeconds()
+            errorMessage = "Server cooling down. Please wait \(secs)s and retry."
+            return
+        }
+
         let targetId = telegramFileId
+        TelegramTdLibGuard.shared.activatePDF(fileId: targetId)
         observerToken = TelegramAuthManager.shared.addUpdateObserver { update in
             guard (update["@type"] as? String) == "updateFile",
                   let file = update["file"] as? [String: Any],
@@ -253,21 +260,24 @@ struct TelegramPDFViewerView: View {
             handleFileUpdate(file)
         }
 
-        TelegramAuthManager.shared.sendRequest([
+        _ = TelegramAuthManager.shared.sendRequest([
             "@type": "downloadFile",
             "file_id": telegramFileId,
-            "priority": 22,
+            "priority": TelegramTdLibGuard.priorityPDF,
             "offset": 0,
             "limit": 0,
             "synchronous": false
         ]) { response in
             if (response["@type"] as? String) == "error" {
+                let code = (response["code"] as? NSNumber)?.intValue ?? -1
                 let msg = response["message"] as? String ?? "Failed to download PDF."
+                TelegramTdLibGuard.shared.recordErrorIfFloodWait(code: code, message: msg)
                 DispatchQueue.main.async {
                     self.errorMessage = msg
                 }
                 return
             }
+            TelegramTdLibGuard.shared.recordSuccess()
             handleFileUpdate(response)
         }
     }
@@ -300,6 +310,9 @@ struct TelegramPDFViewerView: View {
     }
 
     private func cleanupObserver() {
+        if telegramFileId > 0 {
+            TelegramTdLibGuard.shared.releasePDF(fileId: telegramFileId)
+        }
         if let token = observerToken {
             TelegramAuthManager.shared.removeUpdateObserver(token)
             observerToken = nil

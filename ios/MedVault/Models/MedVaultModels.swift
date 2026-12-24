@@ -208,21 +208,6 @@ struct PdfPageBookmark: Identifiable, Codable, Hashable {
     let createdAt: Int64
 }
 
-// MARK: - Medical Updates & Content Feed
-
-struct ContentFeedItem: Identifiable, Codable, Hashable {
-    var id: String { "\(category):\(itemId)" }
-    let category: String
-    let itemId: String
-    let title: String
-    let description: String
-    let url: String
-    let sourceName: String
-    let tier: String
-    let publishedAt: String
-    let collectedAt: String
-}
-
 // MARK: - QBank
 
 struct MedVaultMcq: Identifiable, Codable, Hashable {

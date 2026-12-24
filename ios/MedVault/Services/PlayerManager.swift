@@ -1,6 +1,9 @@
 @preconcurrency import AVFoundation
+import AVKit
 import Combine
+import CoreImage
 import Foundation
+import MediaPlayer
 import UIKit
 
 @MainActor
@@ -24,6 +27,8 @@ final class PlayerManager: ObservableObject {
     @Published var isPresentedFullscreen = false
     @Published var isMiniPlayerVisible = false
     @Published var isPictureInPictureActive = false
+    @Published var isPictureInPicturePossible = false
+    @Published var isLandscapeFullscreen = false
 
     @Published var player: AVPlayer?
     @Published var playbackState: PlaybackState = .idle
@@ -36,7 +41,12 @@ final class PlayerManager: ObservableObject {
     @Published var autoPlayCountdown: Int?
     @Published var audioSessionError: String?
 
+    private weak var pipController: AVPictureInPictureController?
+    private var pipPossibleObserver: NSKeyValueObservation?
+
     private var activePlayerItem: AVPlayerItem?
+    private var activeVideoOutput: AVPlayerItemVideoOutput?
+    private var activeStreamFileId: Int = 0
     private var resourceLoader: TelegramStreamResourceLoader?
     private var timeObserver: Any?
     private var timeObserverPlayer: AVPlayer?
@@ -46,10 +56,12 @@ final class PlayerManager: ObservableObject {
     private var endObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
     private var routeChangeObserver: NSObjectProtocol?
+    private var remoteCommandsConfigured = false
     private var pendingSeekMs: Int64?
     private var isTempBoostActive = false
     private var userInitiatedPause = false
     private var lastLoopSeekAt: TimeInterval = 0
+    private var lastNowPlayingUpdateAt: TimeInterval = 0
     private var autoPlayTask: Task<Void, Never>?
 
     var currentStableId: String? {
@@ -73,7 +85,50 @@ final class PlayerManager: ObservableObject {
         return playlist[idx + 1]
     }
 
-    private init() {}
+    private init() {
+        configureRemoteCommandsIfNeeded()
+    }
+
+    // MARK: - PiP Registration
+
+    func attachPictureInPictureController(_ controller: AVPictureInPictureController?) {
+        pipPossibleObserver = nil
+        pipController = controller
+        guard let controller else {
+            isPictureInPicturePossible = false
+            return
+        }
+        isPictureInPicturePossible = controller.isPictureInPicturePossible
+        pipPossibleObserver = controller.observe(\.isPictureInPicturePossible, options: [.new]) { [weak self] ctrl, _ in
+            let possible = ctrl.isPictureInPicturePossible
+            Task { @MainActor [weak self] in
+                self?.isPictureInPicturePossible = possible
+            }
+        }
+    }
+
+    func togglePictureInPicture() {
+        guard let pipController else { return }
+        if pipController.isPictureInPictureActive {
+            pipController.stopPictureInPicture()
+        } else if pipController.isPictureInPicturePossible {
+            pipController.startPictureInPicture()
+        }
+    }
+
+    func setLandscapeFullscreen(_ enabled: Bool) {
+        isLandscapeFullscreen = enabled
+        updateIdleTimer()
+        if #available(iOS 16.0, *) {
+            guard let scene = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .first else { return }
+            let mask: UIInterfaceOrientationMask = enabled ? .landscape : .portrait
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+        }
+    }
+
+    // MARK: - Open / Retry / Close
 
     func open(lecture: TelegramLecture, playlist: [TelegramLecture] = [], seekToMs: Int64? = nil) {
         cancelAutoPlayNext()
@@ -83,10 +138,12 @@ final class PlayerManager: ObservableObject {
             }
             isMiniPlayerVisible = false
             isPresentedFullscreen = true
+            updateIdleTimer()
             return
         }
 
-        tearDownPlayer()
+        let previousFileId = activeStreamFileId
+        tearDownPlayer(releaseStream: previousFileId != lecture.fileId)
         self.activeLecture = lecture
         self.activeDownloaded = nil
         self.playlist = playlist
@@ -101,6 +158,7 @@ final class PlayerManager: ObservableObject {
             fileId: lecture.fileId,
             fileSizeBytes: lecture.fileSizeBytes,
             mimeType: lecture.mimeType,
+            fileName: lecture.fileName,
             localPath: localPath
         )
     }
@@ -113,10 +171,11 @@ final class PlayerManager: ObservableObject {
             }
             isMiniPlayerVisible = false
             isPresentedFullscreen = true
+            updateIdleTimer()
             return
         }
 
-        tearDownPlayer()
+        tearDownPlayer(releaseStream: true)
         self.activeLecture = nil
         self.activeDownloaded = downloaded
         self.playlist = []
@@ -130,6 +189,7 @@ final class PlayerManager: ObservableObject {
             fileId: downloaded.telegramFileId,
             fileSizeBytes: 0,
             mimeType: downloaded.mimeType,
+            fileName: (downloaded.localPath as NSString).lastPathComponent,
             localPath: downloaded.localPath
         )
     }
@@ -137,7 +197,7 @@ final class PlayerManager: ObservableObject {
     func retryCurrent() {
         if let lecture = activeLecture {
             let savedPosMs = Int64(currentSeconds * 1000)
-            tearDownPlayer()
+            tearDownPlayer(releaseStream: false)
             pendingSeekMs = savedPosMs > 2_000 ? savedPosMs : nil
             let localPath = DownloadStore.shared.localLecturePath(for: lecture.stableId)
             startPlayer(
@@ -146,61 +206,96 @@ final class PlayerManager: ObservableObject {
                 fileId: lecture.fileId,
                 fileSizeBytes: lecture.fileSizeBytes,
                 mimeType: lecture.mimeType,
+                fileName: lecture.fileName,
                 localPath: localPath
             )
         } else if let downloaded = activeDownloaded {
-            tearDownPlayer()
+            let savedPosMs = Int64(currentSeconds * 1000)
+            tearDownPlayer(releaseStream: true)
+            pendingSeekMs = savedPosMs > 2_000 ? savedPosMs : nil
             startPlayer(
                 stableId: downloaded.fileId,
                 title: downloaded.name,
                 fileId: downloaded.telegramFileId,
                 fileSizeBytes: 0,
                 mimeType: downloaded.mimeType,
+                fileName: (downloaded.localPath as NSString).lastPathComponent,
                 localPath: downloaded.localPath
             )
         }
     }
 
     func minimizeToMiniPlayer() {
+        if isLandscapeFullscreen {
+            setLandscapeFullscreen(false)
+        }
         isPresentedFullscreen = false
         isMiniPlayerVisible = (player != nil && !isPictureInPictureActive)
+        updateIdleTimer()
     }
 
     func expandFromMiniPlayer() {
         guard player != nil else { return }
         isMiniPlayerVisible = false
         isPresentedFullscreen = true
+        updateIdleTimer()
     }
 
     func closeCompletely() {
+        if isLandscapeFullscreen {
+            setLandscapeFullscreen(false)
+        }
+        if let pipController, pipController.isPictureInPictureActive {
+            pipController.stopPictureInPicture()
+        }
         cancelAutoPlayNext()
         saveProgressNow()
-        tearDownPlayer()
+        tearDownPlayer(releaseStream: true)
         activeLecture = nil
         activeDownloaded = nil
         playlist = []
         isPresentedFullscreen = false
         isMiniPlayerVisible = false
         isPictureInPictureActive = false
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        updateIdleTimer()
     }
+
+    // MARK: - Controls
 
     func togglePlayPause() {
         guard let player else { return }
         cancelAutoPlayNext()
         if player.timeControlStatus == .playing || (!userInitiatedPause && player.rate > 0) {
-            userInitiatedPause = true
-            player.pause()
-            isPlaying = false
-            playbackState = .paused
-            saveProgressNow()
+            pause()
         } else {
-            userInitiatedPause = false
-            if playbackState == .ended {
-                seek(toSeconds: 0)
-            }
-            player.play()
-            player.rate = isTempBoostActive ? 2.0 : playbackRate
+            play()
         }
+    }
+
+    func play() {
+        guard let player else { return }
+        cancelAutoPlayNext()
+        userInitiatedPause = false
+        if playbackState == .ended {
+            seek(toSeconds: 0)
+        }
+        configureAudioSession()
+        player.play()
+        player.rate = isTempBoostActive ? 2.0 : playbackRate
+        updateNowPlayingInfo(force: true)
+        updateIdleTimer()
+    }
+
+    func pause() {
+        guard let player else { return }
+        userInitiatedPause = true
+        player.pause()
+        isPlaying = false
+        playbackState = .paused
+        saveProgressNow()
+        updateNowPlayingInfo(force: true)
+        updateIdleTimer()
     }
 
     func seek(by deltaSeconds: Double) {
@@ -209,11 +304,14 @@ final class PlayerManager: ObservableObject {
 
     func seek(toSeconds seconds: Double) {
         guard let player, let item = activePlayerItem else { return }
-        let clamped = max(0, durationSeconds > 0 ? min(seconds, durationSeconds) : seconds)
+        let maxSeek = durationSeconds > 1 ? max(0, durationSeconds - 0.5) : max(0, seconds)
+        let clamped = max(0, durationSeconds > 0 ? min(seconds, maxSeek) : seconds)
         let target = CMTime(seconds: clamped, preferredTimescale: 600)
-        let wasPlaying = !userInitiatedPause && (player.timeControlStatus == .playing || playbackState == .playing || playbackState == .buffering)
+        let wasPlaying = !userInitiatedPause && (player.timeControlStatus == .playing || playbackState == .playing || playbackState == .buffering || playbackState == .preparing)
         let targetRate = isTempBoostActive ? 2.0 : playbackRate
 
+        // Cancel stale pending seeks so rapid scrubbing lands cleanly on the latest position.
+        item.cancelPendingSeeks()
         player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak item, weak player] finished in
             Task { @MainActor [weak self, weak item, weak player] in
                 guard let self, let player, let item,
@@ -226,9 +324,11 @@ final class PlayerManager: ObservableObject {
                     }
                     player.rate = targetRate
                 }
+                self.updateNowPlayingInfo(force: true)
             }
         }
         currentSeconds = clamped
+        updateNowPlayingInfo(force: true)
         saveProgressNow()
     }
 
@@ -238,6 +338,7 @@ final class PlayerManager: ObservableObject {
         if !isTempBoostActive && !userInitiatedPause && (player?.timeControlStatus == .playing) {
             player?.rate = speed
         }
+        updateNowPlayingInfo(force: true)
     }
 
     func setTemporaryBoost(_ active: Bool) {
@@ -260,13 +361,36 @@ final class PlayerManager: ObservableObject {
         open(lecture: next, playlist: playlist)
     }
 
+    /// Captures the currently displayed video frame using AVPlayerItemVideoOutput
+    /// (zero extra TDLib network requests), falling back to AVAssetImageGenerator for local files.
     func captureCurrentFrame(completion: @escaping (UIImage?) -> Void) {
-        guard let asset = player?.currentItem?.asset else {
+        if let output = activeVideoOutput, let player {
+            let itemTime = output.itemTime(forHostTime: CACurrentMediaTime())
+            if itemTime.isValid, output.hasNewPixelBuffer(forItemTime: itemTime),
+               let pixelBuffer = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) {
+                let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+                let context = CIContext()
+                if let cgImage = context.createCGImage(ciImage, from: ciImage.extent) {
+                    completion(UIImage(cgImage: cgImage))
+                    return
+                }
+            } else if let pixelBuffer = output.copyPixelBuffer(forItemTime: player.currentTime(), itemTimeForDisplay: nil) {
+                let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+                let context = CIContext()
+                if let cgImage = context.createCGImage(ciImage, from: ciImage.extent) {
+                    completion(UIImage(cgImage: cgImage))
+                    return
+                }
+            }
+        }
+
+        // Fallback only for local file assets (avoid triggering extra TDLib stream requests).
+        guard let urlAsset = player?.currentItem?.asset as? AVURLAsset, urlAsset.url.isFileURL else {
             completion(nil)
             return
         }
         let time = player?.currentTime() ?? .zero
-        let generator = AVAssetImageGenerator(asset: asset)
+        let generator = AVAssetImageGenerator(asset: urlAsset)
         generator.appliesPreferredTrackTransform = true
         generator.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)
         generator.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
@@ -288,6 +412,7 @@ final class PlayerManager: ObservableObject {
         fileId: Int,
         fileSizeBytes: Int64,
         mimeType: String,
+        fileName: String,
         localPath: String?
     ) {
         configureAudioSession()
@@ -298,23 +423,33 @@ final class PlayerManager: ObservableObject {
 
         let item: AVPlayerItem
         if let localPath, FileManager.default.fileExists(atPath: localPath) {
+            activeStreamFileId = 0
             item = AVPlayerItem(url: URL(fileURLWithPath: localPath))
         } else {
             let loader = TelegramStreamResourceLoader(
                 fileId: fileId,
                 expectedSize: fileSizeBytes,
-                mimeType: mimeType
+                mimeType: mimeType,
+                fileName: fileName
             )
             guard let asset = loader.makeAsset() else {
                 playbackState = .failed("Unable to initialize stream.")
                 return
             }
+            self.activeStreamFileId = fileId
             self.resourceLoader = loader
             item = AVPlayerItem(asset: asset)
         }
 
+        let videoOutput = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+        ])
+        item.add(videoOutput)
+        self.activeVideoOutput = videoOutput
+
         let avPlayer = AVPlayer(playerItem: item)
         avPlayer.automaticallyWaitsToMinimizeStalling = true
+        avPlayer.allowsExternalPlayback = true
         self.activePlayerItem = item
         self.player = avPlayer
         self.playbackRate = AppSettingsStore.shared.playbackSpeed
@@ -328,9 +463,10 @@ final class PlayerManager: ObservableObject {
                 case .readyToPlay:
                     self.handleReadyToPlay(stableId: stableId, item: item)
                 case .failed:
-                    let msg = observedItem.error?.localizedDescription ?? "Playback failed."
+                    let msg = self.friendlyPlaybackError(observedItem.error, fileName: fileName)
                     self.playbackState = .failed(msg)
                     self.isPlaying = false
+                    self.updateIdleTimer()
                 default:
                     break
                 }
@@ -343,8 +479,9 @@ final class PlayerManager: ObservableObject {
                 guard let self, let item,
                       observedItem === item,
                       self.activePlayerItem === item else { return }
-                self.playbackState = .failed(err.localizedDescription)
+                self.playbackState = .failed(self.friendlyPlaybackError(err, fileName: fileName))
                 self.isPlaying = false
+                self.updateIdleTimer()
             }
         }
 
@@ -382,6 +519,7 @@ final class PlayerManager: ObservableObject {
                     lastSaveTime = now
                     self.saveProgressNow()
                 }
+                self.updateNowPlayingInfo(force: false)
             }
         }
 
@@ -412,6 +550,7 @@ final class PlayerManager: ObservableObject {
                     if case .failed = self.playbackState { return }
                     self.playbackState = .paused
                     self.saveProgressNow()
+                    self.updateIdleTimer()
                 } else if type == .ended {
                     let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
                     if options.contains(.shouldResume) && !self.userInitiatedPause {
@@ -432,17 +571,26 @@ final class PlayerManager: ObservableObject {
                 guard let self, let reasonRaw,
                       let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw),
                       reason == .oldDeviceUnavailable else { return }
-                self.userInitiatedPause = true
-                self.player?.pause()
-                self.isPlaying = false
-                self.playbackState = .paused
-                self.saveProgressNow()
+                self.pause()
             }
         }
 
         // Request playback; actual .playing state is only set once AVPlayer confirms via timeControlStatus.
         avPlayer.play()
         avPlayer.rate = playbackRate
+        updateNowPlayingInfo(force: true)
+        updateIdleTimer()
+    }
+
+    private func friendlyPlaybackError(_ error: Error?, fileName: String) -> String {
+        guard let error else { return "Playback failed." }
+        let ext = (fileName as NSString).pathExtension.lowercased()
+        let unsupportedContainers = ["mkv", "avi", "flv", "wmv", "webm"]
+        let nsErr = error as NSError
+        if unsupportedContainers.contains(ext) && (nsErr.domain == AVFoundationErrorDomain || nsErr.domain == NSOSStatusErrorDomain) {
+            return "Format (.\(ext)) is not natively supported by iOS AVPlayer."
+        }
+        return error.localizedDescription
     }
 
     /// Exposed for unit testing state transitions against a mock/observed AVPlayer.
@@ -468,6 +616,8 @@ final class PlayerManager: ObservableObject {
         @unknown default:
             break
         }
+        updateNowPlayingInfo(force: true)
+        updateIdleTimer()
     }
 
     private func handleReadyToPlay(stableId: String, item: AVPlayerItem) {
@@ -489,6 +639,7 @@ final class PlayerManager: ObservableObject {
            saved.positionMs > 2_000 {
             seek(toSeconds: Double(saved.positionMs) / 1000.0)
         }
+        updateNowPlayingInfo(force: true)
     }
 
     private func handlePlaybackEnded() {
@@ -498,6 +649,8 @@ final class PlayerManager: ObservableObject {
             currentSeconds = durationSeconds
         }
         saveProgressNow()
+        updateNowPlayingInfo(force: true)
+        updateIdleTimer()
 
         guard AppSettingsStore.shared.autoPlayNext, nextLectureInPlaylist != nil else { return }
         cancelAutoPlayNext()
@@ -523,7 +676,7 @@ final class PlayerManager: ObservableObject {
         )
     }
 
-    private func tearDownPlayer() {
+    private func tearDownPlayer(releaseStream: Bool) {
         cancelAutoPlayNext()
         if let token = timeObserver {
             timeObserverPlayer?.removeTimeObserver(token)
@@ -546,12 +699,24 @@ final class PlayerManager: ObservableObject {
         }
         routeChangeObserver = nil
 
+        if let output = activeVideoOutput {
+            activePlayerItem?.remove(output)
+        }
+        activeVideoOutput = nil
+
         player?.pause()
         player?.replaceCurrentItem(with: nil)
         player = nil
         activePlayerItem = nil
         resourceLoader?.cancelAll()
         resourceLoader = nil
+
+        let streamToRelease = activeStreamFileId
+        activeStreamFileId = 0
+        if releaseStream && streamToRelease > 0 {
+            TelegramTdLibGuard.shared.releaseStream(fileId: streamToRelease)
+        }
+
         isTempBoostActive = false
         userInitiatedPause = false
         isPlaying = false
@@ -560,6 +725,7 @@ final class PlayerManager: ObservableObject {
         durationSeconds = 0
         loopStartSeconds = nil
         loopEndSeconds = nil
+        updateIdleTimer()
     }
 
     private func configureAudioSession() {
@@ -570,5 +736,78 @@ final class PlayerManager: ObservableObject {
         } catch {
             audioSessionError = error.localizedDescription
         }
+    }
+
+    private func updateIdleTimer() {
+        UIApplication.shared.isIdleTimerDisabled = (isPresentedFullscreen && isPlaying)
+    }
+
+    // MARK: - Lock Screen / Control Center
+
+    private func configureRemoteCommandsIfNeeded() {
+        guard !remoteCommandsConfigured else { return }
+        remoteCommandsConfigured = true
+        let center = MPRemoteCommandCenter.shared()
+
+        center.playCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.play()
+            }
+            return .success
+        }
+        center.pauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.pause()
+            }
+            return .success
+        }
+        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.togglePlayPause()
+            }
+            return .success
+        }
+        center.skipForwardCommand.preferredIntervals = [10]
+        center.skipForwardCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.seek(by: 10)
+            }
+            return .success
+        }
+        center.skipBackwardCommand.preferredIntervals = [10]
+        center.skipBackwardCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.seek(by: -10)
+            }
+            return .success
+        }
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            Task { @MainActor [weak self] in
+                self?.seek(toSeconds: posEvent.positionTime)
+            }
+            return .success
+        }
+    }
+
+    private func updateNowPlayingInfo(force: Bool) {
+        let now = Date().timeIntervalSince1970
+        if !force && now - lastNowPlayingUpdateAt < 2.0 { return }
+        lastNowPlayingUpdateAt = now
+
+        guard player != nil else {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: currentTitle,
+            MPMediaItemPropertyArtist: currentSubject.isEmpty ? "MedVault" : currentSubject,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: currentSeconds,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? (isTempBoostActive ? 2.0 : playbackRate) : 0.0
+        ]
+        if durationSeconds > 0 {
+            info[MPMediaItemPropertyPlaybackDuration] = durationSeconds
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 }

@@ -34,7 +34,7 @@ struct DocumentLibraryView: View {
             ToolbarItem(placement: .primaryAction) {
                 if mode == .qbank {
                     NavigationLink("Practice") {
-                        QBankPracticeView(dailyMode: false)
+                        QBankPracticeView()
                     }
                     .font(.subheadline.weight(.semibold))
                 } else {
@@ -57,7 +57,7 @@ struct DocumentLibraryView: View {
                 if mode == .qbank {
                     Section {
                         NavigationLink {
-                            QBankPracticeView(dailyMode: false)
+                            QBankPracticeView()
                         } label: {
                             HStack {
                                 Image(systemName: "bolt.circle.fill")
@@ -110,16 +110,10 @@ struct DocumentLibraryView: View {
                 if mode == .qbank {
                     Section("Interactive QBank") {
                         NavigationLink {
-                            QBankPracticeView(dailyMode: false)
+                            QBankPracticeView()
                         } label: {
                             Label("Start MCQ Practice", systemImage: "bolt.circle.fill")
                                 .foregroundStyle(MedVaultTheme.accentAmber)
-                        }
-                        NavigationLink {
-                            QBankPracticeView(dailyMode: true)
-                        } label: {
-                            Label("Daily Dose", systemImage: "flame.fill")
-                                .foregroundStyle(MedVaultTheme.accentPrimary)
                         }
                     }
                 } else {

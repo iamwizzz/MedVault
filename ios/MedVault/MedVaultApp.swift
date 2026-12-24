@@ -18,7 +18,6 @@ struct MedVaultApp: App {
             .preferredColorScheme(.dark)
             .task {
                 authManager.startIfNeeded()
-                await ContentFeedService.shared.syncIfNeeded(force: false)
             }
         }
     }

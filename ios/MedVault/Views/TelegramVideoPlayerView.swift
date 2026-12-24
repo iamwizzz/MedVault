@@ -1,8 +1,11 @@
+import AVFoundation
 import AVKit
+import MediaPlayer
 import SwiftUI
 
 struct TelegramVideoPlayerView: View {
     @ObservedObject private var pm = PlayerManager.shared
+    @ObservedObject private var guardMgr = TelegramTdLibGuard.shared
     @StateObject private var bookmarks = BookmarksStore.shared
     @StateObject private var downloads = DownloadStore.shared
     @StateObject private var watchHistory = WatchHistoryStore.shared
@@ -14,38 +17,86 @@ struct TelegramVideoPlayerView: View {
     @State private var newTimestampTag = "Important"
     @State private var hudMessage: String?
     @State private var showControlsOverlay = true
+    @State private var controlsAutoHideToken = UUID()
     @State private var touchLocked = false
-    @State private var isFullscreen = false
     @State private var showingSpeedSheet = false
     @State private var previewImageNote: LectureImageNote?
+    @State private var openedPDF: DownloadedPDF?
+
+    @State private var isScrubbing = false
+    @State private var scrubSeconds: Double = 0
+    @State private var dragStartValue: Float = 0
+    @State private var dragKind: DragKind?
+
+    private enum DragKind {
+        case brightness
+        case volume
+    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            videoSurface
-            if !isFullscreen {
-                workspaceSection
+        let isHiddenForMini = !pm.isPresentedFullscreen
+
+        GeometryReader { outer in
+            ZStack(alignment: .top) {
+                if !isHiddenForMini {
+                    MedVaultTheme.bgCanvas.ignoresSafeArea()
+                }
+
+                // Single persistent player layer + AVPictureInPictureController host.
+                if let player = pm.player {
+                    ZStack {
+                        if !isHiddenForMini {
+                            Color.black
+                        }
+                        MedVaultPlayerLayerView(player: player)
+                    }
+                    .frame(
+                        width: isHiddenForMini ? 1 : outer.size.width,
+                        height: isHiddenForMini ? 1 : (pm.isLandscapeFullscreen ? outer.size.height : 240)
+                    )
+                    .opacity(isHiddenForMini ? 0.01 : 1.0)
+                    .allowsHitTesting(false)
+                    .ignoresSafeArea(edges: pm.isLandscapeFullscreen ? .all : [])
+                }
+
+                if !isHiddenForMini {
+                    VStack(spacing: 0) {
+                        videoSurfaceControls(height: pm.isLandscapeFullscreen ? outer.size.height : 240)
+                        if !pm.isLandscapeFullscreen {
+                            workspaceSection
+                        }
+                    }
+                    .ignoresSafeArea(edges: pm.isLandscapeFullscreen ? .all : [])
+                }
             }
         }
-        .background(MedVaultTheme.bgCanvas.ignoresSafeArea())
         .sheet(isPresented: $showingTimestampSheet) {
             timestampSheet
         }
         .confirmationDialog("Playback & Loop", isPresented: $showingSpeedSheet) {
             ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0], id: \.self) { rate in
-                Button(String(format: "%.2gx", rate)) {
+                Button(String(format: "%.2gx%@", rate, abs(Double(pm.playbackRate) - rate) < 0.01 ? " ✓" : "")) {
                     pm.setSpeed(Float(rate))
+                    scheduleAutoHide()
                 }
             }
             Button("Set Loop A (\(formatTime(pm.currentSeconds)))") {
                 pm.loopStartSeconds = pm.currentSeconds
+                showHUD("Loop A: \(formatTime(pm.currentSeconds))")
             }
             Button("Set Loop B (\(formatTime(pm.currentSeconds)))") {
-                pm.loopEndSeconds = pm.currentSeconds
+                if let a = pm.loopStartSeconds, pm.currentSeconds <= a {
+                    showHUD("Loop B must be after Loop A")
+                } else {
+                    pm.loopEndSeconds = pm.currentSeconds
+                    showHUD("Loop B: \(formatTime(pm.currentSeconds))")
+                }
             }
             if pm.loopStartSeconds != nil || pm.loopEndSeconds != nil {
                 Button("Clear A-B Loop", role: .destructive) {
                     pm.loopStartSeconds = nil
                     pm.loopEndSeconds = nil
+                    showHUD("A-B Loop cleared")
                 }
             }
             Button("Cancel", role: .cancel) {}
@@ -56,171 +107,417 @@ struct TelegramVideoPlayerView: View {
                 previewImageNote = nil
             }
         }
+        .sheet(item: $openedPDF) { pdf in
+            NavigationStack {
+                TelegramPDFViewerView(title: pdf.title, stableId: pdf.stableId, localFilePath: pdf.localPath)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Close") { openedPDF = nil }
+                        }
+                    }
+            }
+        }
+        .onChange(of: pm.isPlaying) { playing in
+            if playing {
+                scheduleAutoHide()
+            } else {
+                showControlsOverlay = true
+            }
+        }
     }
 
-    // MARK: - Video Surface
+    // MARK: - Video Controls & Gestures (Layered Over Persistent AVPlayerLayer)
 
-    private var videoSurface: some View {
-        ZStack {
-            if case .failed(let message) = pm.playbackState {
-                VStack(spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.title2)
-                        .foregroundStyle(MedVaultTheme.accentRed)
-                    Text(message)
-                        .font(.caption)
-                        .foregroundStyle(MedVaultTheme.textSecondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
-                    Button("Retry") {
-                        pm.retryCurrent()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                }
-                .frame(maxWidth: .infinity)
-                .frame(height: isFullscreen ? UIScreen.main.bounds.height * 0.72 : 240)
-                .background(Color.black)
-            } else if let player = pm.player {
-                MedVaultAVPlayerViewController(player: player)
-                    .frame(height: isFullscreen ? UIScreen.main.bounds.height * 0.72 : 240)
-            } else {
-                Rectangle()
-                    .fill(Color.black)
-                    .frame(height: 240)
-                    .overlay(ProgressView().tint(.white))
-            }
+    private func videoSurfaceControls(height surfaceHeight: CGFloat) -> some View {
+        GeometryReader { geo in
+            let width = geo.size.width
+            let height = geo.size.height
 
-            if pm.playbackState == .buffering || pm.playbackState == .preparing {
-                ProgressView()
-                    .tint(.white)
-                    .padding(10)
-                    .background(.black.opacity(0.55))
-                    .clipShape(Circle())
-            }
-
-            // Double-tap seek zones
-            HStack(spacing: 0) {
+            ZStack {
                 Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture(count: 2) {
-                        guard !touchLocked else { return }
-                        pm.seek(by: -10)
-                        showHUD("-10s")
-                    }
-                    .onTapGesture(count: 1) {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            showControlsOverlay.toggle()
-                        }
-                    }
 
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture(count: 2) {
-                        guard !touchLocked else { return }
-                        pm.seek(by: 10)
-                        showHUD("+10s")
-                    }
-                    .onTapGesture(count: 1) {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            showControlsOverlay.toggle()
-                        }
-                    }
-            }
-            .onLongPressGesture(minimumDuration: 0.35, pressing: { pressing in
-                guard !touchLocked else { return }
-                pm.setTemporaryBoost(pressing)
-                if pressing {
-                    showHUD("2.0x Boost")
-                }
-            }, perform: {})
+                // Gesture layer sits BELOW the interactive controls overlay.
+                gestureSurface(width: width, height: height)
 
-            if showControlsOverlay {
-                VStack {
-                    HStack(spacing: 14) {
-                        Button {
-                            pm.minimizeToMiniPlayer()
-                        } label: {
-                            Image(systemName: "chevron.down")
-                                .font(.headline)
-                                .padding(8)
-                                .background(.black.opacity(0.55))
-                                .clipShape(Circle())
-                        }
-
-                        Spacer()
-
-                        if !touchLocked {
+                // Error overlay (takes precedence)
+                if case .failed(let message) = pm.playbackState {
+                    errorOverlay(message: message)
+                } else if showControlsOverlay {
+                    controlsOverlay
+                        .transition(.opacity)
+                } else if touchLocked {
+                    VStack {
+                        HStack {
+                            Spacer()
                             Button {
-                                captureSlideNote()
+                                touchLocked = false
+                                showControlsOverlay = true
+                                scheduleAutoHide()
                             } label: {
-                                Image(systemName: "camera.fill")
-                                    .font(.subheadline)
-                                    .padding(8)
-                                    .background(.black.opacity(0.55))
-                                    .clipShape(Circle())
-                            }
-
-                            Button {
-                                showingSpeedSheet = true
-                            } label: {
-                                Text(String(format: "%.2gx", pm.playbackRate))
+                                Label("Tap to unlock", systemImage: "lock.fill")
                                     .font(.caption.bold())
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(.black.opacity(0.55))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(.black.opacity(0.72))
+                                    .foregroundStyle(.white)
                                     .clipShape(Capsule())
                             }
                         }
+                        .padding(14)
+                        Spacer()
+                    }
+                }
 
-                        Button {
-                            touchLocked.toggle()
-                        } label: {
-                            Image(systemName: touchLocked ? "lock.fill" : "lock.open")
-                                .font(.subheadline)
-                                .padding(8)
-                                .background(.black.opacity(0.55))
-                                .clipShape(Circle())
+                if let hudMessage {
+                    Text(hudMessage)
+                        .font(.caption.bold())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.black.opacity(0.78))
+                        .clipShape(Capsule())
+                        .allowsHitTesting(false)
+                }
+
+                if guardMgr.floodWaitRemainingSeconds > 0 {
+                    VStack {
+                        Spacer()
+                        Text("Server cooling down: \(guardMgr.floodWaitRemainingSeconds)s")
+                            .font(.caption2.bold())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(MedVaultTheme.accentAmber.opacity(0.85))
+                            .clipShape(Capsule())
+                            .padding(.bottom, 56)
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+        }
+        .frame(height: surfaceHeight)
+    }
+
+    private func gestureSurface(width: CGFloat, height: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) {
+                    guard !touchLocked else { return }
+                    pm.seek(by: -10)
+                    showHUD("-10s")
+                }
+                .onTapGesture(count: 1) {
+                    toggleControls()
+                }
+                .gesture(verticalAdjustGesture(kind: .brightness, height: height))
+
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) {
+                    guard !touchLocked else { return }
+                    pm.seek(by: 10)
+                    showHUD("+10s")
+                }
+                .onTapGesture(count: 1) {
+                    toggleControls()
+                }
+                .gesture(verticalAdjustGesture(kind: .volume, height: height))
+        }
+        .frame(width: width, height: height)
+        .onLongPressGesture(minimumDuration: 0.35, pressing: { pressing in
+            guard !touchLocked else { return }
+            pm.setTemporaryBoost(pressing)
+            if pressing {
+                showHUD("2.0x Speed")
+            }
+        }, perform: {})
+    }
+
+    private func verticalAdjustGesture(kind: DragKind, height: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 16)
+            .onChanged { value in
+                guard !touchLocked else { return }
+                guard abs(value.translation.height) > abs(value.translation.width) else { return }
+                if dragKind == nil {
+                    dragKind = kind
+                    if kind == .brightness {
+                        dragStartValue = Float(currentScreenBrightness())
+                    } else {
+                        dragStartValue = AVAudioSession.sharedInstance().outputVolume
+                    }
+                }
+                guard dragKind == kind else { return }
+                let delta = Float(-value.translation.height / max(height, 120))
+                let next = min(max(dragStartValue + delta, kind == .brightness ? 0.02 : 0.0), 1.0)
+                if kind == .brightness {
+                    setScreenBrightness(CGFloat(next))
+                    showHUD("Brightness \(Int(next * 100))%")
+                } else {
+                    SystemVolumeHelper.setVolume(next)
+                    showHUD("Volume \(Int(next * 100))%")
+                }
+            }
+            .onEnded { _ in
+                dragKind = nil
+            }
+    }
+
+    private var controlsOverlay: some View {
+        ZStack {
+            LinearGradient(
+                colors: [.black.opacity(0.65), .black.opacity(0.18), .black.opacity(0.72)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .allowsHitTesting(false)
+
+            VStack(spacing: 0) {
+                // Top Bar
+                HStack(spacing: 10) {
+                    controlCircleButton(icon: "chevron.down") {
+                        pm.minimizeToMiniPlayer()
+                    }
+
+                    if pm.isLandscapeFullscreen {
+                        Text(pm.currentTitle)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                    }
+
+                    Spacer()
+
+                    if !touchLocked {
+                        controlCircleButton(icon: "camera.fill") {
+                            captureSlideNote()
+                            scheduleAutoHide()
                         }
 
                         Button {
-                            withAnimation { isFullscreen.toggle() }
+                            showingSpeedSheet = true
                         } label: {
-                            Image(systemName: isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                                .font(.subheadline)
-                                .padding(8)
+                            Text(String(format: "%.2gx", pm.playbackRate))
+                                .font(.caption.bold())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
                                 .background(.black.opacity(0.55))
-                                .clipShape(Circle())
+                                .clipShape(Capsule())
                         }
 
-                        Button {
+                        if pm.isPictureInPicturePossible || pm.isPictureInPictureActive {
+                            controlCircleButton(icon: pm.isPictureInPictureActive ? "pip.exit" : "pip.enter") {
+                                pm.togglePictureInPicture()
+                            }
+                        }
+                    }
+
+                    controlCircleButton(icon: touchLocked ? "lock.fill" : "lock.open") {
+                        touchLocked.toggle()
+                        if touchLocked {
+                            showControlsOverlay = false
+                        } else {
+                            showControlsOverlay = true
+                            scheduleAutoHide()
+                        }
+                    }
+
+                    if !touchLocked {
+                        controlCircleButton(icon: pm.isLandscapeFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
+                            pm.setLandscapeFullscreen(!pm.isLandscapeFullscreen)
+                            scheduleAutoHide()
+                        }
+
+                        controlCircleButton(icon: "xmark") {
                             pm.closeCompletely()
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 10)
+
+                Spacer()
+
+                // Center Playback Controls
+                if !touchLocked {
+                    HStack(spacing: 34) {
+                        Button {
+                            pm.seek(by: -10)
+                            scheduleAutoHide()
                         } label: {
-                            Image(systemName: "xmark")
-                                .font(.subheadline.bold())
-                                .padding(8)
-                                .background(.black.opacity(0.55))
+                            Image(systemName: "gobackward.10")
+                                .font(.title2.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 48, height: 48)
+                                .background(.black.opacity(0.45))
+                                .clipShape(Circle())
+                        }
+
+                        Button {
+                            pm.togglePlayPause()
+                            scheduleAutoHide()
+                        } label: {
+                            ZStack {
+                                Circle()
+                                    .fill(.black.opacity(0.55))
+                                    .frame(width: 60, height: 60)
+                                if pm.playbackState == .buffering || pm.playbackState == .preparing {
+                                    ProgressView()
+                                        .tint(.white)
+                                } else {
+                                    Image(systemName: pm.isPlaying ? "pause.fill" : "play.fill")
+                                        .font(.title.weight(.bold))
+                                        .foregroundStyle(.white)
+                                }
+                            }
+                        }
+
+                        Button {
+                            pm.seek(by: 10)
+                            scheduleAutoHide()
+                        } label: {
+                            Image(systemName: "goforward.10")
+                                .font(.title2.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 48, height: 48)
+                                .background(.black.opacity(0.45))
                                 .clipShape(Circle())
                         }
                     }
-                    .foregroundStyle(.white)
-                    .padding(12)
+                }
 
-                    Spacer()
+                Spacer()
+
+                // Bottom Timeline & Time Readout
+                if !touchLocked {
+                    VStack(spacing: 4) {
+                        timelineScrubber
+                        HStack {
+                            Text("\(formatTime(isScrubbing ? scrubSeconds : pm.currentSeconds)) / \(formatTime(pm.durationSeconds))")
+                                .font(.caption2.monospacedDigit().weight(.medium))
+                                .foregroundStyle(.white.opacity(0.92))
+
+                            Spacer()
+
+                            if let a = pm.loopStartSeconds {
+                                Button {
+                                    pm.loopStartSeconds = nil
+                                    pm.loopEndSeconds = nil
+                                } label: {
+                                    let bText = pm.loopEndSeconds.map { formatTime($0) } ?? "…"
+                                    Text("A-B \(formatTime(a))-\(bText) ×")
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(MedVaultTheme.accentPrimary.opacity(0.85))
+                                        .clipShape(Capsule())
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
                 }
             }
+        }
+    }
 
-            if let hudMessage {
-                Text(hudMessage)
-                    .font(.caption.bold())
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(.black.opacity(0.75))
-                    .clipShape(Capsule())
+    private var timelineScrubber: some View {
+        let duration = max(pm.durationSeconds, 1)
+        let markers = pm.currentStableId.map { bookmarks.timestamps(for: $0) } ?? []
+        let displayed = isScrubbing ? scrubSeconds : pm.currentSeconds
+
+        return ZStack(alignment: .leading) {
+            GeometryReader { geo in
+                let w = geo.size.width
+                ZStack(alignment: .leading) {
+                    if let a = pm.loopStartSeconds, let b = pm.loopEndSeconds, b > a, pm.durationSeconds > 0 {
+                        let xStart = CGFloat(a / duration) * w
+                        let xWidth = max(CGFloat((b - a) / duration) * w, 2)
+                        Capsule()
+                            .fill(MedVaultTheme.accentAmber.opacity(0.55))
+                            .frame(width: xWidth, height: 6)
+                            .offset(x: xStart)
+                    }
+
+                    ForEach(markers) { ts in
+                        let frac = min(max((Double(ts.timeMs) / 1000.0) / duration, 0), 1)
+                        Circle()
+                            .fill(MedVaultTheme.accentAmber)
+                            .frame(width: 6, height: 6)
+                            .offset(x: max(0, CGFloat(frac) * w - 3))
+                    }
+                }
+                .frame(maxHeight: .infinity, alignment: .center)
+            }
+            .frame(height: 28)
+            .allowsHitTesting(false)
+
+            Slider(
+                value: Binding(
+                    get: { min(max(displayed, 0), duration) },
+                    set: { newVal in
+                        isScrubbing = true
+                        scrubSeconds = newVal
+                    }
+                ),
+                in: 0...duration,
+                onEditingChanged: { editing in
+                    if editing {
+                        isScrubbing = true
+                    } else {
+                        pm.seek(toSeconds: scrubSeconds)
+                        isScrubbing = false
+                        scheduleAutoHide()
+                    }
+                }
+            )
+            .tint(MedVaultTheme.accentPrimary)
+            .disabled(pm.durationSeconds <= 0)
+        }
+        .frame(height: 28)
+    }
+
+    private func errorOverlay(message: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.title2)
+                .foregroundStyle(MedVaultTheme.accentRed)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.9))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+            HStack(spacing: 12) {
+                Button("Retry") {
+                    pm.retryCurrent()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+
+                Button("Close") {
+                    pm.closeCompletely()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tint(.white)
             }
         }
-        .frame(height: isFullscreen ? UIScreen.main.bounds.height * 0.72 : 240)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.opacity(0.92))
+    }
+
+    private func controlCircleButton(icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(.black.opacity(0.55))
+                .clipShape(Circle())
+        }
     }
 
     // MARK: - Lecture Workspace
@@ -282,7 +579,7 @@ struct TelegramVideoPlayerView: View {
                     }
 
                     actionTile(icon: "clock.badge.plus", label: "Timestamp", tint: MedVaultTheme.accentPrimary) {
-                        if pm.isPlaying { pm.togglePlayPause() }
+                        if pm.isPlaying { pm.pause() }
                         showingTimestampSheet = true
                     }
 
@@ -292,13 +589,26 @@ struct TelegramVideoPlayerView: View {
 
                     if let lecture = pm.activeLecture {
                         let isSaved = downloads.localLecturePath(for: lecture.stableId) != nil
-                        let active = downloads.activeDownloads[lecture.stableId]
-                        actionTile(
-                            icon: isSaved ? "checkmark.circle.fill" : "arrow.down.circle",
-                            label: isSaved ? "Saved" : (active != nil ? "\(Int(active!.progress * 100))%" : "Download"),
-                            tint: isSaved ? MedVaultTheme.accentGreen : MedVaultTheme.accentPrimary
-                        ) {
-                            if !isSaved && active == nil {
+                        if isSaved {
+                            actionTile(icon: "checkmark.circle.fill", label: "Saved", tint: MedVaultTheme.accentGreen) {}
+                        } else if let active = downloads.activeDownloads[lecture.stableId] {
+                            let label: String = {
+                                switch active.status {
+                                case .paused: return "Paused"
+                                case .failed: return "Retry"
+                                case .queued: return "Queued"
+                                case .downloading: return "\(Int(active.progress * 100))%"
+                                }
+                            }()
+                            actionTile(icon: active.status == .failed ? "arrow.clockwise" : "pause.circle", label: label, tint: MedVaultTheme.accentAmber) {
+                                if active.status == .downloading || active.status == .queued {
+                                    downloads.pauseDownload(stableId: lecture.stableId)
+                                } else {
+                                    downloads.resumeDownload(stableId: lecture.stableId)
+                                }
+                            }
+                        } else {
+                            actionTile(icon: "arrow.down.circle", label: "Download", tint: MedVaultTheme.accentPrimary) {
                                 downloads.downloadLecture(lecture)
                             }
                         }
@@ -403,7 +713,7 @@ struct TelegramVideoPlayerView: View {
             let list = pm.currentStableId.map { bookmarks.timestamps(for: $0) } ?? []
             HStack {
                 Button("+ Add at \(formatTime(pm.currentSeconds))") {
-                    if pm.isPlaying { pm.togglePlayPause() }
+                    if pm.isPlaying { pm.pause() }
                     showingTimestampSheet = true
                 }
                 .buttonStyle(.bordered)
@@ -504,8 +814,8 @@ struct TelegramVideoPlayerView: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(MedVaultTheme.textSecondary)
                 ForEach(downloads.downloadedPDFs.prefix(4)) { pdf in
-                    NavigationLink {
-                        TelegramPDFViewerView(title: pdf.title, stableId: pdf.stableId, localFilePath: pdf.localPath)
+                    Button {
+                        openedPDF = pdf
                     } label: {
                         HStack {
                             Image(systemName: "doc.richtext")
@@ -520,6 +830,7 @@ struct TelegramVideoPlayerView: View {
                         .background(MedVaultTheme.bgSurfacePrimary)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -555,6 +866,27 @@ struct TelegramVideoPlayerView: View {
                         newTimestampTitle = ""
                         showingTimestampSheet = false
                     }
+                }
+            }
+        }
+    }
+
+    private func toggleControls() {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            showControlsOverlay.toggle()
+        }
+        if showControlsOverlay && pm.isPlaying {
+            scheduleAutoHide()
+        }
+    }
+
+    private func scheduleAutoHide() {
+        let token = UUID()
+        controlsAutoHideToken = token
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
+            if controlsAutoHideToken == token && pm.isPlaying && !isScrubbing && !showingSpeedSheet && !showingTimestampSheet {
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    showControlsOverlay = false
                 }
             }
         }
@@ -622,6 +954,20 @@ struct TelegramVideoPlayerView: View {
         }
     }
 
+    private func currentScreenBrightness() -> CGFloat {
+        let screen = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first?.screen
+        return screen?.brightness ?? 0.5
+    }
+
+    private func setScreenBrightness(_ value: CGFloat) {
+        let screen = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first?.screen
+        screen?.brightness = value
+    }
+
     private func formatTime(_ seconds: Double) -> String {
         let total = max(0, Int(seconds))
         let h = total / 3600
@@ -634,44 +980,97 @@ struct TelegramVideoPlayerView: View {
     }
 }
 
-private struct MedVaultAVPlayerViewController: UIViewControllerRepresentable {
+// MARK: - System Volume Adjuster (hidden MPVolumeView slider)
+
+private enum SystemVolumeHelper {
+    private static let volumeView: MPVolumeView = {
+        let view = MPVolumeView(frame: CGRect(x: -1000, y: -1000, width: 1, height: 1))
+        view.isHidden = false
+        return view
+    }()
+
+    static func setVolume(_ value: Float) {
+        if volumeView.superview == nil,
+           let window = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .flatMap({ $0.windows })
+            .first(where: { $0.isKeyWindow }) {
+            window.addSubview(volumeView)
+        }
+        if let slider = volumeView.subviews.first(where: { $0 is UISlider }) as? UISlider {
+            slider.value = value
+        }
+    }
+}
+
+// MARK: - AVPlayerLayer + Real Native AVPictureInPictureController
+
+private struct MedVaultPlayerLayerView: UIViewRepresentable {
     let player: AVPlayer
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
     }
 
-    func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let controller = AVPlayerViewController()
-        controller.player = player
-        controller.allowsPictureInPicturePlayback = true
-        controller.canStartPictureInPictureAutomaticallyFromInline = true
-        controller.updatesNowPlayingInfoCenter = true
-        controller.delegate = context.coordinator
-        return controller
+    func makeUIView(context: Context) -> PlayerLayerUIView {
+        let view = PlayerLayerUIView()
+        view.playerLayer.videoGravity = .resizeAspect
+        view.playerLayer.player = player
+        context.coordinator.setupPiP(for: view.playerLayer)
+        return view
     }
 
-    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {
-        if uiViewController.player !== player {
-            uiViewController.player = player
+    func updateUIView(_ uiView: PlayerLayerUIView, context: Context) {
+        if uiView.playerLayer.player !== player {
+            uiView.playerLayer.player = player
         }
     }
 
-    final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
-        func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
+    static func dismantleUIView(_ uiView: PlayerLayerUIView, coordinator: Coordinator) {
+        coordinator.teardownPiP()
+    }
+
+    final class PlayerLayerUIView: UIView {
+        override static var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    }
+
+    final class Coordinator: NSObject, AVPictureInPictureControllerDelegate {
+        private var pipController: AVPictureInPictureController?
+
+        func setupPiP(for layer: AVPlayerLayer) {
+            guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
+            let controller = AVPictureInPictureController(playerLayer: layer)
+            controller?.canStartPictureInPictureAutomaticallyFromInline = true
+            controller?.delegate = self
+            self.pipController = controller
+            Task { @MainActor in
+                PlayerManager.shared.attachPictureInPictureController(controller)
+            }
+        }
+
+        func teardownPiP() {
+            pipController?.delegate = nil
+            pipController = nil
+            Task { @MainActor in
+                PlayerManager.shared.attachPictureInPictureController(nil)
+            }
+        }
+
+        func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
             Task { @MainActor in
                 PlayerManager.shared.isPictureInPictureActive = true
             }
         }
 
-        func playerViewControllerDidStopPictureInPicture(_ playerViewController: AVPlayerViewController) {
+        func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
             Task { @MainActor in
                 PlayerManager.shared.isPictureInPictureActive = false
             }
         }
 
-        func playerViewController(
-            _ playerViewController: AVPlayerViewController,
+        func pictureInPictureController(
+            _ pictureInPictureController: AVPictureInPictureController,
             restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
         ) {
             Task { @MainActor in
@@ -682,4 +1081,3 @@ private struct MedVaultAVPlayerViewController: UIViewControllerRepresentable {
         }
     }
 }
-
