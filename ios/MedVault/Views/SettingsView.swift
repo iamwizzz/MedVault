@@ -174,18 +174,69 @@ struct LibraryAccessLockView: View {
 struct StudySourcesSettingsView: View {
     @StateObject private var repository = TelegramLibraryRepository.shared
     @State private var pickingRole: MedVaultEdition?
+    @State private var selectedFolderFilter: String = "ALL"
+
+    private var filteredSources: [TelegramSourceCandidate] {
+        switch selectedFolderFilter {
+        case "ALL":
+            return repository.sources
+        case "MAIN":
+            return repository.sources.filter { !$0.inArchive }
+        case "ARCHIVE":
+            return repository.sources.filter { $0.inArchive }
+        default:
+            if selectedFolderFilter.hasPrefix("FOLDER:"),
+               let folderId = Int(selectedFolderFilter.dropFirst("FOLDER:".count)) {
+                return repository.sources.filter { $0.folderIds.contains(folderId) }
+            }
+            return repository.sources
+        }
+    }
+
+    private var folderChipOptions: [(id: String, title: String)] {
+        var items: [(id: String, title: String)] = [
+            ("ALL", "All (\(repository.sources.count))"),
+            ("MAIN", "Main"),
+            ("ARCHIVE", "Archived")
+        ]
+        for folder in repository.folders {
+            items.append(("FOLDER:\(folder.id)", folder.title))
+        }
+        return items
+    }
 
     var body: some View {
         List {
             Section {
                 Button {
-                    Task { await repository.refreshSources() }
+                    Task { await repository.refreshSources(forceRefresh: true) }
                 } label: {
                     HStack {
-                        Label("Find Available Forum Groups", systemImage: "magnifyingglass")
+                        Label("Find Available Groups", systemImage: "magnifyingglass")
                         Spacer()
                         if repository.isLoadingSources {
                             ProgressView()
+                        }
+                    }
+                }
+                .disabled(repository.isLoadingSources)
+            }
+
+            if let errorMessage = repository.lastError, !errorMessage.isEmpty {
+                Section {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(MedVaultTheme.accentAmber)
+                            .padding(.top, 2)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(errorMessage)
+                                .font(.caption)
+                                .foregroundStyle(MedVaultTheme.textPrimary)
+                            Button("Retry") {
+                                Task { await repository.refreshSources(forceRefresh: true) }
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(MedVaultTheme.accentPrimary)
                         }
                     }
                 }
@@ -210,6 +261,9 @@ struct StudySourcesSettingsView: View {
                             .font(.caption)
                         }
                         Button("Select") {
+                            if !folderChipOptions.contains(where: { $0.id == selectedFolderFilter }) {
+                                selectedFolderFilter = "ALL"
+                            }
                             pickingRole = role
                         }
                         .buttonStyle(.bordered)
@@ -223,29 +277,105 @@ struct StudySourcesSettingsView: View {
         .navigationTitle("Library Sources")
         .sheet(item: $pickingRole) { role in
             NavigationStack {
-                List {
-                    if repository.sources.isEmpty {
-                        Text("No forum supergroups loaded yet. Tap Refresh.")
-                            .foregroundStyle(MedVaultTheme.textSecondary)
-                    } else {
-                        ForEach(repository.sources) { source in
-                            Button {
-                                repository.selectSource(source, for: role)
-                                pickingRole = nil
-                            } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(source.title)
-                                        .foregroundStyle(MedVaultTheme.textPrimary)
-                                    if let username = source.username, !username.isEmpty {
-                                        Text("@\(username)")
+                VStack(spacing: 0) {
+                    if !repository.folders.isEmpty || repository.sources.contains(where: { $0.inArchive }) {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(folderChipOptions, id: \.id) { chip in
+                                    let isSelected = selectedFolderFilter == chip.id
+                                    Button {
+                                        selectedFolderFilter = chip.id
+                                    } label: {
+                                        Text(chip.title)
+                                            .font(.caption.weight(.semibold))
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .background(isSelected ? MedVaultTheme.accentPrimary : MedVaultTheme.bgSurfaceSecondary)
+                                            .foregroundStyle(isSelected ? Color.white : MedVaultTheme.textSecondary)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                        }
+                        .background(MedVaultTheme.bgSurfacePrimary)
+                    }
+
+                    List {
+                        if let errorMessage = repository.lastError, !errorMessage.isEmpty {
+                            Section {
+                                HStack(alignment: .top, spacing: 10) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .foregroundStyle(MedVaultTheme.accentAmber)
+                                        .padding(.top, 2)
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Text(errorMessage)
                                             .font(.caption)
-                                            .foregroundStyle(MedVaultTheme.textSecondary)
+                                            .foregroundStyle(MedVaultTheme.textPrimary)
+                                        Button("Retry") {
+                                            Task { await repository.refreshSources(forceRefresh: true) }
+                                        }
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(MedVaultTheme.accentPrimary)
                                     }
                                 }
                             }
                         }
+
+                        if repository.isLoadingSources && repository.sources.isEmpty {
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                Text("Scanning folders and groups…")
+                                    .foregroundStyle(MedVaultTheme.textSecondary)
+                            }
+                        } else if repository.sources.isEmpty {
+                            Text("No groups loaded yet. Tap Refresh.")
+                                .foregroundStyle(MedVaultTheme.textSecondary)
+                        } else if filteredSources.isEmpty {
+                            Text("No groups match this folder filter.")
+                                .foregroundStyle(MedVaultTheme.textSecondary)
+                        } else {
+                            ForEach(filteredSources) { source in
+                                Button {
+                                    repository.selectSource(source, for: role)
+                                    pickingRole = nil
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(source.title)
+                                            .foregroundStyle(MedVaultTheme.textPrimary)
+                                        if let username = source.username, !username.isEmpty {
+                                            Text("@\(username)")
+                                                .font(.caption)
+                                                .foregroundStyle(MedVaultTheme.textSecondary)
+                                        }
+                                        let badges = Self.badges(for: source)
+                                        if !badges.isEmpty {
+                                            ScrollView(.horizontal, showsIndicators: false) {
+                                                HStack(spacing: 6) {
+                                                    ForEach(badges, id: \.self) { badge in
+                                                        Text(badge)
+                                                            .font(.caption2.weight(.medium))
+                                                            .padding(.horizontal, 6)
+                                                            .padding(.vertical, 2)
+                                                            .background(MedVaultTheme.bgSurfaceSecondary)
+                                                            .foregroundStyle(MedVaultTheme.textSecondary)
+                                                            .clipShape(Capsule())
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .padding(.vertical, 2)
+                                }
+                            }
+                        }
                     }
+                    .scrollContentBackground(.hidden)
+                    .background(MedVaultTheme.bgCanvas)
                 }
+                .background(MedVaultTheme.bgCanvas.ignoresSafeArea())
                 .navigationTitle(role.displayName)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -253,9 +383,16 @@ struct StudySourcesSettingsView: View {
                         Button("Close") { pickingRole = nil }
                     }
                     ToolbarItem(placement: .primaryAction) {
-                        Button("Refresh") {
-                            Task { await repository.refreshSources() }
+                        Button {
+                            Task { await repository.refreshSources(forceRefresh: true) }
+                        } label: {
+                            if repository.isLoadingSources {
+                                ProgressView()
+                            } else {
+                                Text("Refresh")
+                            }
                         }
+                        .disabled(repository.isLoadingSources)
                     }
                 }
                 .task {
@@ -265,6 +402,14 @@ struct StudySourcesSettingsView: View {
                 }
             }
         }
+    }
+
+    private static func badges(for source: TelegramSourceCandidate) -> [String] {
+        var result: [String] = []
+        if source.isForum { result.append("Forum") }
+        if source.inArchive { result.append("Archived") }
+        result.append(contentsOf: source.folderNames)
+        return result
     }
 }
 

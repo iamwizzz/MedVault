@@ -160,7 +160,9 @@ final class PlayerManager: ObservableObject {
             fileSizeBytes: lecture.fileSizeBytes,
             mimeType: lecture.mimeType,
             fileName: lecture.fileName,
-            localPath: localPath
+            localPath: localPath,
+            chatId: lecture.chatId,
+            messageId: lecture.messageId
         )
     }
 
@@ -191,14 +193,16 @@ final class PlayerManager: ObservableObject {
             fileSizeBytes: 0,
             mimeType: downloaded.mimeType,
             fileName: (downloaded.localPath as NSString).lastPathComponent,
-            localPath: downloaded.localPath
+            localPath: downloaded.localPath,
+            chatId: downloaded.chatId,
+            messageId: downloaded.messageId
         )
     }
 
     func retryCurrent() {
         if let lecture = activeLecture {
             let savedPosMs = Int64(currentSeconds * 1000)
-            tearDownPlayer(releaseStream: false)
+            tearDownPlayer(releaseStream: true)
             pendingSeekMs = savedPosMs > 2_000 ? savedPosMs : nil
             let localPath = DownloadStore.shared.localLecturePath(for: lecture.stableId)
             startPlayer(
@@ -208,7 +212,9 @@ final class PlayerManager: ObservableObject {
                 fileSizeBytes: lecture.fileSizeBytes,
                 mimeType: lecture.mimeType,
                 fileName: lecture.fileName,
-                localPath: localPath
+                localPath: localPath,
+                chatId: lecture.chatId,
+                messageId: lecture.messageId
             )
         } else if let downloaded = activeDownloaded {
             let savedPosMs = Int64(currentSeconds * 1000)
@@ -221,7 +227,9 @@ final class PlayerManager: ObservableObject {
                 fileSizeBytes: 0,
                 mimeType: downloaded.mimeType,
                 fileName: (downloaded.localPath as NSString).lastPathComponent,
-                localPath: downloaded.localPath
+                localPath: downloaded.localPath,
+                chatId: downloaded.chatId,
+                messageId: downloaded.messageId
             )
         }
     }
@@ -416,7 +424,9 @@ final class PlayerManager: ObservableObject {
         fileSizeBytes: Int64,
         mimeType: String,
         fileName: String,
-        localPath: String?
+        localPath: String?,
+        chatId: Int64 = 0,
+        messageId: Int64 = 0
     ) {
         configureAudioSession()
         userInitiatedPause = false
@@ -433,7 +443,9 @@ final class PlayerManager: ObservableObject {
                 fileId: fileId,
                 expectedSize: fileSizeBytes,
                 mimeType: mimeType,
-                fileName: fileName
+                fileName: fileName,
+                chatId: chatId,
+                messageId: messageId
             )
             guard let asset = loader.makeAsset() else {
                 playbackState = .failed("Unable to initialize stream.")

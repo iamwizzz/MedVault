@@ -1067,4 +1067,633 @@ final class MedVaultRegressionTests: XCTestCase {
         XCTAssertTrue(store.downloadedLectures.isEmpty)
         XCTAssertNil(store.localLecturePath(for: "1:1:777"))
     }
+
+    // MARK: - Playback Timeout, Stale File ID & Retry Regression Tests
+
+    func testStreamDelayedResponseSucceedsAndDeliversFirstBytes() async throws {
+        let payload = makePatternData(count: 16_384)
+        let tempURL = try makeTempFile(data: payload)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let mock = MockTDLibClient()
+        mock.autoDispatch = false
+        let coordinator = TelegramTdLibGuard(client: mock)
+        let loader = TelegramStreamResourceLoader(
+            fileId: 6001,
+            expectedSize: Int64(payload.count),
+            mimeType: "video/mp4",
+            fileName: "delayed.mp4",
+            client: mock,
+            coordinator: coordinator
+        )
+        let sink = MockStreamDataSink(requestedOffset: 0, requestedLength: 8_192)
+        let handleTask = Task { await loader.handle(sink: sink) }
+
+        // First satisfy getFile metadata (incomplete file) so downloadFile is dispatched.
+        try await waitFor(timeout: 2.0) { mock.countRequests(ofType: "getFile") == 1 }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        mock.lastRequest(ofType: "getFile")?.completion([
+            "@type": "file",
+            "id": 6001,
+            "size": payload.count,
+            "local": [
+                "path": tempURL.path,
+                "downloaded_size": 0,
+                "is_downloading_completed": false
+            ]
+        ])
+
+        // Deliver delayed downloadFile response (still partial so prefix RPC is exercised).
+        try await waitFor(timeout: 2.0) { mock.countRequests(ofType: "downloadFile") == 1 }
+        try await Task.sleep(nanoseconds: 120_000_000)
+        mock.lastRequest(ofType: "downloadFile")?.completion([
+            "@type": "file",
+            "id": 6001,
+            "size": payload.count,
+            "local": [
+                "path": tempURL.path,
+                "downloaded_size": payload.count,
+                "is_downloading_completed": false
+            ]
+        ])
+
+        // Deliver delayed prefix response.
+        try await waitFor(timeout: 2.0) { mock.countRequests(ofType: "getFileDownloadedPrefixSize") >= 1 }
+        try await Task.sleep(nanoseconds: 80_000_000)
+        mock.lastRequest(ofType: "getFileDownloadedPrefixSize")?.completion([
+            "@type": "count",
+            "count": payload.count,
+            "size": payload.count
+        ])
+
+        await handleTask.value
+        XCTAssertEqual(sink.finishCount, 1)
+        XCTAssertNil(sink.finishError)
+        XCTAssertEqual(sink.receivedData, payload.subdata(in: 0..<8_192))
+        loader.cancelAll()
+        XCTAssertEqual(coordinator.activeConsumerCount(fileId: 6001), 0)
+    }
+
+    func testStreamStaleFileIdRefreshesViaGetMessage() async throws {
+        let payload = makePatternData(count: 16_384)
+        let tempURL = try makeTempFile(data: payload)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let mock = MockTDLibClient()
+        mock.handler = { req in
+            let type = req["@type"] as? String ?? ""
+            switch type {
+            case "getFile":
+                let fid = (req["file_id"] as? NSNumber)?.intValue ?? 0
+                if fid == 6100 {
+                    return ["@type": "error", "code": 404, "message": "FILE_REFERENCE_EXPIRED"]
+                }
+                return [
+                    "@type": "file",
+                    "id": 6101,
+                    "size": payload.count,
+                    "local": [
+                        "path": tempURL.path,
+                        "downloaded_size": payload.count,
+                        "is_downloading_completed": true
+                    ]
+                ]
+            case "getMessage":
+                return [
+                    "@type": "message",
+                    "content": [
+                        "@type": "messageVideo",
+                        "video": [
+                            "video": [
+                                "id": 6101,
+                                "size": payload.count,
+                                "local": [
+                                    "path": tempURL.path,
+                                    "downloaded_size": payload.count,
+                                    "is_downloading_completed": true
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            case "downloadFile":
+                let fid = (req["file_id"] as? NSNumber)?.intValue ?? 0
+                if fid == 6100 {
+                    return ["@type": "error", "code": 404, "message": "FILE_REFERENCE_EXPIRED"]
+                }
+                return [
+                    "@type": "file",
+                    "id": 6101,
+                    "size": payload.count,
+                    "local": [
+                        "path": tempURL.path,
+                        "downloaded_size": payload.count,
+                        "is_downloading_completed": true
+                    ]
+                ]
+            case "getFileDownloadedPrefixSize":
+                return ["@type": "count", "size": payload.count]
+            default:
+                return ["@type": "ok"]
+            }
+        }
+
+        let coordinator = TelegramTdLibGuard(client: mock)
+        let loader = TelegramStreamResourceLoader(
+            fileId: 6100,
+            expectedSize: Int64(payload.count),
+            mimeType: "video/mp4",
+            fileName: "stale.mp4",
+            chatId: -100123,
+            messageId: 777,
+            client: mock,
+            coordinator: coordinator
+        )
+        let sink = MockStreamDataSink(requestedOffset: 0, requestedLength: 4_096)
+        await loader.handle(sink: sink)
+
+        XCTAssertEqual(mock.countRequests(ofType: "getMessage"), 1)
+        XCTAssertEqual(sink.finishCount, 1)
+        XCTAssertNil(sink.finishError)
+        XCTAssertEqual(sink.receivedData, payload.subdata(in: 0..<4_096))
+        loader.cancelAll()
+        XCTAssertEqual(coordinator.activeConsumerCount(fileId: 6100), 0)
+        XCTAssertEqual(coordinator.activeConsumerCount(fileId: 6101), 0)
+    }
+
+    func testStreamTimeoutErrorSurfacesCleanlyAndReleasesSlot() async throws {
+        let mock = MockTDLibClient()
+        mock.handler = { req in
+            let type = req["@type"] as? String ?? ""
+            switch type {
+            case "getFile":
+                return [
+                    "@type": "file",
+                    "id": 6150,
+                    "size": 65_536,
+                    "local": ["path": "", "downloaded_size": 0, "is_downloading_completed": false]
+                ]
+            case "downloadFile":
+                return ["@type": "error", "code": 408, "message": "Request timed out."]
+            default:
+                return ["@type": "ok"]
+            }
+        }
+
+        let coordinator = TelegramTdLibGuard(client: mock)
+        let loader = TelegramStreamResourceLoader(
+            fileId: 6150,
+            expectedSize: 65_536,
+            mimeType: "video/mp4",
+            fileName: "timeout.mp4",
+            client: mock,
+            coordinator: coordinator
+        )
+        let sink = MockStreamDataSink(requestedOffset: 0, requestedLength: 4_096)
+        await loader.handle(sink: sink)
+
+        XCTAssertEqual(sink.finishCount, 1)
+        if case let TelegramLibraryError.tdlibError(code, _)? = sink.finishError {
+            XCTAssertEqual(code, 408)
+        } else {
+            XCTFail("Expected TDLib 408 timeout error, got \(String(describing: sink.finishError))")
+        }
+        loader.cancelAll()
+        XCTAssertEqual(coordinator.activeConsumerCount(fileId: 6150), 0)
+    }
+
+    func testStreamFailedWindowCanBeRetriedWithoutHanging() {
+        let mock = MockTDLibClient()
+        let coordinator = TelegramTdLibGuard(client: mock)
+        let ticket = coordinator.registerConsumer(fileId: 6175, role: .stream, owner: "s1")
+
+        XCTAssertTrue(coordinator.claimDownloadDispatch(ticket: ticket, offset: 0, limit: 262_144))
+        // While active, duplicate claim is suppressed.
+        XCTAssertFalse(coordinator.claimDownloadDispatch(ticket: ticket, offset: 0, limit: 262_144))
+        // Releasing the failed window permits a clean retry on the exact same range.
+        coordinator.releaseFailedDownloadRange(ticket: ticket, offset: 0, limit: 262_144)
+        XCTAssertTrue(coordinator.claimDownloadDispatch(ticket: ticket, offset: 0, limit: 262_144))
+
+        // Full-file download claims must never be cleared by sparse-range release.
+        let fullTicket = coordinator.registerConsumer(fileId: 6176, role: .download, owner: "d1")
+        XCTAssertTrue(coordinator.claimDownloadDispatch(ticket: fullTicket, offset: 0, limit: 0))
+        coordinator.releaseFailedDownloadRange(ticket: fullTicket, offset: 0, limit: 262_144)
+        XCTAssertFalse(coordinator.claimDownloadDispatch(ticket: fullTicket, offset: 0, limit: 262_144))
+
+        _ = coordinator.releaseConsumer(ticket, cancelIfUnused: false, client: mock)
+        _ = coordinator.releaseConsumer(fullTicket, cancelIfUnused: false, client: mock)
+    }
+
+    func testStreamRetryCreatesCleanSession() async throws {
+        let payloadA = makePatternData(count: 8_192)
+        let payloadB = Data(repeating: 0xAB, count: 8_192)
+        let fileA = try makeTempFile(data: payloadA)
+        let fileB = try makeTempFile(data: payloadB)
+        defer {
+            try? FileManager.default.removeItem(at: fileA)
+            try? FileManager.default.removeItem(at: fileB)
+        }
+
+        let mock = MockTDLibClient()
+        mock.autoDispatch = false
+        let coordinator = TelegramTdLibGuard(client: mock)
+
+        let loaderA = TelegramStreamResourceLoader(
+            fileId: 6200,
+            expectedSize: Int64(payloadA.count),
+            mimeType: "video/mp4",
+            fileName: "a.mp4",
+            client: mock,
+            coordinator: coordinator
+        )
+        let sinkA = MockStreamDataSink(requestedOffset: 0, requestedLength: 4_096)
+        let taskA = Task { await loaderA.handle(sink: sinkA) }
+        try await waitFor(timeout: 2.0) { mock.countRequests(ofType: "getFile") == 1 }
+        mock.lastRequest(ofType: "getFile")?.completion([
+            "@type": "file",
+            "id": 6200,
+            "size": payloadA.count,
+            "local": ["path": fileA.path, "downloaded_size": 0, "is_downloading_completed": false]
+        ])
+        try await waitFor(timeout: 2.0) { mock.countRequests(ofType: "downloadFile") == 1 }
+        let staleDownloadReq = mock.lastRequest(ofType: "downloadFile")
+
+        // Retry / switch replaces loaderA with a clean loaderB.
+        loaderA.cancelAll()
+        sinkA.cancel()
+        await taskA.value
+
+        let loaderB = TelegramStreamResourceLoader(
+            fileId: 6201,
+            expectedSize: Int64(payloadB.count),
+            mimeType: "video/mp4",
+            fileName: "b.mp4",
+            client: mock,
+            coordinator: coordinator
+        )
+        let sinkB = MockStreamDataSink(requestedOffset: 0, requestedLength: 4_096)
+        let taskB = Task { await loaderB.handle(sink: sinkB) }
+        try await waitFor(timeout: 2.0) { mock.countRequests(ofType: "getFile") == 2 }
+        mock.lastRequest(ofType: "getFile")?.completion([
+            "@type": "file",
+            "id": 6201,
+            "size": payloadB.count,
+            "local": ["path": fileB.path, "downloaded_size": 0, "is_downloading_completed": false]
+        ])
+        try await waitFor(timeout: 2.0) { mock.countRequests(ofType: "downloadFile") == 2 }
+
+        // Fire stale callback for loaderA while loaderB is active.
+        staleDownloadReq?.completion([
+            "@type": "file",
+            "id": 6200,
+            "size": payloadA.count,
+            "local": ["path": fileA.path, "downloaded_size": payloadA.count, "is_downloading_completed": true]
+        ])
+
+        mock.lastRequest(ofType: "downloadFile")?.completion([
+            "@type": "file",
+            "id": 6201,
+            "size": payloadB.count,
+            "local": ["path": fileB.path, "downloaded_size": payloadB.count, "is_downloading_completed": true]
+        ])
+
+        await taskB.value
+        XCTAssertTrue(sinkA.receivedData.isEmpty)
+        XCTAssertEqual(sinkB.finishCount, 1)
+        XCTAssertNil(sinkB.finishError)
+        XCTAssertEqual(sinkB.receivedData, payloadB.subdata(in: 0..<4_096))
+        loaderB.cancelAll()
+        XCTAssertEqual(coordinator.activeConsumerCount(fileId: 6200), 0)
+        XCTAssertEqual(coordinator.activeConsumerCount(fileId: 6201), 0)
+    }
+
+    // MARK: - Complete Telegram Source Discovery Regression Tests
+
+    @MainActor
+    func testDiscoveryLoadsMainArchiveAndCustomFoldersWithPaginationOver100() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("disc_full_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let mainIds = Array(Int64(1)...Int64(120))
+        let archiveIds: [Int64] = [10] + Array(Int64(121)...Int64(135)) // overlaps ID 10
+        let folder10Ids: [Int64] = [5, 10, 121]
+        let folder20Ids: [Int64] = []
+        let folder30Ids: [Int64] = [122, 136] // adds chat 136 only in updateChatFolders folder
+
+        var loadPageCalls: [String: Int] = [:]
+        let lock = NSLock()
+        let mock = MockTDLibClient()
+        mock.handler = { req in
+            let type = req["@type"] as? String ?? ""
+            switch type {
+            case "getChatFolders":
+                return [
+                    "@type": "chatFolders",
+                    "chat_folders": [
+                        ["id": 10, "name": ["text": ["text": "Pathology"]]],
+                        ["id": 20, "title": "Empty Folder"]
+                    ]
+                ]
+            case "loadChats":
+                let list = req["chat_list"] as? [String: Any]
+                let key = Self.chatListKey(list)
+                lock.lock()
+                let page = loadPageCalls[key, default: 0]
+                loadPageCalls[key] = page + 1
+                lock.unlock()
+                let pagesNeeded: Int
+                switch key {
+                case "main": pagesNeeded = 2 // >100 chats requires 2 pages before 404
+                case "archive": pagesNeeded = 1
+                case "folder:10", "folder:30": pagesNeeded = 1
+                default: pagesNeeded = 0
+                }
+                if page < pagesNeeded {
+                    return ["@type": "ok"]
+                }
+                return ["@type": "error", "code": 404, "message": "Not Found"]
+            case "getChats":
+                let list = req["chat_list"] as? [String: Any]
+                let limit = (req["limit"] as? NSNumber)?.intValue ?? 100
+                let key = Self.chatListKey(list)
+                let all: [Int64]
+                switch key {
+                case "main": all = mainIds
+                case "archive": all = archiveIds
+                case "folder:10": all = folder10Ids
+                case "folder:20": all = folder20Ids
+                case "folder:30": all = folder30Ids
+                default: all = []
+                }
+                return ["@type": "chats", "chat_ids": Array(all.prefix(limit))]
+            case "getChat":
+                let cid = (req["chat_id"] as? NSNumber)?.int64Value ?? 0
+                return [
+                    "@type": "chat",
+                    "id": cid,
+                    "title": "Group \(cid)",
+                    "type": [
+                        "@type": "chatTypeSupergroup",
+                        "supergroup_id": cid + 10_000,
+                        "is_channel": false
+                    ]
+                ]
+            case "getSupergroup":
+                let sgid = (req["supergroup_id"] as? NSNumber)?.int64Value ?? 0
+                return [
+                    "@type": "supergroup",
+                    "id": sgid,
+                    "is_forum": sgid % 2 == 0,
+                    "usernames": ["editable_username": "grp_\(sgid - 10_000)"]
+                ]
+            default:
+                return ["@type": "ok"]
+            }
+        }
+
+        let coordinator = TelegramTdLibGuard(client: mock, minMetadataSpacingMs: 0)
+        let repo = TelegramLibraryRepository(
+            baseDirectory: tempDir,
+            client: mock,
+            coordinator: coordinator,
+            foldersProvider: { [TelegramChatFolderInfo(id: 30, title: "Pharmacology")] }
+        )
+
+        await repo.refreshSources(forceRefresh: true)
+        XCTAssertNil(repo.lastError)
+        XCTAssertEqual(repo.folders.map(\.id).sorted(), [10, 20, 30])
+        XCTAssertEqual(repo.sources.count, 136)
+
+        let chat10 = repo.sources.first { $0.chatId == 10 }
+        XCTAssertEqual(chat10?.inArchive, true)
+        XCTAssertEqual(chat10?.folderIds, [10])
+        XCTAssertEqual(chat10?.folderNames, ["Pathology"])
+
+        let chat121 = repo.sources.first { $0.chatId == 121 }
+        XCTAssertEqual(chat121?.inArchive, true)
+        XCTAssertEqual(chat121?.folderIds, [10])
+
+        let chat136 = repo.sources.first { $0.chatId == 136 }
+        XCTAssertEqual(chat136?.inArchive, false)
+        XCTAssertEqual(chat136?.folderIds, [30])
+        XCTAssertEqual(chat136?.folderNames, ["Pharmacology"])
+
+        // Non-force refresh should reuse supergroupCache (no additional getSupergroup RPCs).
+        let supergroupCallsAfterFirst = mock.countRequests(ofType: "getSupergroup")
+        XCTAssertEqual(supergroupCallsAfterFirst, 136)
+        await repo.refreshSources(forceRefresh: false)
+        XCTAssertEqual(mock.countRequests(ofType: "getSupergroup"), supergroupCallsAfterFirst)
+    }
+
+    @MainActor
+    func testDiscoveryHandlesFolderFailureAndSingleChatFailure() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("disc_err_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let mock = MockTDLibClient()
+        mock.handler = { req in
+            let type = req["@type"] as? String ?? ""
+            switch type {
+            case "getChatFolders":
+                return [
+                    "@type": "chatFolders",
+                    "chat_folders": [["id": 99, "title": "Broken Folder"]]
+                ]
+            case "loadChats":
+                return ["@type": "error", "code": 404, "message": "Not Found"]
+            case "getChats":
+                let key = Self.chatListKey(req["chat_list"] as? [String: Any])
+                if key == "main" {
+                    return ["@type": "chats", "chat_ids": [1, 2, 3]]
+                } else if key == "folder:99" {
+                    return ["@type": "error", "code": 400, "message": "Folder unavailable"]
+                }
+                return ["@type": "chats", "chat_ids": []]
+            case "getChat":
+                let cid = (req["chat_id"] as? NSNumber)?.int64Value ?? 0
+                if cid == 2 {
+                    return ["@type": "error", "code": 404, "message": "Chat deleted"]
+                }
+                return [
+                    "@type": "chat",
+                    "id": cid,
+                    "title": "Valid \(cid)",
+                    "type": ["@type": "chatTypeBasicGroup"]
+                ]
+            default:
+                return ["@type": "ok"]
+            }
+        }
+
+        let coordinator = TelegramTdLibGuard(client: mock, minMetadataSpacingMs: 0)
+        let repo = TelegramLibraryRepository(baseDirectory: tempDir, client: mock, coordinator: coordinator)
+        await repo.refreshSources(forceRefresh: true)
+
+        XCTAssertEqual(repo.sources.map(\.chatId).sorted(), [1, 3])
+        XCTAssertTrue(repo.lastError?.contains("Broken Folder") == true)
+    }
+
+    @MainActor
+    func testDiscoveryFloodWaitPreservesPreviousSources() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("disc_fw_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        var shouldFlood = false
+        let lock = NSLock()
+        let mock = MockTDLibClient()
+        mock.handler = { req in
+            let type = req["@type"] as? String ?? ""
+            lock.lock()
+            let floodNow = shouldFlood
+            lock.unlock()
+            switch type {
+            case "getChatFolders":
+                return [
+                    "@type": "chatFolders",
+                    "chat_folders": [["id": 10, "title": "Medicine"]]
+                ]
+            case "loadChats":
+                return ["@type": "error", "code": 404, "message": "Not Found"]
+            case "getChats":
+                let key = Self.chatListKey(req["chat_list"] as? [String: Any])
+                if key == "main" {
+                    return ["@type": "chats", "chat_ids": [101, 102]]
+                }
+                return ["@type": "chats", "chat_ids": []]
+            case "getChat":
+                let cid = (req["chat_id"] as? NSNumber)?.int64Value ?? 0
+                if floodNow && cid == 102 {
+                    return ["@type": "error", "code": 429, "message": "Too Many Requests: retry after 10"]
+                }
+                return [
+                    "@type": "chat",
+                    "id": cid,
+                    "title": "Source \(cid)",
+                    "type": ["@type": "chatTypeBasicGroup"]
+                ]
+            default:
+                return ["@type": "ok"]
+            }
+        }
+
+        let coordinator = TelegramTdLibGuard(client: mock, minMetadataSpacingMs: 0)
+        let repo = TelegramLibraryRepository(baseDirectory: tempDir, client: mock, coordinator: coordinator)
+
+        await repo.refreshSources(forceRefresh: true)
+        XCTAssertEqual(repo.sources.map(\.chatId).sorted(), [101, 102])
+        XCTAssertEqual(repo.folders.map(\.id), [10])
+        XCTAssertNil(repo.lastError)
+
+        // Second refresh hits FLOOD_WAIT partway through inspecting chats.
+        lock.lock()
+        shouldFlood = true
+        lock.unlock()
+        await repo.refreshSources(forceRefresh: true)
+
+        XCTAssertEqual(repo.sources.map(\.chatId).sorted(), [101, 102])
+        XCTAssertEqual(repo.folders.map(\.id), [10])
+        XCTAssertNotNil(repo.lastError)
+        XCTAssertTrue(repo.lastError?.contains("10") == true)
+        coordinator.setFloodWait(seconds: 0)
+    }
+
+    @MainActor
+    func testDiscoveryFiltersOutChannelsAndPrivateChats() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("disc_filter_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let mock = MockTDLibClient()
+        mock.handler = { req in
+            let type = req["@type"] as? String ?? ""
+            switch type {
+            case "getChatFolders":
+                return ["@type": "chatFolders", "chat_folders": []]
+            case "loadChats":
+                return ["@type": "error", "code": 404, "message": "Not Found"]
+            case "getChats":
+                let key = Self.chatListKey(req["chat_list"] as? [String: Any])
+                if key == "main" {
+                    return ["@type": "chats", "chat_ids": [1, 2, 3, 4]]
+                }
+                return ["@type": "chats", "chat_ids": []]
+            case "getChat":
+                let cid = (req["chat_id"] as? NSNumber)?.int64Value ?? 0
+                switch cid {
+                case 1:
+                    return ["@type": "chat", "id": 1, "title": "Forum SG", "type": ["@type": "chatTypeSupergroup", "supergroup_id": 11, "is_channel": false]]
+                case 2:
+                    return ["@type": "chat", "id": 2, "title": "Channel", "type": ["@type": "chatTypeSupergroup", "supergroup_id": 12, "is_channel": true]]
+                case 3:
+                    return ["@type": "chat", "id": 3, "title": "Basic Group", "type": ["@type": "chatTypeBasicGroup"]]
+                default:
+                    return ["@type": "chat", "id": 4, "title": "Private", "type": ["@type": "chatTypePrivate"]]
+                }
+            case "getSupergroup":
+                return ["@type": "supergroup", "id": 11, "is_forum": true]
+            default:
+                return ["@type": "ok"]
+            }
+        }
+
+        let coordinator = TelegramTdLibGuard(client: mock, minMetadataSpacingMs: 0)
+        let repo = TelegramLibraryRepository(baseDirectory: tempDir, client: mock, coordinator: coordinator)
+        await repo.refreshSources(forceRefresh: true)
+
+        XCTAssertEqual(repo.sources.map(\.chatId).sorted(), [1, 3])
+        XCTAssertEqual(repo.sources.first { $0.chatId == 1 }?.isForum, true)
+        XCTAssertEqual(repo.sources.first { $0.chatId == 3 }?.isForum, false)
+    }
+
+    func testChatFolderInfoParsesBothModernAndLegacySchemas() {
+        let modern = TelegramLibraryRepository.parseChatFolderInfo([
+            "id": 7,
+            "name": ["text": ["text": "Anatomy"]]
+        ])
+        XCTAssertEqual(modern?.id, 7)
+        XCTAssertEqual(modern?.title, "Anatomy")
+
+        let legacy = TelegramLibraryRepository.parseChatFolderInfo([
+            "id": 8,
+            "title": "Physiology"
+        ])
+        XCTAssertEqual(legacy?.id, 8)
+        XCTAssertEqual(legacy?.title, "Physiology")
+
+        let fallback = TelegramLibraryRepository.parseChatFolderInfo([
+            "id": 9,
+            "title": "   "
+        ])
+        XCTAssertEqual(fallback?.id, 9)
+        XCTAssertEqual(fallback?.title, "Folder 9")
+
+        XCTAssertNil(TelegramLibraryRepository.parseChatFolderInfo(["title": "No ID"]))
+    }
+
+    // MARK: - Private Test Helpers
+
+    private static func chatListKey(_ list: [String: Any]?) -> String {
+        guard let list, let type = list["@type"] as? String else { return "unknown" }
+        switch type {
+        case "chatListMain": return "main"
+        case "chatListArchive": return "archive"
+        case "chatListFolder":
+            let fid = (list["chat_folder_id"] as? NSNumber)?.intValue ?? -1
+            return "folder:\(fid)"
+        default:
+            return type
+        }
+    }
+
+    private func waitFor(timeout: TimeInterval, condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTFail("Timed out waiting for async test condition after \(timeout)s")
+    }
 }

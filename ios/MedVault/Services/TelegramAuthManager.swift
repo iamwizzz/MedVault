@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import Security
 import TDLibFramework
 import UIKit
@@ -65,14 +66,24 @@ final class TelegramAuthManager: ObservableObject, TDLibClientProtocol {
     static let shared = TelegramAuthManager()
 
     @Published private(set) var state: AuthState = .closed
+    @Published private(set) var chatFolders: [TelegramChatFolderInfo] = []
     @Published var authErrorMessage: String?
 
+    private static let logger = Logger(subsystem: "com.medvault.app", category: "tdlib-auth")
     private let syncQueue = DispatchQueue(label: "com.medvault.tdlib.auth.sync")
     private let receiveQueue = DispatchQueue(label: "com.medvault.tdlib.receive", qos: .userInitiated)
 
     private var internalState: AuthState = .closed
+    private var internalChatFolders: [TelegramChatFolderInfo] = []
+    private let foldersLock = NSLock()
     private var clientId: Int32?
     private var isReceiveLoopActive = false
+
+    func currentChatFolders() -> [TelegramChatFolderInfo] {
+        foldersLock.lock()
+        defer { foldersLock.unlock() }
+        return internalChatFolders
+    }
 
     private struct InflightEntry {
         let completion: ([String: Any]) -> Void
@@ -316,6 +327,17 @@ final class TelegramAuthManager: ObservableObject, TDLibClientProtocol {
             TelegramTdLibGuard.shared.recordTransferUpdate(file)
         }
 
+        if (object["@type"] as? String) == "updateChatFolders",
+           let rawFolders = object["chat_folders"] as? [[String: Any]] {
+            let parsed = rawFolders.compactMap { TelegramLibraryRepository.parseChatFolderInfo($0) }
+            foldersLock.lock()
+            internalChatFolders = parsed
+            foldersLock.unlock()
+            DispatchQueue.main.async {
+                self.chatFolders = parsed
+            }
+        }
+
         let observers = Array(updateObservers.values)
         for observer in observers {
             observer(object)
@@ -493,9 +515,11 @@ final class TelegramAuthManager: ObservableObject, TDLibClientProtocol {
             completion(response)
         }
 
+        let requestType = payload["@type"] as? String ?? "unknown"
         let workItem = DispatchWorkItem { [weak self] in
             guard let self else { return }
             if let timedOut = self.callbacks.removeValue(forKey: extraId) {
+                Self.logger.error("TDLib RPC timed out type=\(requestType, privacy: .public) after=\(timeoutSeconds, privacy: .public)s")
                 timedOut.completion(["@type": "error", "code": 408, "message": "Request timed out."])
             }
         }

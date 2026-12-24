@@ -55,12 +55,53 @@ struct WatchRecord: Identifiable, Codable, Hashable {
     var accountId: String = "telegram-local"
 }
 
+struct TelegramChatFolderInfo: Identifiable, Codable, Hashable, Sendable {
+    let id: Int
+    let title: String
+}
+
 struct TelegramSourceCandidate: Identifiable, Codable, Hashable {
     var id: Int64 { chatId }
     let chatId: Int64
     let title: String
     var username: String?
     var isForum: Bool = false
+    var folderIds: [Int] = []
+    var folderNames: [String] = []
+    var inArchive: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case chatId, title, username, isForum, folderIds, folderNames, inArchive
+    }
+
+    init(
+        chatId: Int64,
+        title: String,
+        username: String? = nil,
+        isForum: Bool = false,
+        folderIds: [Int] = [],
+        folderNames: [String] = [],
+        inArchive: Bool = false
+    ) {
+        self.chatId = chatId
+        self.title = title
+        self.username = username
+        self.isForum = isForum
+        self.folderIds = folderIds
+        self.folderNames = folderNames
+        self.inArchive = inArchive
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.chatId = try c.decode(Int64.self, forKey: .chatId)
+        self.title = try c.decode(String.self, forKey: .title)
+        self.username = try c.decodeIfPresent(String.self, forKey: .username)
+        self.isForum = try c.decodeIfPresent(Bool.self, forKey: .isForum) ?? false
+        self.folderIds = try c.decodeIfPresent([Int].self, forKey: .folderIds) ?? []
+        self.folderNames = try c.decodeIfPresent([String].self, forKey: .folderNames) ?? []
+        self.inArchive = try c.decodeIfPresent(Bool.self, forKey: .inArchive) ?? false
+    }
 }
 
 struct TelegramForumTopic: Identifiable, Codable, Hashable {

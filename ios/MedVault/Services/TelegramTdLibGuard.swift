@@ -517,6 +517,29 @@ final class TelegramTdLibGuard: ObservableObject {
         return true
     }
 
+    /// Removes a specific failed or cancelled sparse range window from `dispatchedRanges`
+    /// so a subsequent retry or seek-back can re-dispatch it instead of stalling forever.
+    func releaseFailedDownloadRange(
+        ticket: TDLibConsumerTicket,
+        offset: Int64,
+        limit: Int64
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard var record = transfers[ticket.fileId],
+              record.generation == ticket.generation,
+              !record.activeFullDownloadDispatched,
+              limit > 0 else {
+            return
+        }
+        let target = ByteRange(start: max(0, offset), end: max(0, offset) + limit)
+        record.dispatchedRanges.removeAll { $0 == target }
+        if record.dispatchedRanges.isEmpty {
+            record.isDispatched = false
+        }
+        transfers[ticket.fileId] = record
+    }
+
     func markTransferDispatched(
         fileId: Int,
         generation: UInt64,
