@@ -82,7 +82,7 @@ struct TelegramVideoPlayerView: View {
                 .frame(height: isFullscreen ? UIScreen.main.bounds.height * 0.72 : 240)
                 .background(Color.black)
             } else if let player = pm.player {
-                VideoPlayer(player: player)
+                MedVaultAVPlayerViewController(player: player)
                     .frame(height: isFullscreen ? UIScreen.main.bounds.height * 0.72 : 240)
             } else {
                 Rectangle()
@@ -633,3 +633,53 @@ struct TelegramVideoPlayerView: View {
         return String(format: "%02d:%02d", m, s)
     }
 }
+
+private struct MedVaultAVPlayerViewController: UIViewControllerRepresentable {
+    let player: AVPlayer
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let controller = AVPlayerViewController()
+        controller.player = player
+        controller.allowsPictureInPicturePlayback = true
+        controller.canStartPictureInPictureAutomaticallyFromInline = true
+        controller.updatesNowPlayingInfoCenter = true
+        controller.delegate = context.coordinator
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {
+        if uiViewController.player !== player {
+            uiViewController.player = player
+        }
+    }
+
+    final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
+        func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
+            Task { @MainActor in
+                PlayerManager.shared.isPictureInPictureActive = true
+            }
+        }
+
+        func playerViewControllerDidStopPictureInPicture(_ playerViewController: AVPlayerViewController) {
+            Task { @MainActor in
+                PlayerManager.shared.isPictureInPictureActive = false
+            }
+        }
+
+        func playerViewController(
+            _ playerViewController: AVPlayerViewController,
+            restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
+        ) {
+            Task { @MainActor in
+                PlayerManager.shared.isPictureInPictureActive = false
+                PlayerManager.shared.expandFromMiniPlayer()
+                completionHandler(true)
+            }
+        }
+    }
+}
+

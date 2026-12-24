@@ -3,10 +3,38 @@ import Security
 import TDLibFramework
 import UIKit
 
+/// Opaque handle for cancelling an in-flight TDLib request on the client side.
+/// Note: TDLib's `td_send` JSON interface does not support server-side cancellation
+/// of arbitrary RPCs (only `cancelDownloadFile` for file transfers). Cancelling a
+/// handle removes its callback immediately, invokes completion once with code 499,
+/// and guarantees any late TDLib response is ignored without side effects.
+final class TDLibRequestHandle: @unchecked Sendable {
+    let id: String
+    private weak var manager: TelegramAuthManager?
+
+    init(id: String, manager: TelegramAuthManager) {
+        self.id = id
+        self.manager = manager
+    }
+
+    func cancel() {
+        manager?.cancelRequest(id: id)
+    }
+}
+
+protocol TDLibClientProtocol: AnyObject {
+    @discardableResult
+    func sendRequest(
+        _ request: [String: Any],
+        timeoutSeconds: TimeInterval,
+        completion: @escaping ([String: Any]) -> Void
+    ) -> TDLibRequestHandle?
+}
+
 /// Owns a single TDLib client and manages the authorization lifecycle.
 /// All internal state is serialized on `syncQueue`; `@Published` properties are
 /// dispatched to `DispatchQueue.main` for SwiftUI observation.
-final class TelegramAuthManager: ObservableObject {
+final class TelegramAuthManager: ObservableObject, TDLibClientProtocol {
     enum AuthState: Equatable {
         case starting
         case waitingForPhone
@@ -34,9 +62,14 @@ final class TelegramAuthManager: ObservableObject {
     private var clientId: Int32?
     private var isReceiveLoopActive = false
 
-    private var callbacks: [String: ([String: Any]) -> Void] = [:]
+    private struct InflightEntry {
+        let completion: ([String: Any]) -> Void
+        let timeoutWorkItem: DispatchWorkItem
+    }
+
+    private var callbacks: [String: InflightEntry] = [:]
     private var updateObservers: [UUID: ([String: Any]) -> Void] = [:]
-    private var pendingRequests: [([String: Any], ([String: Any]) -> Void)] = []
+    private var pendingRequests: [(id: String, request: [String: Any], timeoutSeconds: TimeInterval, completion: ([String: Any]) -> Void)] = []
 
     private init() {}
 
@@ -91,7 +124,6 @@ final class TelegramAuthManager: ObservableObject {
             self.configureLogVerbosity()
             self.startReceiveLoop()
 
-            // Trigger WaitTdlibParameters by querying authorization state.
             self.sendRaw(clientId: newClientId, payload: ["@type": "getAuthorizationState"])
         }
     }
@@ -142,7 +174,7 @@ final class TelegramAuthManager: ObservableObject {
                 self?.transitionState(.closed)
                 return
             }
-            self.sendWithCallbackOnSyncQueue(clientId: activeClientId, payload: ["@type": "logOut"], timeoutSeconds: 15) { [weak self] response in
+            _ = self.sendWithCallbackOnSyncQueue(clientId: activeClientId, payload: ["@type": "logOut"], timeoutSeconds: 15) { [weak self] response in
                 if (response["@type"] as? String) == "error" {
                     let message = response["message"] as? String ?? "Account request failed."
                     self?.syncQueue.async {
@@ -169,26 +201,56 @@ final class TelegramAuthManager: ObservableObject {
     }
 
     /// Sends non-authentication TDLib requests once authorized (queues while connecting).
-    func sendRequest(_ request: [String: Any], timeoutSeconds: TimeInterval = 20, completion: @escaping ([String: Any]) -> Void) {
+    @discardableResult
+    func sendRequest(
+        _ request: [String: Any],
+        timeoutSeconds: TimeInterval = 20,
+        completion: @escaping ([String: Any]) -> Void
+    ) -> TDLibRequestHandle? {
+        let requestId = UUID().uuidString
+        let handle = TDLibRequestHandle(id: requestId, manager: self)
+
         syncQueue.async { [weak self] in
             guard let self else {
                 completion(["@type": "error", "code": 503, "message": "Library client deallocated."])
                 return
             }
             if let activeClientId = self.clientId, self.internalState.isReady {
-                self.sendWithCallbackOnSyncQueue(clientId: activeClientId, payload: request, timeoutSeconds: timeoutSeconds, completion: completion)
+                self.sendWithCallbackOnSyncQueue(
+                    extraId: requestId,
+                    clientId: activeClientId,
+                    payload: request,
+                    timeoutSeconds: timeoutSeconds,
+                    completion: completion
+                )
                 return
             }
 
             switch self.internalState {
             case .starting, .waitingForPhone, .waitingForCode, .waitingForPassword:
-                self.pendingRequests.append((request, completion))
+                self.pendingRequests.append((requestId, request, timeoutSeconds, completion))
             case .failed(let message):
                 completion(["@type": "error", "code": 503, "message": message])
             case .closed:
                 completion(["@type": "error", "code": 503, "message": "Library connection is closed."])
             case .ready:
                 completion(["@type": "error", "code": 503, "message": "Library connection is not ready."])
+            }
+        }
+        return handle
+    }
+
+    func cancelRequest(id: String) {
+        syncQueue.async { [weak self] in
+            guard let self else { return }
+            if let idx = self.pendingRequests.firstIndex(where: { $0.id == id }) {
+                let removed = self.pendingRequests.remove(at: idx)
+                removed.completion(["@type": "error", "code": 499, "message": "Request cancelled."])
+                return
+            }
+            if let entry = self.callbacks.removeValue(forKey: id) {
+                entry.timeoutWorkItem.cancel()
+                entry.completion(["@type": "error", "code": 499, "message": "Request cancelled."])
             }
         }
     }
@@ -226,9 +288,11 @@ final class TelegramAuthManager: ObservableObject {
     }
 
     private func handleIncomingObjectOnSyncQueue(_ object: [String: Any]) {
+        // If @extra is not in `callbacks` (already timed out or cancelled), ignore it safely.
         if let extra = object["@extra"] as? String,
-           let callback = callbacks.removeValue(forKey: extra) {
-            callback(object)
+           let entry = callbacks.removeValue(forKey: extra) {
+            entry.timeoutWorkItem.cancel()
+            entry.completion(object)
         }
 
         let observers = Array(updateObservers.values)
@@ -294,7 +358,7 @@ final class TelegramAuthManager: ObservableObject {
             "application_version": appVersion
         ]
 
-        sendWithCallbackOnSyncQueue(clientId: activeClientId, payload: parameters, timeoutSeconds: 20) { [weak self] response in
+        _ = sendWithCallbackOnSyncQueue(clientId: activeClientId, payload: parameters, timeoutSeconds: 20) { [weak self] response in
             if (response["@type"] as? String) == "error" {
                 let message = response["message"] as? String ?? "Account setup failed."
                 self?.syncQueue.async {
@@ -307,7 +371,7 @@ final class TelegramAuthManager: ObservableObject {
     private func fetchCurrentUserAndMarkReadyOnSyncQueue() {
         guard let activeClientId = clientId else { return }
 
-        sendWithCallbackOnSyncQueue(clientId: activeClientId, payload: ["@type": "getMe"], timeoutSeconds: 15) { [weak self] response in
+        _ = sendWithCallbackOnSyncQueue(clientId: activeClientId, payload: ["@type": "getMe"], timeoutSeconds: 15) { [weak self] response in
             guard let self else { return }
             self.syncQueue.async {
                 if (response["@type"] as? String) == "error" {
@@ -317,7 +381,6 @@ final class TelegramAuthManager: ObservableObject {
                     return
                 }
                 let userId = (response["id"] as? NSNumber)?.int64Value ?? 0
-                // Update internalState synchronously BEFORE draining pendingRequests to eliminate the .ready race.
                 self.transitionState(.ready(userId: userId))
                 self.drainPendingRequestsOnSyncQueue()
             }
@@ -329,8 +392,14 @@ final class TelegramAuthManager: ObservableObject {
         let queued = pendingRequests
         pendingRequests.removeAll()
 
-        for (request, completion) in queued {
-            sendWithCallbackOnSyncQueue(clientId: activeClientId, payload: request, timeoutSeconds: 20, completion: completion)
+        for item in queued {
+            sendWithCallbackOnSyncQueue(
+                extraId: item.id,
+                clientId: activeClientId,
+                payload: item.request,
+                timeoutSeconds: item.timeoutSeconds,
+                completion: item.completion
+            )
         }
     }
 
@@ -338,13 +407,14 @@ final class TelegramAuthManager: ObservableObject {
         let errorPayload: [String: Any] = ["@type": "error", "code": code, "message": message]
         let queued = pendingRequests
         pendingRequests.removeAll()
-        for (_, completion) in queued {
-            completion(errorPayload)
+        for item in queued {
+            item.completion(errorPayload)
         }
         let inflight = callbacks
         callbacks.removeAll()
-        for (_, completion) in inflight {
-            completion(errorPayload)
+        for (_, entry) in inflight {
+            entry.timeoutWorkItem.cancel()
+            entry.completion(errorPayload)
         }
     }
 
@@ -355,7 +425,7 @@ final class TelegramAuthManager: ObservableObject {
                 self.transitionState(.failed("Library client is not running."))
                 return
             }
-            self.sendWithCallbackOnSyncQueue(clientId: activeClientId, payload: payload, timeoutSeconds: 20) { [weak self] response in
+            _ = self.sendWithCallbackOnSyncQueue(clientId: activeClientId, payload: payload, timeoutSeconds: 20) { [weak self] response in
                 if (response["@type"] as? String) == "error" {
                     let code = (response["code"] as? NSNumber)?.intValue ?? -1
                     let rawMsg = response["message"] as? String ?? "Account request failed."
@@ -371,15 +441,16 @@ final class TelegramAuthManager: ObservableObject {
         }
     }
 
+    @discardableResult
     private func sendWithCallbackOnSyncQueue(
+        extraId: String = UUID().uuidString,
         clientId: Int32,
         payload: [String: Any],
         timeoutSeconds: TimeInterval,
         completion: @escaping ([String: Any]) -> Void
-    ) {
-        let extra = UUID().uuidString
+    ) -> String {
         var mutablePayload = payload
-        mutablePayload["@extra"] = extra
+        mutablePayload["@extra"] = extraId
 
         let lock = NSLock()
         var completed = false
@@ -394,15 +465,17 @@ final class TelegramAuthManager: ObservableObject {
             completion(response)
         }
 
-        callbacks[extra] = exactOnceCompletion
-        sendRaw(clientId: clientId, payload: mutablePayload)
-
-        syncQueue.asyncAfter(deadline: .now() + timeoutSeconds) { [weak self] in
+        let workItem = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            if let timedOut = self.callbacks.removeValue(forKey: extra) {
-                timedOut(["@type": "error", "code": 408, "message": "Request timed out."])
+            if let timedOut = self.callbacks.removeValue(forKey: extraId) {
+                timedOut.completion(["@type": "error", "code": 408, "message": "Request timed out."])
             }
         }
+
+        callbacks[extraId] = InflightEntry(completion: exactOnceCompletion, timeoutWorkItem: workItem)
+        sendRaw(clientId: clientId, payload: mutablePayload)
+        syncQueue.asyncAfter(deadline: .now() + timeoutSeconds, execute: workItem)
+        return extraId
     }
 
     private func sendRaw(clientId: Int32, payload: [String: Any]) {

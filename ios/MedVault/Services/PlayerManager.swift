@@ -23,6 +23,7 @@ final class PlayerManager: ObservableObject {
     @Published var playlist: [TelegramLecture] = []
     @Published var isPresentedFullscreen = false
     @Published var isMiniPlayerVisible = false
+    @Published var isPictureInPictureActive = false
 
     @Published var player: AVPlayer?
     @Published var playbackState: PlaybackState = .idle
@@ -35,8 +36,10 @@ final class PlayerManager: ObservableObject {
     @Published var autoPlayCountdown: Int?
     @Published var audioSessionError: String?
 
+    private var activePlayerItem: AVPlayerItem?
     private var resourceLoader: TelegramStreamResourceLoader?
     private var timeObserver: Any?
+    private var timeObserverPlayer: AVPlayer?
     private var statusObserver: NSKeyValueObservation?
     private var timeControlObserver: NSKeyValueObservation?
     private var itemErrorObserver: NSKeyValueObservation?
@@ -45,6 +48,7 @@ final class PlayerManager: ObservableObject {
     private var routeChangeObserver: NSObjectProtocol?
     private var pendingSeekMs: Int64?
     private var isTempBoostActive = false
+    private var userInitiatedPause = false
     private var lastLoopSeekAt: TimeInterval = 0
     private var autoPlayTask: Task<Void, Never>?
 
@@ -159,7 +163,7 @@ final class PlayerManager: ObservableObject {
 
     func minimizeToMiniPlayer() {
         isPresentedFullscreen = false
-        isMiniPlayerVisible = (player != nil)
+        isMiniPlayerVisible = (player != nil && !isPictureInPictureActive)
     }
 
     func expandFromMiniPlayer() {
@@ -177,24 +181,25 @@ final class PlayerManager: ObservableObject {
         playlist = []
         isPresentedFullscreen = false
         isMiniPlayerVisible = false
+        isPictureInPictureActive = false
     }
 
     func togglePlayPause() {
         guard let player else { return }
         cancelAutoPlayNext()
-        if player.timeControlStatus == .playing {
+        if player.timeControlStatus == .playing || (!userInitiatedPause && player.rate > 0) {
+            userInitiatedPause = true
             player.pause()
             isPlaying = false
             playbackState = .paused
             saveProgressNow()
         } else {
+            userInitiatedPause = false
             if playbackState == .ended {
                 seek(toSeconds: 0)
             }
             player.play()
             player.rate = isTempBoostActive ? 2.0 : playbackRate
-            isPlaying = true
-            playbackState = .playing
         }
     }
 
@@ -203,15 +208,22 @@ final class PlayerManager: ObservableObject {
     }
 
     func seek(toSeconds seconds: Double) {
-        guard let player else { return }
+        guard let player, let item = activePlayerItem else { return }
         let clamped = max(0, durationSeconds > 0 ? min(seconds, durationSeconds) : seconds)
         let target = CMTime(seconds: clamped, preferredTimescale: 600)
-        let shouldKeepPlaying = (player.timeControlStatus == .playing || isPlaying)
+        let wasPlaying = !userInitiatedPause && (player.timeControlStatus == .playing || playbackState == .playing || playbackState == .buffering)
         let targetRate = isTempBoostActive ? 2.0 : playbackRate
-        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, let player = self.player, shouldKeepPlaying else { return }
-                if player.rate != targetRate {
+
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak item, weak player] finished in
+            Task { @MainActor [weak self, weak item, weak player] in
+                guard let self, let player, let item,
+                      finished,
+                      self.player === player,
+                      self.activePlayerItem === item else { return }
+                if wasPlaying && !self.userInitiatedPause {
+                    if player.timeControlStatus != .playing {
+                        player.play()
+                    }
                     player.rate = targetRate
                 }
             }
@@ -223,14 +235,14 @@ final class PlayerManager: ObservableObject {
     func setSpeed(_ speed: Float) {
         playbackRate = speed
         AppSettingsStore.shared.playbackSpeed = speed
-        if !isTempBoostActive && isPlaying {
+        if !isTempBoostActive && !userInitiatedPause && (player?.timeControlStatus == .playing) {
             player?.rate = speed
         }
     }
 
     func setTemporaryBoost(_ active: Bool) {
         isTempBoostActive = active
-        guard let player, isPlaying || player.timeControlStatus == .playing else { return }
+        guard let player, !userInitiatedPause, player.timeControlStatus == .playing else { return }
         player.rate = active ? 2.0 : playbackRate
     }
 
@@ -279,7 +291,9 @@ final class PlayerManager: ObservableObject {
         localPath: String?
     ) {
         configureAudioSession()
+        userInitiatedPause = false
         playbackState = .preparing
+        isPlaying = false
         audioSessionError = nil
 
         let item: AVPlayerItem
@@ -301,15 +315,18 @@ final class PlayerManager: ObservableObject {
 
         let avPlayer = AVPlayer(playerItem: item)
         avPlayer.automaticallyWaitsToMinimizeStalling = true
+        self.activePlayerItem = item
         self.player = avPlayer
         self.playbackRate = AppSettingsStore.shared.playbackSpeed
 
-        statusObserver = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+        statusObserver = item.observe(\.status, options: [.new]) { [weak self, weak item] observedItem, _ in
+            Task { @MainActor [weak self, weak item] in
+                guard let self, let item,
+                      observedItem === item,
+                      self.activePlayerItem === item else { return }
                 switch observedItem.status {
                 case .readyToPlay:
-                    self.handleReadyToPlay(stableId: stableId)
+                    self.handleReadyToPlay(stableId: stableId, item: item)
                 case .failed:
                     let msg = observedItem.error?.localizedDescription ?? "Playback failed."
                     self.playbackState = .failed(msg)
@@ -320,49 +337,35 @@ final class PlayerManager: ObservableObject {
             }
         }
 
-        itemErrorObserver = item.observe(\.error, options: [.new]) { [weak self] observedItem, _ in
+        itemErrorObserver = item.observe(\.error, options: [.new]) { [weak self, weak item] observedItem, _ in
             guard let err = observedItem.error else { return }
-            Task { @MainActor [weak self] in
-                self?.playbackState = .failed(err.localizedDescription)
-                self?.isPlaying = false
+            Task { @MainActor [weak self, weak item] in
+                guard let self, let item,
+                      observedItem === item,
+                      self.activePlayerItem === item else { return }
+                self.playbackState = .failed(err.localizedDescription)
+                self.isPlaying = false
             }
         }
 
-        timeControlObserver = avPlayer.observe(\.timeControlStatus, options: [.new]) { [weak self] observedPlayer, _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                switch observedPlayer.timeControlStatus {
-                case .playing:
-                    self.isPlaying = true
-                    self.playbackState = .playing
-                    let desired = self.isTempBoostActive ? 2.0 : self.playbackRate
-                    if abs(observedPlayer.rate - desired) > 0.01 {
-                        observedPlayer.rate = desired
-                    }
-                case .waitingToPlayAtSpecifiedRate:
-                    self.isPlaying = false
-                    if case .failed = self.playbackState { break }
-                    self.playbackState = .buffering
-                case .paused:
-                    self.isPlaying = false
-                    if self.playbackState != .ended, case .failed = self.playbackState { break }
-                    if self.playbackState != .ended && self.playbackState != .idle {
-                        self.playbackState = .paused
-                    }
-                @unknown default:
-                    break
-                }
+        timeControlObserver = avPlayer.observe(\.timeControlStatus, options: [.new]) { [weak self, weak avPlayer] observedPlayer, _ in
+            Task { @MainActor [weak self, weak avPlayer] in
+                guard let self, let avPlayer,
+                      observedPlayer === avPlayer,
+                      self.player === avPlayer else { return }
+                self.syncStateFromPlayer(avPlayer)
             }
         }
 
         let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
         var lastSaveTime: TimeInterval = 0
-        timeObserver = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            Task { @MainActor [weak self] in
-                guard let self, let player = self.player else { return }
+        timeObserverPlayer = avPlayer
+        timeObserver = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self, weak avPlayer] time in
+            Task { @MainActor [weak self, weak avPlayer] in
+                guard let self, let avPlayer, self.player === avPlayer else { return }
                 let sec = max(0, time.seconds.isFinite ? time.seconds : 0)
                 self.currentSeconds = sec
-                if let dur = player.currentItem?.duration, dur.isNumeric, dur.seconds > 0 {
+                if let dur = avPlayer.currentItem?.duration, dur.isNumeric, dur.seconds > 0 {
                     self.durationSeconds = dur.seconds
                 }
 
@@ -386,9 +389,10 @@ final class PlayerManager: ObservableObject {
             forName: .AVPlayerItemDidPlayToEndTime,
             object: item,
             queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.handlePlaybackEnded()
+        ) { [weak self, weak item] _ in
+            Task { @MainActor [weak self, weak item] in
+                guard let self, let item, self.activePlayerItem === item else { return }
+                self.handlePlaybackEnded()
             }
         }
 
@@ -405,11 +409,12 @@ final class PlayerManager: ObservableObject {
                 if type == .began {
                     self.player?.pause()
                     self.isPlaying = false
+                    if case .failed = self.playbackState { return }
                     self.playbackState = .paused
                     self.saveProgressNow()
                 } else if type == .ended {
                     let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
-                    if options.contains(.shouldResume) {
+                    if options.contains(.shouldResume) && !self.userInitiatedPause {
                         self.player?.play()
                         self.player?.rate = self.isTempBoostActive ? 2.0 : self.playbackRate
                     }
@@ -427,6 +432,7 @@ final class PlayerManager: ObservableObject {
                 guard let self, let reasonRaw,
                       let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw),
                       reason == .oldDeviceUnavailable else { return }
+                self.userInitiatedPause = true
                 self.player?.pause()
                 self.isPlaying = false
                 self.playbackState = .paused
@@ -434,17 +440,43 @@ final class PlayerManager: ObservableObject {
             }
         }
 
+        // Request playback; actual .playing state is only set once AVPlayer confirms via timeControlStatus.
         avPlayer.play()
         avPlayer.rate = playbackRate
-        isPlaying = true
     }
 
-    private func handleReadyToPlay(stableId: String) {
+    /// Exposed for unit testing state transitions against a mock/observed AVPlayer.
+    func syncStateFromPlayer(_ observedPlayer: AVPlayer) {
+        guard self.player === observedPlayer else { return }
+        switch observedPlayer.timeControlStatus {
+        case .playing:
+            isPlaying = true
+            playbackState = .playing
+            let desired = isTempBoostActive ? 2.0 : playbackRate
+            if abs(observedPlayer.rate - desired) > 0.01 {
+                observedPlayer.rate = desired
+            }
+        case .waitingToPlayAtSpecifiedRate:
+            isPlaying = false
+            if case .failed = playbackState { break }
+            playbackState = .buffering
+        case .paused:
+            isPlaying = false
+            if playbackState == .ended || playbackState == .idle { break }
+            if case .failed = playbackState { break }
+            playbackState = .paused
+        @unknown default:
+            break
+        }
+    }
+
+    private func handleReadyToPlay(stableId: String, item: AVPlayerItem) {
+        guard activePlayerItem === item else { return }
         if case .preparing = playbackState {
             playbackState = .ready
         }
-        if let dur = player?.currentItem?.duration, dur.isNumeric, dur.seconds > 0 {
-            durationSeconds = dur.seconds
+        if item.duration.isNumeric, item.duration.seconds > 0 {
+            durationSeconds = item.duration.seconds
         }
         if let overrideMs = pendingSeekMs {
             pendingSeekMs = nil
@@ -494,9 +526,10 @@ final class PlayerManager: ObservableObject {
     private func tearDownPlayer() {
         cancelAutoPlayNext()
         if let token = timeObserver {
-            player?.removeTimeObserver(token)
+            timeObserverPlayer?.removeTimeObserver(token)
         }
         timeObserver = nil
+        timeObserverPlayer = nil
         statusObserver = nil
         timeControlObserver = nil
         itemErrorObserver = nil
@@ -514,10 +547,13 @@ final class PlayerManager: ObservableObject {
         routeChangeObserver = nil
 
         player?.pause()
+        player?.replaceCurrentItem(with: nil)
         player = nil
+        activePlayerItem = nil
         resourceLoader?.cancelAll()
         resourceLoader = nil
         isTempBoostActive = false
+        userInitiatedPause = false
         isPlaying = false
         playbackState = .idle
         currentSeconds = 0

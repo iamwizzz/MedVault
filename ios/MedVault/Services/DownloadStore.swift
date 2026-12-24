@@ -63,24 +63,33 @@ final class DownloadStore: ObservableObject {
     private let metadataURL: URL
     private let queueURL: URL
     private let offlineDir: URL
+    private let client: TDLibClientProtocol
     private var queue: [String: QueuedEntry] = [:]
+    private var inflightHandles: [String: TDLibRequestHandle] = [:]
     private var updateObserverToken: UUID?
     private var authCancellable: AnyCancellable?
     private var floodWaitUntilMs: Int64 = 0
 
-    private init() {
+    convenience init() {
         let baseURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         let dir = baseURL.appendingPathComponent("MedVault", isDirectory: true)
-        self.offlineDir = dir.appendingPathComponent("OfflineMedia", isDirectory: true)
+        self.init(baseDirectory: dir, client: TelegramAuthManager.shared, observeUpdates: true)
+    }
+
+    init(baseDirectory: URL, client: TDLibClientProtocol, observeUpdates: Bool = false) {
+        self.client = client
+        self.offlineDir = baseDirectory.appendingPathComponent("OfflineMedia", isDirectory: true)
         try? FileManager.default.createDirectory(at: offlineDir, withIntermediateDirectories: true)
-        self.metadataURL = dir.appendingPathComponent("downloads.json")
-        self.queueURL = dir.appendingPathComponent("download_queue.json")
+        self.metadataURL = baseDirectory.appendingPathComponent("downloads.json")
+        self.queueURL = baseDirectory.appendingPathComponent("download_queue.json")
 
         load()
         loadQueueAndRecover()
-        startObservingTDLibUpdates()
-        observeAuthForRecovery()
+        if observeUpdates {
+            startObservingTDLibUpdates()
+            observeAuthForRecovery()
+        }
     }
 
     func totalVideoBytes() -> Int64 {
@@ -117,7 +126,8 @@ final class DownloadStore: ObservableObject {
 
     func downloadLecture(_ lecture: TelegramLecture) {
         guard localLecturePath(for: lecture.stableId) == nil,
-              queue[lecture.stableId] == nil else { return }
+              queue[lecture.stableId] == nil,
+              !queue.values.contains(where: { $0.fileId == lecture.fileId }) else { return }
 
         let entry = QueuedEntry(
             stableId: lecture.stableId,
@@ -139,7 +149,8 @@ final class DownloadStore: ObservableObject {
 
     func downloadPDF(_ doc: TelegramStudyDocument) {
         guard localPDFPath(for: doc.stableId) == nil,
-              queue[doc.stableId] == nil else { return }
+              queue[doc.stableId] == nil,
+              !queue.values.contains(where: { $0.fileId == doc.fileId }) else { return }
 
         let entry = QueuedEntry(
             stableId: doc.stableId,
@@ -163,14 +174,15 @@ final class DownloadStore: ObservableObject {
         guard var entry = queue[stableId] else { return }
         entry.status = .paused
         queue[stableId] = entry
+        inflightHandles.removeValue(forKey: stableId)?.cancel()
         syncActiveItem(from: entry)
         saveQueue()
 
-        TelegramAuthManager.shared.sendRequest([
+        _ = client.sendRequest([
             "@type": "cancelDownloadFile",
             "file_id": entry.fileId,
             "only_if_pending": false
-        ]) { _ in }
+        ], timeoutSeconds: 10) { _ in }
 
         pumpQueue()
     }
@@ -188,14 +200,17 @@ final class DownloadStore: ObservableObject {
 
     func cancelDownload(stableId: String) {
         guard let entry = queue.removeValue(forKey: stableId) else { return }
+        inflightHandles.removeValue(forKey: stableId)?.cancel()
         activeDownloads.removeValue(forKey: stableId)
         saveQueue()
 
-        TelegramAuthManager.shared.sendRequest([
-            "@type": "cancelDownloadFile",
-            "file_id": entry.fileId,
-            "only_if_pending": false
-        ]) { _ in }
+        if !queue.values.contains(where: { $0.fileId == entry.fileId }) {
+            _ = client.sendRequest([
+                "@type": "cancelDownloadFile",
+                "file_id": entry.fileId,
+                "only_if_pending": false
+            ], timeoutSeconds: 10) { _ in }
+        }
 
         pumpQueue()
     }
@@ -297,16 +312,18 @@ final class DownloadStore: ObservableObject {
 
     private func requestTDLibDownload(for entry: QueuedEntry) {
         let priority = entry.isPDF ? 22 : 12
-        TelegramAuthManager.shared.sendRequest([
+        let handle = client.sendRequest([
             "@type": "downloadFile",
             "file_id": entry.fileId,
             "priority": priority,
             "offset": 0,
             "limit": 0,
             "synchronous": false
-        ]) { [weak self] response in
+        ], timeoutSeconds: 30) { [weak self] response in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                self.inflightHandles.removeValue(forKey: entry.stableId)
+                guard self.queue[entry.stableId]?.status == .downloading else { return }
                 if (response["@type"] as? String) == "error" {
                     let code = (response["code"] as? NSNumber)?.intValue ?? -1
                     let msg = response["message"] as? String ?? "Download failed."
@@ -316,10 +333,14 @@ final class DownloadStore: ObservableObject {
                 }
             }
         }
+        if let handle {
+            inflightHandles[entry.stableId] = handle
+        }
     }
 
     private func handleDownloadError(stableId: String, code: Int, message: String) {
         guard var entry = queue[stableId], entry.status == .downloading else { return }
+        if code == 499 { return } // Explicitly cancelled.
 
         if code == 429 || message.uppercased().contains("FLOOD_WAIT") {
             let digits = message.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
@@ -378,13 +399,13 @@ final class DownloadStore: ObservableObject {
             }
     }
 
-    private func processFileObject(_ file: [String: Any]) {
+    func processFileObject(_ file: [String: Any]) {
         guard let fileId = (file["id"] as? NSNumber)?.intValue,
               let local = file["local"] as? [String: Any] else {
             return
         }
 
-        let matchingEntries = queue.values.filter { $0.fileId == fileId }
+        let matchingEntries = queue.values.filter { $0.fileId == fileId && $0.status == .downloading }
         guard !matchingEntries.isEmpty else { return }
 
         let size = max(
@@ -396,7 +417,6 @@ final class DownloadStore: ObservableObject {
         let tdlibPath = local["path"] as? String ?? ""
 
         for var entry in matchingEntries {
-            if entry.status == .paused { continue }
             entry.downloadedBytes = downloaded
             if size > 0 { entry.totalBytes = size }
             queue[entry.stableId] = entry
