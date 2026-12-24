@@ -73,34 +73,6 @@ struct TelegramVideoPlayerView: View {
         .sheet(isPresented: $showingTimestampSheet) {
             timestampSheet
         }
-        .confirmationDialog("Playback & Loop", isPresented: $showingSpeedSheet) {
-            ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0], id: \.self) { rate in
-                Button(String(format: "%.2gx%@", rate, abs(Double(pm.playbackRate) - rate) < 0.01 ? " ✓" : "")) {
-                    pm.setSpeed(Float(rate))
-                    scheduleAutoHide()
-                }
-            }
-            Button("Set Loop A (\(formatTime(pm.currentSeconds)))") {
-                pm.loopStartSeconds = pm.currentSeconds
-                showHUD("Loop A: \(formatTime(pm.currentSeconds))")
-            }
-            Button("Set Loop B (\(formatTime(pm.currentSeconds)))") {
-                if let a = pm.loopStartSeconds, pm.currentSeconds <= a {
-                    showHUD("Loop B must be after Loop A")
-                } else {
-                    pm.loopEndSeconds = pm.currentSeconds
-                    showHUD("Loop B: \(formatTime(pm.currentSeconds))")
-                }
-            }
-            if pm.loopStartSeconds != nil || pm.loopEndSeconds != nil {
-                Button("Clear A-B Loop", role: .destructive) {
-                    pm.loopStartSeconds = nil
-                    pm.loopEndSeconds = nil
-                    showHUD("A-B Loop cleared")
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        }
         .sheet(item: $previewImageNote) { note in
             LectureImageNoteDetailSheet(note: note) {
                 pm.seek(toSeconds: Double(note.timestampMs) / 1000.0)
@@ -225,13 +197,6 @@ struct TelegramVideoPlayerView: View {
                 .gesture(verticalAdjustGesture(kind: .volume, height: height))
         }
         .frame(width: width, height: height)
-        .onLongPressGesture(minimumDuration: 0.35, pressing: { pressing in
-            guard !touchLocked else { return }
-            pm.setTemporaryBoost(pressing)
-            if pressing {
-                showHUD("2.0x Speed")
-            }
-        }, perform: {})
     }
 
     private func verticalAdjustGesture(kind: DragKind, height: CGFloat) -> some Gesture {
@@ -294,8 +259,20 @@ struct TelegramVideoPlayerView: View {
                             scheduleAutoHide()
                         }
 
-                        Button {
-                            showingSpeedSheet = true
+                        Menu {
+                            ForEach([1.0, 1.5, 1.75, 2.0, 2.5], id: \.self) { rate in
+                                Button {
+                                    pm.setSpeed(Float(rate))
+                                    scheduleAutoHide()
+                                } label: {
+                                    HStack {
+                                        Text(String(format: "%.2gx", rate))
+                                        if abs(Double(pm.playbackRate) - rate) < 0.01 {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
                         } label: {
                             Text(String(format: "%.2gx", pm.playbackRate))
                                 .font(.caption.bold())
@@ -583,8 +560,32 @@ struct TelegramVideoPlayerView: View {
                         showingTimestampSheet = true
                     }
 
-                    actionTile(icon: "speedometer", label: String(format: "%.2gx", pm.playbackRate), tint: MedVaultTheme.textPrimary) {
-                        showingSpeedSheet = true
+                    Menu {
+                        ForEach([1.0, 1.5, 1.75, 2.0, 2.5], id: \.self) { rate in
+                            Button {
+                                pm.setSpeed(Float(rate))
+                            } label: {
+                                HStack {
+                                    Text(String(format: "%.2gx", rate))
+                                    if abs(Double(pm.playbackRate) - rate) < 0.01 {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        VStack(spacing: 4) {
+                            Image(systemName: "speedometer")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(MedVaultTheme.textPrimary)
+                            Text(String(format: "%.2gx", pm.playbackRate))
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(MedVaultTheme.textSecondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(MedVaultTheme.bgSurfacePrimary)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
 
                     if let lecture = pm.activeLecture {

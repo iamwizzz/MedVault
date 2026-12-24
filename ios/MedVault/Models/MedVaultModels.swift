@@ -208,17 +208,6 @@ struct PdfPageBookmark: Identifiable, Codable, Hashable {
     let createdAt: Int64
 }
 
-// MARK: - QBank
-
-struct MedVaultMcq: Identifiable, Codable, Hashable {
-    let id: String
-    let subject: String
-    let question: String
-    let options: [String]
-    let answerIndex: Int
-    let explanation: String
-}
-
 // MARK: - Planner
 
 enum PlannerTaskStatus: String, CaseIterable, Codable {

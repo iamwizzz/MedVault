@@ -1,15 +1,9 @@
 import CryptoKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @EnvironmentObject private var authManager: TelegramAuthManager
     @StateObject private var settings = AppSettingsStore.shared
-
-    @State private var showingExportSheet = false
-    @State private var showingImportPicker = false
-    @State private var backupDoc: MedVaultBackupDocument?
-    @State private var statusMessage: String?
 
     var body: some View {
         List {
@@ -47,32 +41,6 @@ struct SettingsView: View {
                 }
             }
 
-            Section("Local JSON Backup") {
-                Button {
-                    do {
-                        let data = try MedVaultBackupManager.shared.exportBackupData()
-                        backupDoc = MedVaultBackupDocument(data: data)
-                        showingExportSheet = true
-                    } catch {
-                        statusMessage = "Export failed: \(error.localizedDescription)"
-                    }
-                } label: {
-                    Label("Export Backup JSON", systemImage: "square.and.arrow.up")
-                }
-
-                Button {
-                    showingImportPicker = true
-                } label: {
-                    Label("Import Backup JSON", systemImage: "square.and.arrow.down")
-                }
-
-                if let statusMessage {
-                    Text(statusMessage)
-                        .font(.caption)
-                        .foregroundStyle(MedVaultTheme.accentGreen)
-                }
-            }
-
             Section("About MedVault") {
                 Text("MedVault is a personal medical learning library for lectures, question banks, tests and revision.")
                     .font(.caption)
@@ -91,55 +59,6 @@ struct SettingsView: View {
         .scrollContentBackground(.hidden)
         .background(MedVaultTheme.bgCanvas.ignoresSafeArea())
         .navigationTitle("Settings")
-        .fileExporter(
-            isPresented: $showingExportSheet,
-            document: backupDoc,
-            contentType: .json,
-            defaultFilename: "medvault-backup-\(PlannerDatabase.dateKey(for: Date())).json"
-        ) { result in
-            switch result {
-            case .success: statusMessage = "Backup exported successfully."
-            case .failure(let err): statusMessage = "Export failed: \(err.localizedDescription)"
-            }
-        }
-        .fileImporter(
-            isPresented: $showingImportPicker,
-            allowedContentTypes: [.json],
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                guard let url = urls.first else { return }
-                let accessed = url.startAccessingSecurityScopedResource()
-                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                do {
-                    let data = try Data(contentsOf: url)
-                    try MedVaultBackupManager.shared.importBackupData(data)
-                    statusMessage = "Backup restored successfully."
-                } catch {
-                    statusMessage = "Import failed: \(error.localizedDescription)"
-                }
-            case .failure(let err):
-                statusMessage = "Import failed: \(err.localizedDescription)"
-            }
-        }
-    }
-}
-
-struct MedVaultBackupDocument: FileDocument {
-    static var readableContentTypes: [UTType] { [.json] }
-    var data: Data
-
-    init(data: Data) {
-        self.data = data
-    }
-
-    init(configuration: ReadConfiguration) throws {
-        self.data = configuration.file.regularFileContents ?? Data()
-    }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: data)
     }
 }
 

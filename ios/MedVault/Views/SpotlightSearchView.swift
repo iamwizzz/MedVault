@@ -71,16 +71,6 @@ struct SpotlightSearchView: View {
             ) {})
         }
 
-        for mcq in QBankStore.shared.starterMcqs where mcq.question.localizedCaseInsensitiveContains(q) || mcq.subject.localizedCaseInsensitiveContains(q) {
-            list.append(SearchResult(
-                id: "mcq:\(mcq.id)",
-                kind: "QBank MCQ",
-                title: mcq.question,
-                subtitle: mcq.subject,
-                icon: "questionmark.circle.fill"
-            ) {})
-        }
-
         return Array(list.prefix(60))
     }
 
@@ -88,7 +78,7 @@ struct SpotlightSearchView: View {
         NavigationStack {
             List {
                 if query.trimmingCharacters(in: .whitespaces).count < 2 {
-                    Text("Type at least 2 characters to search lectures, PDFs, moments, planner tasks, and MCQs.")
+                    Text("Type at least 2 characters to search lectures, PDFs, moments, and planner tasks.")
                         .font(.subheadline)
                         .foregroundStyle(MedVaultTheme.textSecondary)
                 } else if results.isEmpty {

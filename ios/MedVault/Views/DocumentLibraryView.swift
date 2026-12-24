@@ -31,13 +31,8 @@ struct DocumentLibraryView: View {
         .background(MedVaultTheme.bgCanvas.ignoresSafeArea())
         .navigationTitle(mode == .qbank ? "QBank Vault" : "Notes Vault")
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                if mode == .qbank {
-                    NavigationLink("Practice") {
-                        QBankPracticeView()
-                    }
-                    .font(.subheadline.weight(.semibold))
-                } else {
+            if mode == .notes {
+                ToolbarItem(placement: .primaryAction) {
                     NavigationLink("Slide Notes") {
                         LectureImageNotesGalleryView()
                     }
@@ -54,27 +49,6 @@ struct DocumentLibraryView: View {
                 searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText)
             }
             List {
-                if mode == .qbank {
-                    Section {
-                        NavigationLink {
-                            QBankPracticeView()
-                        } label: {
-                            HStack {
-                                Image(systemName: "bolt.circle.fill")
-                                    .font(.title2)
-                                    .foregroundStyle(MedVaultTheme.accentAmber)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Interactive MCQ Practice")
-                                        .font(.subheadline.weight(.semibold))
-                                    Text("Tutor & Timed modes · Mistakes & Bookmarks")
-                                        .font(.caption)
-                                        .foregroundStyle(MedVaultTheme.textSecondary)
-                                }
-                            }
-                        }
-                    }
-                }
-
                 Section("Subjects (\(topics.count))") {
                     if topics.isEmpty {
                         HStack(spacing: 10) {
@@ -107,16 +81,7 @@ struct DocumentLibraryView: View {
             }
         } else {
             List {
-                if mode == .qbank {
-                    Section("Interactive QBank") {
-                        NavigationLink {
-                            QBankPracticeView()
-                        } label: {
-                            Label("Start MCQ Practice", systemImage: "bolt.circle.fill")
-                                .foregroundStyle(MedVaultTheme.accentAmber)
-                        }
-                    }
-                } else {
+                if mode == .notes {
                     Section("Captured Notes") {
                         NavigationLink {
                             LectureImageNotesGalleryView()

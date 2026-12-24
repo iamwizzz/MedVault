@@ -58,42 +58,6 @@ struct TelegramPDFViewerView: View {
                 )
                 .colorInvert(settings.pdfDarkTint)
                 .ignoresSafeArea(edges: .bottom)
-
-                if totalPages > 0 {
-                    VStack(spacing: 6) {
-                        if totalPages > 1 {
-                            Slider(value: $sliderValue, in: 0...Double(totalPages - 1), step: 1) { editing in
-                                if !editing {
-                                    jumpToPageTrigger = Int(sliderValue)
-                                }
-                            }
-                            .tint(MedVaultTheme.accentPrimary)
-                        }
-                        HStack {
-                            Text("Page \(currentPageIndex + 1) of \(totalPages)")
-                                .font(.caption.weight(.medium))
-                            Spacer()
-                            Button {
-                                settings.togglePdfPageBookmark(
-                                    docKey: stableId,
-                                    docTitle: title,
-                                    filePath: resolvedPath,
-                                    pageIndex: currentPageIndex
-                                )
-                            } label: {
-                                let isMarked = settings.isPageBookmarked(docKey: stableId, pageIndex: currentPageIndex)
-                                Image(systemName: isMarked ? "bookmark.fill" : "bookmark")
-                                    .foregroundStyle(isMarked ? MedVaultTheme.accentAmber : .white)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(.ultraThinMaterial)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 10)
-                }
             } else if let errorMessage {
                 VStack(spacing: 12) {
                     Image(systemName: "exclamationmark.triangle.fill")

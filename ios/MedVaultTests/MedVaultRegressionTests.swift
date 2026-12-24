@@ -201,32 +201,7 @@ final class MedVaultRegressionTests: XCTestCase {
         XCTAssertTrue(store3.activeDownloads.isEmpty)
     }
 
-    // 9. Backup compatibility: Android JSON object bookmarks/watchHistory + atomic invalid JSON rejection.
-    @MainActor
-    func testAndroidBackupImportAndInvalidJsonRejection() throws {
-        let androidBackup: [String: Any] = [
-            "schemaVersion": 1,
-            "exportedAt": 1700000000000,
-            "bookmarks": [
-                "video:10:20:30": "{\"type\":\"video\",\"title\":\"Cardio Lecture\",\"edition\":\"M\",\"chatId\":10,\"topicId\":20,\"messageId\":30}"
-            ],
-            "watchHistory": [
-                "10:20:30": "{\"name\":\"Cardio Lecture\",\"positionMs\":12000,\"durationMs\":60000,\"updatedAt\":1700000000000,\"completed\":false}"
-            ]
-        ]
-        let data = try JSONSerialization.data(withJSONObject: androidBackup)
-        try MedVaultBackupManager.shared.importBackupData(data)
-
-        XCTAssertTrue(BookmarksStore.shared.bookmarks.contains { $0.title == "Cardio Lecture" })
-        XCTAssertEqual(WatchHistoryStore.shared.record(for: "10:20:30")?.positionMs, 12000)
-
-        // Invalid JSON must throw without partial mutation.
-        let badData = Data("{not valid json".utf8)
-        XCTAssertThrowsError(try MedVaultBackupManager.shared.importBackupData(badData))
-        XCTAssertTrue(BookmarksStore.shared.bookmarks.contains { $0.title == "Cardio Lecture" })
-    }
-
-    // 10. Content-type UTI resolution must never return public.data for video documents.
+    // 9. Content-type UTI resolution must never return public.data for video documents.
     func testStreamContentTypeResolution() {
         let octetMp4 = TelegramStreamResourceLoader.resolveContentType(
             mimeType: "application/octet-stream",

@@ -149,8 +149,6 @@ private struct FeedHomeView: View {
     @StateObject private var settings = AppSettingsStore.shared
     @StateObject private var repository = TelegramLibraryRepository.shared
 
-    @State private var showingSpotlight = false
-
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -244,44 +242,44 @@ private struct FeedHomeView: View {
             .background(MedVaultTheme.bgCanvas.ignoresSafeArea())
             .navigationTitle("MedVault")
             .toolbar {
-                ToolbarItemGroup(placement: .primaryAction) {
-                    Button {
-                        showingSpotlight = true
-                    } label: {
-                        Image(systemName: "magnifyingglass")
-                    }
-
-                    Menu {
-                        ForEach(MedVaultEdition.primaryEditions, id: \.self) { edition in
-                            Button {
-                                settings.activeEdition = edition
-                            } label: {
-                                HStack {
-                                    Text(edition.displayName)
-                                    if settings.activeEdition == edition {
-                                        Image(systemName: "checkmark")
+                ToolbarItem(placement: .topBarTrailing) {
+                    HStack(spacing: 12) {
+                        Menu {
+                            ForEach(MedVaultEdition.primaryEditions, id: \.self) { edition in
+                                Button {
+                                    settings.activeEdition = edition
+                                } label: {
+                                    HStack {
+                                        Text(edition.displayName)
+                                        if settings.activeEdition == edition {
+                                            Image(systemName: "checkmark")
+                                        }
                                     }
                                 }
                             }
-                        }
-                    } label: {
-                        Text(settings.activeEdition.rawValue)
-                            .font(.caption.bold())
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(settings.activeEdition.rawValue)
+                                    .font(.caption.bold())
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 9, weight: .bold))
+                            }
+                            .foregroundStyle(MedVaultTheme.textPrimary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
                             .background(MedVaultTheme.bgSurfaceSecondary)
                             .clipShape(Capsule())
-                    }
+                        }
 
-                    NavigationLink {
-                        SettingsView()
-                    } label: {
-                        Image(systemName: "gearshape.fill")
+                        NavigationLink {
+                            SettingsView()
+                        } label: {
+                            Image(systemName: "gearshape.fill")
+                                .font(.body)
+                                .foregroundStyle(MedVaultTheme.textPrimary)
+                        }
                     }
                 }
-            }
-            .sheet(isPresented: $showingSpotlight) {
-                SpotlightSearchView()
             }
         }
     }
