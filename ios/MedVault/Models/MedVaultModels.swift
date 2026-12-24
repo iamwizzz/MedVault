@@ -117,4 +117,62 @@ enum MedVaultEdition: String, CaseIterable, Codable {
     case notes = "NOTES"
     case qbank = "QBANK"
     case tests = "TESTS"
+
+    var displayName: String {
+        switch self {
+        case .m: return "Edition M"
+        case .p: return "Edition P"
+        case .u: return "Edition U"
+        case .qbankM: return "QBank M"
+        case .qbankP: return "QBank P"
+        case .qbankU: return "QBank U"
+        case .notesM: return "Notes M"
+        case .notesP: return "Notes P"
+        case .notesU: return "Notes U"
+        case .revision: return "Rapid Revision"
+        case .notes: return "Study Notes"
+        case .qbank: return "QBank"
+        case .tests: return "Grand Tests"
+        }
+    }
 }
+
+struct TelegramStudyDocument: Identifiable, Codable, Hashable {
+    var id: String { stableId }
+    let stableId: String
+    let chatId: Int64
+    let topicId: Int
+    let messageId: Int64
+    let title: String
+    let fileName: String
+    let fileId: Int
+    let fileSizeBytes: Int64
+    let mimeType: String
+    let messageDate: Int
+    var subjectName: String = ""
+}
+
+struct ExamItem: Identifiable, Codable, Hashable {
+    var id: UUID = UUID()
+    var title: String
+    var examDate: Date
+    var category: String = "NEET PG"
+}
+
+struct RevisionTask: Identifiable, Codable, Hashable {
+    var id: UUID = UUID()
+    var title: String
+    var subject: String
+    var dueDate: Date
+    var isCompleted: Bool = false
+    var notes: String = ""
+}
+
+struct DailyTarget: Identifiable, Codable, Hashable {
+    var id: UUID = UUID()
+    var title: String
+    var targetMinutes: Int
+    var completedMinutes: Int = 0
+    var dateKey: String // yyyy-MM-dd
+}
+

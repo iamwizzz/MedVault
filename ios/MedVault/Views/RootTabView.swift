@@ -18,13 +18,13 @@ struct RootTabView: View {
                 }
                 .tag(MedVaultTab.library)
 
-            PlannerPlaceholderView()
+            PlannerView()
                 .tabItem {
                     Label(MedVaultTab.planner.title, systemImage: MedVaultTab.planner.systemImage)
                 }
                 .tag(MedVaultTab.planner)
 
-            DownloadsPlaceholderView()
+            DownloadsView()
                 .tabItem {
                     Label(MedVaultTab.downloads.title, systemImage: MedVaultTab.downloads.systemImage)
                 }
@@ -40,12 +40,19 @@ struct RootTabView: View {
 private struct FeedHomeView: View {
     @Binding var selectedTab: MedVaultTab
     @EnvironmentObject private var authManager: TelegramAuthManager
+    @StateObject private var planner = PlannerDatabase.shared
+    @StateObject private var watchHistory = WatchHistoryStore.shared
+    @StateObject private var downloads = DownloadStore.shared
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     statusBanner
+
+                    if let exam = planner.nextUpcomingExam {
+                        nextExamBanner(exam)
+                    }
 
                     VStack(alignment: .leading, spacing: 10) {
                         Text("QUICK ACCESS")
@@ -55,7 +62,7 @@ private struct FeedHomeView: View {
                         HStack(spacing: 12) {
                             quickActionCard(
                                 title: "Telegram Library",
-                                subtitle: authManager.state.isReady ? "Connected" : "Sign in",
+                                subtitle: authManager.state.isReady ? "Browse topics" : "Sign in",
                                 icon: "books.vertical.fill",
                                 tint: MedVaultTheme.accentPrimary
                             ) {
@@ -64,43 +71,52 @@ private struct FeedHomeView: View {
 
                             quickActionCard(
                                 title: "Study Planner",
-                                subtitle: "Run 2",
+                                subtitle: "\(planner.tasks.filter { !$0.isCompleted }.count) pending",
                                 icon: "calendar",
                                 tint: MedVaultTheme.accentAmber
                             ) {
                                 selectedTab = .planner
                             }
                         }
+
+                        quickActionCard(
+                            title: "Offline Downloads",
+                            subtitle: "\(downloads.downloadedLectures.count) lectures · \(downloads.downloadedPDFs.count) PDFs",
+                            icon: "arrow.down.circle.fill",
+                            tint: MedVaultTheme.accentGreen
+                        ) {
+                            selectedTab = .downloads
+                        }
                     }
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("MEDIA & NOTES PREVIEW")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(MedVaultTheme.textSecondary)
+                    let recent = watchHistory.recentRecords(limit: 5)
+                    if !recent.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("CONTINUE WATCHING")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(MedVaultTheme.textSecondary)
 
-                        NavigationLink {
-                            VideoPlayerPlaceholderView(title: "Sample Lecture Stream")
-                        } label: {
-                            rowCard(
-                                icon: "play.rectangle.fill",
-                                tint: MedVaultTheme.accentPrimary,
-                                title: "Video Player (AVKit)",
-                                subtitle: "Placeholder ready — Telegram range-streaming in Run 2"
-                            )
+                            ForEach(recent) { record in
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(record.name)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(MedVaultTheme.textPrimary)
+                                            .lineLimit(1)
+                                        let pct = record.durationMs > 0
+                                            ? Int((Double(record.positionMs) / Double(record.durationMs)) * 100)
+                                            : 0
+                                        Text(record.completed ? "Completed" : "\(min(max(pct, 0), 100))% watched")
+                                            .font(.caption)
+                                            .foregroundStyle(MedVaultTheme.textSecondary)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(12)
+                                .background(MedVaultTheme.bgSurfacePrimary)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
                         }
-                        .buttonStyle(.plain)
-
-                        NavigationLink {
-                            PDFViewerPlaceholderView(title: "Lecture Notes (PDFKit)")
-                        } label: {
-                            rowCard(
-                                icon: "doc.richtext.fill",
-                                tint: MedVaultTheme.accentGreen,
-                                title: "PDF Notes Viewer (PDFKit)",
-                                subtitle: "Placeholder ready — Telegram PDF notes in Run 2"
-                            )
-                        }
-                        .buttonStyle(.plain)
                     }
                 }
                 .padding(16)
@@ -108,6 +124,41 @@ private struct FeedHomeView: View {
             .background(MedVaultTheme.bgCanvas.ignoresSafeArea())
             .navigationTitle("MedVault")
         }
+    }
+
+    private func nextExamBanner(_ exam: ExamItem) -> some View {
+        let days = Calendar.current.dateComponents(
+            [.day],
+            from: Calendar.current.startOfDay(for: Date()),
+            to: Calendar.current.startOfDay(for: exam.examDate)
+        ).day ?? 0
+
+        return Button {
+            selectedTab = .planner
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(exam.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(MedVaultTheme.textPrimary)
+                    Text("\(exam.category) · Tap to open Planner")
+                        .font(.caption)
+                        .foregroundStyle(MedVaultTheme.textSecondary)
+                }
+                Spacer()
+                Text("\(max(days, 0))d")
+                    .font(.title3.bold().monospacedDigit())
+                    .foregroundStyle(MedVaultTheme.accentAmber)
+            }
+            .padding(14)
+            .background(MedVaultTheme.bgSurfacePrimary)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(MedVaultTheme.borderHairline, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
     }
 
     private var statusBanner: some View {
@@ -186,133 +237,5 @@ private struct FeedHomeView: View {
             )
         }
         .buttonStyle(.plain)
-    }
-
-    private func rowCard(icon: String, tint: Color, title: String, subtitle: String) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.title3)
-                .foregroundStyle(tint)
-                .frame(width: 36, height: 36)
-                .background(tint.opacity(0.14))
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(MedVaultTheme.textPrimary)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(MedVaultTheme.textSecondary)
-            }
-            Spacer()
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(MedVaultTheme.textTertiary)
-        }
-        .padding(14)
-        .background(MedVaultTheme.bgSurfacePrimary)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(MedVaultTheme.borderHairline, lineWidth: 1)
-        )
-    }
-}
-
-// MARK: - Library / Telegram Tab
-
-private struct LibraryView: View {
-    @EnvironmentObject private var authManager: TelegramAuthManager
-
-    var body: some View {
-        NavigationStack {
-            Group {
-                if case .ready(let userId) = authManager.state {
-                    List {
-                        Section("Connected Account") {
-                            HStack {
-                                Label("Telegram User ID", systemImage: "person.crop.circle.fill")
-                                Spacer()
-                                Text("\(userId)")
-                                    .foregroundStyle(MedVaultTheme.textSecondary)
-                            }
-                            Button("Log Out", role: .destructive) {
-                                authManager.logOut()
-                            }
-                        }
-
-                        Section("Forum Topics & Lectures") {
-                            NavigationLink {
-                                VideoPlayerPlaceholderView(title: "Telegram Lecture Stream")
-                            } label: {
-                                Label("Video Streaming Placeholder", systemImage: "play.circle")
-                            }
-
-                            NavigationLink {
-                                PDFViewerPlaceholderView(title: "Telegram Study Notes")
-                            } label: {
-                                Label("PDF Notes Placeholder", systemImage: "doc.text")
-                            }
-                        }
-                    }
-                    .scrollContentBackground(.hidden)
-                } else {
-                    TelegramAuthView()
-                }
-            }
-            .background(MedVaultTheme.bgCanvas.ignoresSafeArea())
-            .navigationTitle("Library")
-        }
-    }
-}
-
-// MARK: - Planner Placeholder Tab
-
-private struct PlannerPlaceholderView: View {
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 12) {
-                Image(systemName: "calendar.badge.clock")
-                    .font(.system(size: 44))
-                    .foregroundStyle(MedVaultTheme.accentAmber)
-                Text("Study Planner")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(MedVaultTheme.textPrimary)
-                Text("Revision schedule, exam countdowns, and local persistence will be wired in Run 2.")
-                    .font(.subheadline)
-                    .foregroundStyle(MedVaultTheme.textSecondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 32)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(MedVaultTheme.bgCanvas.ignoresSafeArea())
-            .navigationTitle("Planner")
-        }
-    }
-}
-
-// MARK: - Downloads Placeholder Tab
-
-private struct DownloadsPlaceholderView: View {
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 12) {
-                Image(systemName: "arrow.down.circle")
-                    .font(.system(size: 44))
-                    .foregroundStyle(MedVaultTheme.accentPrimary)
-                Text("Offline Downloads")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(MedVaultTheme.textPrimary)
-                Text("Downloaded lectures and PDF notes will appear here in Run 2.")
-                    .font(.subheadline)
-                    .foregroundStyle(MedVaultTheme.textSecondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 32)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(MedVaultTheme.bgCanvas.ignoresSafeArea())
-            .navigationTitle("Downloads")
-        }
     }
 }
