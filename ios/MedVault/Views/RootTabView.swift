@@ -290,32 +290,60 @@ private struct FeedHomeView: View {
         let target = incomplete ?? watchHistory.recentRecords(limit: 1).first
 
         if let record = target {
+            let matchingLecture = repository.cachedLecturesSnapshot().first { $0.stableId == record.fileId }
+            let thumbFileId = matchingLecture?.thumbnailFileId
+            let thumbPath = thumbFileId.flatMap { repository.thumbnailPaths[$0] }
+
             Button {
                 openWatchRecord(record)
             } label: {
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text("LECTURE · RESUME")
-                            .font(.caption2.bold())
-                            .foregroundStyle(MedVaultTheme.accentPrimary)
-                        Spacer()
+                    HStack(alignment: .top, spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(MedVaultTheme.bgSurfaceSecondary)
+                                .frame(width: 96, height: 60)
+
+                            if let thumbPath, let uiImage = UIImage(contentsOfFile: thumbPath) {
+                                Image(uiImage: uiImage)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 96, height: 60)
+                                    .clipped()
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            } else {
+                                Image(systemName: "play.rectangle.fill")
+                                    .font(.title2)
+                                    .foregroundStyle(MedVaultTheme.accentPrimary.opacity(0.85))
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("LECTURE · RESUME")
+                                .font(.caption2.bold())
+                                .foregroundStyle(MedVaultTheme.accentPrimary)
+                            Text(record.name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(MedVaultTheme.textPrimary)
+                                .lineLimit(2)
+                            Text("Continue from \(formatMs(record.positionMs))")
+                                .font(.caption)
+                                .foregroundStyle(MedVaultTheme.textSecondary)
+                        }
+
+                        Spacer(minLength: 4)
+
                         Image(systemName: "play.circle.fill")
                             .font(.title2)
                             .foregroundStyle(MedVaultTheme.accentPrimary)
                     }
-                    Text(record.name)
-                        .font(.headline)
-                        .foregroundStyle(MedVaultTheme.textPrimary)
-                        .lineLimit(2)
-                    Text("Continue from \(formatMs(record.positionMs))")
-                        .font(.caption)
-                        .foregroundStyle(MedVaultTheme.textSecondary)
+
                     if record.durationMs > 0 {
                         ProgressView(value: min(max(Double(record.positionMs) / Double(record.durationMs), 0), 1))
                             .tint(MedVaultTheme.accentPrimary)
                     }
                 }
-                .padding(16)
+                .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(MedVaultTheme.bgSurfacePrimary)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -325,6 +353,11 @@ private struct FeedHomeView: View {
                 )
             }
             .buttonStyle(.plain)
+            .task(id: thumbFileId) {
+                if let thumbFileId {
+                    await repository.fetchThumbnailIfNeeded(fileId: thumbFileId)
+                }
+            }
         } else {
             Button {
                 selectedTab = .videos

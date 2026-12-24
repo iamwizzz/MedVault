@@ -68,14 +68,35 @@ struct LibraryView: View {
                 } else {
                     ForEach(topics) { topic in
                         let isPinned = settings.isSubjectPinned(edition: activeEdition, chatId: bound.chatId, topicId: topic.topicId)
-                        NavigationLink {
-                            TopicLecturesView(chatId: bound.chatId, topic: topic, edition: activeEdition)
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: isPinned ? "pin.fill" : (topic.isGeneral ? "tray.full.fill" : "folder.fill"))
-                                    .foregroundStyle(isPinned ? MedVaultTheme.accentAmber : MedVaultTheme.accentPrimary)
-                                Text(topic.name)
-                                    .foregroundStyle(MedVaultTheme.textPrimary)
+                        HStack(spacing: 8) {
+                            NavigationLink {
+                                TopicLecturesView(chatId: bound.chatId, topic: topic, edition: activeEdition)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: isPinned ? "pin.fill" : (topic.isGeneral ? "tray.full.fill" : "folder.fill"))
+                                        .foregroundStyle(isPinned ? MedVaultTheme.accentAmber : MedVaultTheme.accentPrimary)
+                                    Text(topic.name)
+                                        .foregroundStyle(MedVaultTheme.textPrimary)
+                                }
+                            }
+
+                            Button {
+                                settings.toggleSubjectPin(edition: activeEdition, chatId: bound.chatId, topicId: topic.topicId)
+                            } label: {
+                                Image(systemName: isPinned ? "pin.fill" : "pin")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(isPinned ? MedVaultTheme.accentAmber : MedVaultTheme.textTertiary)
+                                    .frame(width: 32, height: 32)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(isPinned ? "Unpin subject" : "Pin subject")
+                        }
+                        .contextMenu {
+                            Button {
+                                settings.toggleSubjectPin(edition: activeEdition, chatId: bound.chatId, topicId: topic.topicId)
+                            } label: {
+                                Label(isPinned ? "Unpin Subject" : "Pin Subject", systemImage: isPinned ? "pin.slash" : "pin")
                             }
                         }
                         .swipeActions(edge: .leading) {

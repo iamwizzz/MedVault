@@ -108,14 +108,17 @@ struct TelegramVideoPlayerView: View {
             ZStack {
                 Color.clear
 
-                // Gesture layer sits BELOW the interactive controls overlay.
+                // Gesture layer sits BELOW the interactive controls overlay and yields when controls are visible.
                 gestureSurface(width: width, height: height)
+                    .allowsHitTesting(!showControlsOverlay)
 
                 // Error overlay (takes precedence)
                 if case .failed(let message) = pm.playbackState {
                     errorOverlay(message: message)
+                        .zIndex(20)
                 } else if showControlsOverlay {
                     controlsOverlay
+                        .zIndex(10)
                         .transition(.opacity)
                 } else if touchLocked {
                     VStack {
@@ -138,6 +141,7 @@ struct TelegramVideoPlayerView: View {
                         .padding(14)
                         Spacer()
                     }
+                    .zIndex(15)
                 }
 
                 if let hudMessage {
@@ -149,6 +153,7 @@ struct TelegramVideoPlayerView: View {
                         .background(.black.opacity(0.78))
                         .clipShape(Capsule())
                         .allowsHitTesting(false)
+                        .zIndex(25)
                 }
 
                 if guardMgr.floodWaitRemainingSeconds > 0 {
@@ -164,6 +169,7 @@ struct TelegramVideoPlayerView: View {
                             .padding(.bottom, 56)
                     }
                     .allowsHitTesting(false)
+                    .zIndex(25)
                 }
             }
         }
@@ -235,7 +241,12 @@ struct TelegramVideoPlayerView: View {
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .allowsHitTesting(false)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if !isScrubbing {
+                    toggleControls()
+                }
+            }
 
             VStack(spacing: 0) {
                 // Top Bar
@@ -402,59 +413,80 @@ struct TelegramVideoPlayerView: View {
     }
 
     private var timelineScrubber: some View {
-        let duration = max(pm.durationSeconds, 1)
+        let fallbackDuration = Double(pm.activeLecture?.durationSeconds ?? 0)
+        let duration = max(pm.durationSeconds > 0 ? pm.durationSeconds : fallbackDuration, 1)
+        let canSeek = (pm.durationSeconds > 0 || fallbackDuration > 0)
         let markers = pm.currentStableId.map { bookmarks.timestamps(for: $0) } ?? []
         let displayed = isScrubbing ? scrubSeconds : pm.currentSeconds
+        let progress = min(max(displayed / duration, 0), 1)
 
-        return ZStack(alignment: .leading) {
-            GeometryReader { geo in
-                let w = geo.size.width
-                ZStack(alignment: .leading) {
-                    if let a = pm.loopStartSeconds, let b = pm.loopEndSeconds, b > a, pm.durationSeconds > 0 {
-                        let xStart = CGFloat(a / duration) * w
-                        let xWidth = max(CGFloat((b - a) / duration) * w, 2)
-                        Capsule()
-                            .fill(MedVaultTheme.accentAmber.opacity(0.55))
-                            .frame(width: xWidth, height: 6)
-                            .offset(x: xStart)
-                    }
+        return GeometryReader { geo in
+            let w = max(geo.size.width, 1)
+            let thumbSize: CGFloat = isScrubbing ? 16 : 13
 
-                    ForEach(markers) { ts in
-                        let frac = min(max((Double(ts.timeMs) / 1000.0) / duration, 0), 1)
-                        Circle()
-                            .fill(MedVaultTheme.accentAmber)
-                            .frame(width: 6, height: 6)
-                            .offset(x: max(0, CGFloat(frac) * w - 3))
-                    }
+            ZStack(alignment: .leading) {
+                // Background track
+                Capsule()
+                    .fill(Color.white.opacity(0.32))
+                    .frame(height: isScrubbing ? 6 : 4)
+
+                // Active progress track
+                Capsule()
+                    .fill(MedVaultTheme.accentPrimary)
+                    .frame(width: max(0, CGFloat(progress) * w), height: isScrubbing ? 6 : 4)
+
+                // A-B Loop segment
+                if let a = pm.loopStartSeconds, let b = pm.loopEndSeconds, b > a, duration > 0 {
+                    let xStart = CGFloat(min(max(a / duration, 0), 1)) * w
+                    let xWidth = max(CGFloat(min(max((b - a) / duration, 0), 1)) * w, 2)
+                    Capsule()
+                        .fill(MedVaultTheme.accentAmber.opacity(0.65))
+                        .frame(width: xWidth, height: 6)
+                        .offset(x: xStart)
                 }
-                .frame(maxHeight: .infinity, alignment: .center)
-            }
-            .frame(height: 28)
-            .allowsHitTesting(false)
 
-            Slider(
-                value: Binding(
-                    get: { min(max(displayed, 0), duration) },
-                    set: { newVal in
+                // Timestamp markers
+                ForEach(markers) { ts in
+                    let frac = min(max((Double(ts.timeMs) / 1000.0) / duration, 0), 1)
+                    Circle()
+                        .fill(MedVaultTheme.accentAmber)
+                        .frame(width: 6, height: 6)
+                        .offset(x: max(0, CGFloat(frac) * w - 3))
+                }
+
+                // Draggable thumb
+                Circle()
+                    .fill(Color.white)
+                    .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                    .frame(width: thumbSize, height: thumbSize)
+                    .offset(x: min(max(CGFloat(progress) * w - thumbSize / 2, 0), max(0, w - thumbSize)))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard canSeek else { return }
                         isScrubbing = true
-                        scrubSeconds = newVal
+                        controlsAutoHideToken = UUID()
+                        let frac = min(max(value.location.x / w, 0), 1)
+                        scrubSeconds = Double(frac) * duration
                     }
-                ),
-                in: 0...duration,
-                onEditingChanged: { editing in
-                    if editing {
-                        isScrubbing = true
-                    } else {
-                        pm.seek(toSeconds: scrubSeconds)
+                    .onEnded { value in
+                        guard canSeek else {
+                            isScrubbing = false
+                            return
+                        }
+                        let frac = min(max(value.location.x / w, 0), 1)
+                        let target = Double(frac) * duration
+                        scrubSeconds = target
+                        pm.seek(toSeconds: target)
                         isScrubbing = false
                         scheduleAutoHide()
                     }
-                }
             )
-            .tint(MedVaultTheme.accentPrimary)
-            .disabled(pm.durationSeconds <= 0)
         }
-        .frame(height: 28)
+        .frame(height: 40)
     }
 
     private func errorOverlay(message: String) -> some View {
@@ -491,10 +523,13 @@ struct TelegramVideoPlayerView: View {
             Image(systemName: icon)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.white)
-                .frame(width: 34, height: 34)
+                .frame(width: 36, height: 36)
                 .background(.black.opacity(0.55))
                 .clipShape(Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
         }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Lecture Workspace

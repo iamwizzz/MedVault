@@ -54,6 +54,42 @@ struct SettingsView: View {
                 Text("Developed by Aftab Khan")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(MedVaultTheme.accentPrimary)
+
+                Text("Share your feedback")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(MedVaultTheme.textSecondary)
+
+                if let igUrl = URL(string: "https://www.instagram.com/iamaaaftab?bqrl=NjJmYTNtcm80YXJw") {
+                    Link(destination: igUrl) {
+                        HStack {
+                            Label("Instagram", systemImage: "camera.circle.fill")
+                                .foregroundStyle(MedVaultTheme.textPrimary)
+                            Spacer()
+                            Text("@iamaaaftab")
+                                .font(.caption)
+                                .foregroundStyle(MedVaultTheme.accentPrimary)
+                            Image(systemName: "arrow.up.right")
+                                .font(.caption2)
+                                .foregroundStyle(MedVaultTheme.textTertiary)
+                        }
+                    }
+                }
+
+                if let tgUrl = URL(string: "https://t.me/lamaaaftab") {
+                    Link(destination: tgUrl) {
+                        HStack {
+                            Label("Telegram", systemImage: "paperplane.circle.fill")
+                                .foregroundStyle(MedVaultTheme.textPrimary)
+                            Spacer()
+                            Text("t.me/lamaaaftab")
+                                .font(.caption)
+                                .foregroundStyle(MedVaultTheme.accentPrimary)
+                            Image(systemName: "arrow.up.right")
+                                .font(.caption2)
+                                .foregroundStyle(MedVaultTheme.textTertiary)
+                        }
+                    }
+                }
             }
         }
         .scrollContentBackground(.hidden)

@@ -14,7 +14,7 @@ final class TelegramTdLibGuard: ObservableObject {
     static let priorityDownload = 12
     static let priorityThumbnail = 1
 
-    private static let minMetadataSpacingMs: Int64 = 180
+    private static let minMetadataSpacingMs: Int64 = 250
     private static let maxConcurrentThumbnails = 2
 
     private let lock = NSLock()
