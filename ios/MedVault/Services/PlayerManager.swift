@@ -450,6 +450,9 @@ final class PlayerManager: ObservableObject {
         item.add(videoOutput)
         self.activeVideoOutput = videoOutput
 
+        playbackGeneration &+= 1
+        let expectedGen = playbackGeneration
+
         let avPlayer = AVPlayer(playerItem: item)
         avPlayer.automaticallyWaitsToMinimizeStalling = true
         avPlayer.allowsExternalPlayback = true
@@ -460,6 +463,7 @@ final class PlayerManager: ObservableObject {
         statusObserver = item.observe(\.status, options: [.new]) { [weak self, weak item] observedItem, _ in
             Task { @MainActor [weak self, weak item] in
                 guard let self, let item,
+                      self.playbackGeneration == expectedGen,
                       observedItem === item,
                       self.activePlayerItem === item else { return }
                 switch observedItem.status {
@@ -480,6 +484,7 @@ final class PlayerManager: ObservableObject {
             guard let err = observedItem.error else { return }
             Task { @MainActor [weak self, weak item] in
                 guard let self, let item,
+                      self.playbackGeneration == expectedGen,
                       observedItem === item,
                       self.activePlayerItem === item else { return }
                 self.playbackState = .failed(self.friendlyPlaybackError(err, fileName: fileName))
@@ -491,6 +496,7 @@ final class PlayerManager: ObservableObject {
         timeControlObserver = avPlayer.observe(\.timeControlStatus, options: [.new]) { [weak self, weak avPlayer] observedPlayer, _ in
             Task { @MainActor [weak self, weak avPlayer] in
                 guard let self, let avPlayer,
+                      self.playbackGeneration == expectedGen,
                       observedPlayer === avPlayer,
                       self.player === avPlayer else { return }
                 self.syncStateFromPlayer(avPlayer)
@@ -502,7 +508,9 @@ final class PlayerManager: ObservableObject {
         timeObserverPlayer = avPlayer
         timeObserver = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self, weak avPlayer] time in
             Task { @MainActor [weak self, weak avPlayer] in
-                guard let self, let avPlayer, self.player === avPlayer else { return }
+                guard let self, let avPlayer,
+                      self.playbackGeneration == expectedGen,
+                      self.player === avPlayer else { return }
                 let sec = max(0, time.seconds.isFinite ? time.seconds : 0)
                 self.currentSeconds = sec
                 if let dur = avPlayer.currentItem?.duration, dur.isNumeric, dur.seconds > 0 {
@@ -532,7 +540,9 @@ final class PlayerManager: ObservableObject {
             queue: .main
         ) { [weak self, weak item] _ in
             Task { @MainActor [weak self, weak item] in
-                guard let self, let item, self.activePlayerItem === item else { return }
+                guard let self, let item,
+                      self.playbackGeneration == expectedGen,
+                      self.activePlayerItem === item else { return }
                 self.handlePlaybackEnded()
             }
         }
