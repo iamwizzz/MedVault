@@ -91,7 +91,18 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
 
     // MARK: - Request Handling
 
+    private func withLock<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+
     private func handle(loadingRequest: AVAssetResourceLoadingRequest) async {
+        let key = ObjectIdentifier(loadingRequest)
+        defer {
+            withLock { _ = activeTasks.removeValue(forKey: key) }
+        }
+
         do {
             let fileInfo = try await ensureFileMetadata()
             let totalSize = max(cachedFileSize, fileInfo.size)
@@ -127,8 +138,10 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         let endOffset: Int64
         if dataRequest.requestsAllDataToEndOfResource, totalSize > 0 {
             endOffset = totalSize
-        } else {
+        } else if dataRequest.requestedLength > 0 {
             endOffset = dataRequest.requestedOffset + Int64(dataRequest.requestedLength)
+        } else {
+            return
         }
 
         let readSliceSize: Int64 = 256 * 1024
@@ -138,7 +151,6 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         while currentOffset < endOffset {
             try Task.checkCancellation()
 
-            // Trigger or advance TDLib sparse download window ahead of currentOffset.
             if lastRequestedDownloadOffset < 0 || currentOffset >= lastRequestedDownloadOffset + (tdlibWindowSize / 2) {
                 let limit = totalSize > 0 ? min(tdlibWindowSize, totalSize - currentOffset) : tdlibWindowSize
                 _ = try? await sendTDLib([
@@ -174,7 +186,7 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
     }
 
     private func ensureFileMetadata() async throws -> (size: Int64, path: String?) {
-        if cachedFileSize > 0, let path = cachedLocalPath, !path.isEmpty {
+        if cachedFileSize > 0, let path = withLock({ cachedLocalPath }), !path.isEmpty {
             return (cachedFileSize, path)
         }
         let resp = try await sendTDLib([
@@ -187,25 +199,18 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         )
         let path = (resp["local"] as? [String: Any])?["path"] as? String
         if let path, !path.isEmpty {
-            lock.lock()
-            cachedLocalPath = path
-            lock.unlock()
+            withLock { cachedLocalPath = path }
         }
         return (size, path)
     }
 
     private func currentLocalPath() async -> String? {
-        lock.lock()
-        let existing = cachedLocalPath
-        lock.unlock()
-        if let existing, !existing.isEmpty, FileManager.default.fileExists(atPath: existing) {
+        if let existing = withLock({ cachedLocalPath }), !existing.isEmpty, FileManager.default.fileExists(atPath: existing) {
             return existing
         }
         let resp = try? await sendTDLib(["@type": "getFile", "file_id": fileId])
         if let path = (resp?["local"] as? [String: Any])?["path"] as? String, !path.isEmpty {
-            lock.lock()
-            cachedLocalPath = path
-            lock.unlock()
+            withLock { cachedLocalPath = path }
             return path
         }
         return nil

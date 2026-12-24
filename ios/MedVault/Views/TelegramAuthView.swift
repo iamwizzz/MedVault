@@ -19,6 +19,16 @@ struct TelegramAuthView: View {
                         .foregroundStyle(MedVaultTheme.textSecondary)
                 }
 
+                if let err = authManager.authErrorMessage {
+                    Text(err)
+                        .font(.caption)
+                        .foregroundStyle(MedVaultTheme.accentRed)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(MedVaultTheme.accentRed.opacity(0.14))
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
                 authBody
             }
             .padding(20)

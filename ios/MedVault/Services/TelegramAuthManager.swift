@@ -24,6 +24,7 @@ final class TelegramAuthManager: ObservableObject {
     static let shared = TelegramAuthManager()
 
     @Published private(set) var state: AuthState = .closed
+    @Published var authErrorMessage: String?
 
     private let stateLock = NSLock()
     private var clientId: Int32?
@@ -69,8 +70,11 @@ final class TelegramAuthManager: ObservableObject {
 
     func startIfNeeded() {
         stateLock.lock()
-        if clientId != nil {
+        if let existingClient = clientId {
             stateLock.unlock()
+            if case .failed = state {
+                sendRaw(clientId: existingClient, payload: ["@type": "getAuthorizationState"])
+            }
             return
         }
 
@@ -87,6 +91,7 @@ final class TelegramAuthManager: ObservableObject {
         isReceiveLoopActive = true
         stateLock.unlock()
 
+        publishError(nil)
         publishState(.starting)
         configureLogVerbosity()
         startReceiveLoop()
@@ -99,10 +104,11 @@ final class TelegramAuthManager: ObservableObject {
         let normalized = phoneNumber.trimmingCharacters(in: .whitespacesAndNewlines)
         let pattern = #"^\+[1-9][0-9]{7,14}$"#
         guard normalized.range(of: pattern, options: .regularExpression) != nil else {
-            publishState(.failed("Enter a valid phone number with country code, e.g. +919876543210."))
+            publishError("Enter a valid phone number with country code, e.g. +919876543210.")
             return
         }
-        sendAuthRequest([
+        publishError(nil)
+        sendAuthInputRequest([
             "@type": "setAuthenticationPhoneNumber",
             "phone_number": normalized
         ])
@@ -111,10 +117,11 @@ final class TelegramAuthManager: ObservableObject {
     func submitCode(_ code: String) {
         let normalized = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else {
-            publishState(.failed("Enter the Telegram login code."))
+            publishError("Enter the Telegram login code.")
             return
         }
-        sendAuthRequest([
+        publishError(nil)
+        sendAuthInputRequest([
             "@type": "checkAuthenticationCode",
             "code": normalized
         ])
@@ -122,16 +129,18 @@ final class TelegramAuthManager: ObservableObject {
 
     func submitPassword(_ password: String) {
         guard !password.isEmpty else {
-            publishState(.failed("Enter your Telegram two-step verification password."))
+            publishError("Enter your Telegram two-step verification password.")
             return
         }
-        sendAuthRequest([
+        publishError(nil)
+        sendAuthInputRequest([
             "@type": "checkAuthenticationPassword",
             "password": password
         ])
     }
 
     func logOut() {
+        publishError(nil)
         sendAuthRequest(["@type": "logOut"])
     }
 
@@ -321,6 +330,23 @@ final class TelegramAuthManager: ObservableObject {
         }
     }
 
+    private func sendAuthInputRequest(_ payload: [String: Any]) {
+        stateLock.lock()
+        guard let activeClientId = clientId else {
+            stateLock.unlock()
+            publishState(.failed("Telegram client is not running."))
+            return
+        }
+        stateLock.unlock()
+
+        sendWithCallback(clientId: activeClientId, payload: payload) { [weak self] response in
+            if (response["@type"] as? String) == "error" {
+                let message = response["message"] as? String ?? "Telegram request failed."
+                self?.publishError(message)
+            }
+        }
+    }
+
     private func sendAuthRequest(_ payload: [String: Any]) {
         stateLock.lock()
         guard let activeClientId = clientId else {
@@ -361,7 +387,14 @@ final class TelegramAuthManager: ObservableObject {
 
     private func publishState(_ newState: AuthState) {
         DispatchQueue.main.async {
+            self.authErrorMessage = nil
             self.state = newState
+        }
+    }
+
+    private func publishError(_ message: String?) {
+        DispatchQueue.main.async {
+            self.authErrorMessage = message
         }
     }
 

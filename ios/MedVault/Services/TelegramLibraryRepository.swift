@@ -76,13 +76,22 @@ final class TelegramLibraryRepository: ObservableObject {
 
     // MARK: - Chats & Forum Discovery
 
+    private var lastMetadataCallMs: Int64 = 0
+
     func refreshSources() async {
         isLoadingSources = true
         lastError = nil
         defer { isLoadingSources = false }
 
         do {
-            let chatsResp = try await sendTDLib([
+            // Ensure TDLib has loaded chats from Telegram servers on fresh sessions (404 means end of list).
+            _ = try? await sendTDLibGuarded([
+                "@type": "loadChats",
+                "chat_list": ["@type": "chatListMain"],
+                "limit": 100
+            ])
+
+            let chatsResp = try await sendTDLibGuarded([
                 "@type": "getChats",
                 "chat_list": ["@type": "chatListMain"],
                 "limit": 100
@@ -91,7 +100,7 @@ final class TelegramLibraryRepository: ObservableObject {
 
             var candidates: [TelegramSourceCandidate] = []
             for chatId in chatIds {
-                guard let chat = try? await sendTDLib(["@type": "getChat", "chat_id": chatId]) else {
+                guard let chat = try? await sendTDLibGuarded(["@type": "getChat", "chat_id": chatId]) else {
                     continue
                 }
                 let title = chat["title"] as? String ?? "Untitled"
@@ -102,7 +111,7 @@ final class TelegramLibraryRepository: ObservableObject {
                     continue
                 }
 
-                let sg = try? await sendTDLib([
+                let sg = try? await sendTDLibGuarded([
                     "@type": "getSupergroup",
                     "supergroup_id": supergroupId
                 ])
@@ -129,12 +138,38 @@ final class TelegramLibraryRepository: ObservableObject {
         }
     }
 
+    private func sendTDLibGuarded(_ request: [String: Any]) async throws -> [String: Any] {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if floodWaitUntilMs > nowMs {
+            let waitSec = min(Int((floodWaitUntilMs - nowMs) / 1000) + 1, 30)
+            try await Task.sleep(nanoseconds: UInt64(waitSec) * 1_000_000_000)
+        }
+        let elapsed = Int64(Date().timeIntervalSince1970 * 1000) - lastMetadataCallMs
+        if elapsed < 180 {
+            try await Task.sleep(nanoseconds: UInt64(180 - elapsed) * 1_000_000)
+        }
+        lastMetadataCallMs = Int64(Date().timeIntervalSince1970 * 1000)
+
+        do {
+            return try await sendTDLib(request)
+        } catch let TelegramLibraryError.tdlibError(code, message) where code == 429 || message.uppercased().contains("FLOOD_WAIT") {
+            let digits = message.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
+            let waitSeconds = min(max(Int(digits) ?? 5, 1), 300)
+            floodWaitUntilMs = Int64(Date().timeIntervalSince1970 * 1000) + Int64(waitSeconds) * 1000
+            if waitSeconds <= 15 {
+                try await Task.sleep(nanoseconds: UInt64(waitSeconds) * 1_000_000_000)
+                return try await sendTDLib(request)
+            }
+            throw TelegramLibraryError.tdlibError(code: code, message: "Telegram rate limit: wait \(waitSeconds)s")
+        }
+    }
+
     // MARK: - Forum Topics
 
     func loadTopics(for chatId: Int64) async {
         lastError = nil
         do {
-            let response = try await sendTDLib([
+            let response = try await sendTDLibGuarded([
                 "@type": "getForumTopics",
                 "chat_id": chatId,
                 "query": "",
@@ -188,7 +223,7 @@ final class TelegramLibraryRepository: ObservableObject {
 
         do {
             for _ in 0..<5 {
-                let response = try await sendTDLib([
+                let response = try await sendTDLibGuarded([
                     "@type": "getForumTopicHistory",
                     "chat_id": chatId,
                     "message_thread_id": topicId,
