@@ -12,6 +12,8 @@ concurrency:
 jobs:
   build:
     runs-on: macos-26
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout source
@@ -64,7 +66,22 @@ jobs:
           test -s MedVault-unsigned.ipa
           ls -lh MedVault-unsigned.ipa
 
+      - name: Publish unsigned IPA to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="ios-fresh-latest"
+          NOTES="Latest unsigned iOS build from ios-fresh (${GITHUB_SHA::7}, run #${GITHUB_RUN_NUMBER})."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "MedVault iOS (Unsigned / SideStore)" --notes "$NOTES" --prerelease
+          else
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "MedVault iOS (Unsigned / SideStore)" --notes "$NOTES" --prerelease
+          fi
+          gh release upload "$TAG" MedVault-unsigned.ipa --clobber
+
       - name: Upload MedVault-unsigned.ipa artifact
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: MedVault-unsigned-ipa
