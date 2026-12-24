@@ -133,7 +133,7 @@ final class PlannerDatabase: ObservableObject {
     func addTask(
         title: String,
         subjectName: String = "",
-        dueDate: String? = Self.dateKey(for: Date()),
+        dueDate: String? = nil,
         type: String = PlannerTaskType.study.rawValue,
         priority: String = PlannerTaskPriority.normal.rawValue,
         durationMinutes: Int = 30,
@@ -360,20 +360,19 @@ final class PlannerDatabase: ObservableObject {
         tasks = newTasks
         sessions = newSessions
         exams = newExams
-        let maxId = max(
-            newSubjects.map(\.id).max() ?? 0,
-            newTopics.map(\.id).max() ?? 0,
-            newTasks.map(\.id).max() ?? 0,
-            newSessions.map(\.id).max() ?? 0,
-            newExams.map(\.id).max() ?? 0
-        )
+        let sMax = newSubjects.map(\.id).max() ?? 0
+        let tMax = newTopics.map(\.id).max() ?? 0
+        let taskMax = newTasks.map(\.id).max() ?? 0
+        let sessMax = newSessions.map(\.id).max() ?? 0
+        let exMax = newExams.map(\.id).max() ?? 0
+        let maxId = [sMax, tMax, taskMax, sessMax, exMax].max() ?? 0
         nextId = maxId + 1
         save()
     }
 
     // MARK: - Date Helpers
 
-    static func dateKey(for date: Date) -> String {
+    nonisolated static func dateKey(for date: Date) -> String {
         let formatter = DateFormatter()
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.locale = Locale(identifier: "en_US_POSIX")
