@@ -131,7 +131,7 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
             role: .stream,
             owner: "stream-\(fileId)-\(ObjectIdentifier(self).hashValue)"
         ) { [weak self] file in
-            guard let self else { return }
+            guard let self, !self.withLock({ self.isCancelledAll }) else { return }
             self.absorbFileObject(file)
             self.wakeAllWaiters()
         }
@@ -473,17 +473,20 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
                 reqLimit = max(reqLimit, Self.alignment)
                 let windowEnd = alignedStart + reqLimit
 
-                if !hasOverlappingActiveWindow(start: alignedStart, end: windowEnd, excluding: requestKey) {
+                let shouldSendDownload: Bool
+                if let ticket = withLock({ consumerTicket }) {
+                    shouldSendDownload = coordinator.claimDownloadDispatch(
+                        ticket: ticket,
+                        offset: alignedStart,
+                        limit: reqLimit,
+                        priority: TelegramTdLibGuard.priorityStream
+                    )
+                } else {
+                    shouldSendDownload = false
+                }
+
+                if !hasOverlappingActiveWindow(start: alignedStart, end: windowEnd, excluding: requestKey) && shouldSendDownload {
                     withLock { activeWindows[requestKey] = alignedStart...windowEnd }
-                    if let ticket = withLock({ consumerTicket }) {
-                        coordinator.markTransferDispatched(
-                            fileId: fileId,
-                            generation: ticket.generation,
-                            offset: alignedStart,
-                            limit: reqLimit,
-                            priority: TelegramTdLibGuard.priorityStream
-                        )
-                    }
 
                     let dlResp = try await sendTDLibWithRetry([
                         "@type": "downloadFile",

@@ -1,5 +1,6 @@
 import AVFoundation
 import PDFKit
+import UIKit
 import UniformTypeIdentifiers
 import XCTest
 @testable import MedVault
@@ -221,49 +222,54 @@ final class MedVaultRegressionTests: XCTestCase {
 
     // MARK: 1. Auth & Cancellation
 
-    func testLateTDLibCallbackAfterCancelDoesNotMutateOrDoubleComplete() throws {
-        // 1. Real in-flight request cancelled -> exact-once 499, late TDLib response ignored.
+    func testInFlightRequestCancelReturns499ExactlyOnceAndRejectsLateCallback() throws {
         let mock = MockTDLibClient()
         mock.autoDispatch = false
         let lock = NSLock()
-        var mockCallCount = 0
-        var mockReceivedCode: Int?
+        var callCount = 0
+        var receivedCode: Int?
 
-        let mockHandle = mock.sendRequest(["@type": "getFile", "file_id": 999], timeoutSeconds: 10) { resp in
+        let handle = mock.sendRequest(["@type": "getFile", "file_id": 999], timeoutSeconds: 10) { resp in
             lock.lock()
-            mockCallCount += 1
-            mockReceivedCode = (resp["code"] as? NSNumber)?.intValue
+            callCount += 1
+            receivedCode = (resp["code"] as? NSNumber)?.intValue
             lock.unlock()
         }
         let recorded = try XCTUnwrap(mock.requests(ofType: "getFile").first)
-        mockHandle?.cancel()
-        // Simulate a late TDLib response arriving after cancellation.
-        recorded.completion(["@type": "file", "id": 999, "size": 123])
+        handle?.cancel()
+        handle?.cancel() // Repeated cancellation must be harmless.
+        recorded.completion(["@type": "file", "id": 999, "size": 123]) // Late TDLib response.
 
         lock.lock()
-        XCTAssertEqual(mockCallCount, 1)
-        XCTAssertEqual(mockReceivedCode, 499)
+        XCTAssertEqual(callCount, 1)
+        XCTAssertEqual(receivedCode, 499)
         lock.unlock()
         XCTAssertTrue(mock.wasCancelled(recorded.id))
+    }
 
-        // 2. Closed TelegramAuthManager returns exact-once 503; cancelling afterward must not double-complete.
+    func testClosedClientRequestReturns503ExactlyOnce() {
         let manager = TelegramAuthManager.shared
-        var authCallCount = 0
-        var authReceivedCode: Int?
+        var callCount = 0
+        var receivedCode: Int?
 
-        let authHandle = manager.sendRequest(["@type": "getFile", "file_id": 999], timeoutSeconds: 10) { resp in
-            authCallCount += 1
-            authReceivedCode = (resp["code"] as? NSNumber)?.intValue
+        let handle = manager.sendRequest(["@type": "getFile", "file_id": 999], timeoutSeconds: 10) { resp in
+            callCount += 1
+            receivedCode = (resp["code"] as? NSNumber)?.intValue
         }
-        authHandle?.cancel()
 
-        let exp = expectation(description: "Closed client invokes completion exactly once")
+        let firstExp = expectation(description: "Closed client returns 503")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            XCTAssertEqual(authCallCount, 1)
-            XCTAssertTrue(authReceivedCode == 503 || authReceivedCode == 499)
-            exp.fulfill()
+            XCTAssertEqual(callCount, 1)
+            XCTAssertEqual(receivedCode, 503)
+            // Cancelling after completion must be harmless and never double-complete.
+            handle?.cancel()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                XCTAssertEqual(callCount, 1)
+                XCTAssertEqual(receivedCode, 503)
+                firstExp.fulfill()
+            }
         }
-        wait(for: [exp], timeout: 2.0)
+        wait(for: [firstExp], timeout: 2.0)
     }
 
     // MARK: 2. Streaming Byte-Range, EOF, Unknown/Zero Size, Bounded Memory & Coordination
@@ -909,5 +915,156 @@ final class MedVaultRegressionTests: XCTestCase {
         XCTAssertEqual(TelegramTdLibGuard.parseFloodWaitSeconds(code: 429, message: "FLOOD_WAIT_42"), 42)
         XCTAssertEqual(TelegramTdLibGuard.parseFloodWaitSeconds(code: 429, message: "TOO_MANY_REQUESTS"), 15)
         XCTAssertNil(TelegramTdLibGuard.parseFloodWaitSeconds(code: 404, message: "File not found"))
+    }
+
+    // MARK: 7. Single-Dispatch 3-Consumer Sharing, Continuation, PDF Switch & 0-Byte Integrity
+
+    @MainActor
+    func testThreeConsumersShareOneTransferAndOneDownloadDispatch() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dl_three_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let mock = MockTDLibClient()
+        mock.autoDispatch = false
+        let coordinator = TelegramTdLibGuard(client: mock)
+
+        // 1. Stream consumer attaches and claims the single underlying downloadFile dispatch.
+        let streamTicket = coordinator.registerConsumer(fileId: 9001, role: .stream, owner: "stream")
+        let firstGen = streamTicket.generation
+        XCTAssertTrue(coordinator.claimDownloadDispatch(ticket: streamTicket, offset: 0, limit: 1024 * 1024, priority: TelegramTdLibGuard.priorityStream))
+        _ = mock.sendRequest(["@type": "downloadFile", "file_id": 9001, "offset": 0, "limit": 1024 * 1024, "priority": 32], timeoutSeconds: 10) { _ in }
+
+        // 2. PDF consumer attaches to the same fileId — must NOT dispatch a second downloadFile.
+        let pdf = PDFTransferController(client: mock, coordinator: coordinator)
+        pdf.load(fileId: 9001)
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        // 3. Offline download consumer attaches to the same fileId — must NOT dispatch a third downloadFile.
+        let store = DownloadStore(baseDirectory: tempDir, client: mock, coordinator: coordinator, isClientReady: { true }, observeUpdates: false)
+        let lec = makeLecture(stableId: "9:9:9001", fileId: 9001, size: 2048)
+        store.downloadLecture(lec)
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        // All three share ONE record and ONE underlying downloadFile dispatch.
+        XCTAssertEqual(coordinator.activeConsumerCount(fileId: 9001), 3)
+        XCTAssertEqual(mock.countRequests(ofType: "downloadFile"), 1)
+
+        // Releasing PDF keeps transfer alive (no cancelDownloadFile).
+        pdf.cancel()
+        XCTAssertEqual(coordinator.activeConsumerCount(fileId: 9001), 2)
+        XCTAssertTrue(mock.cancelDownloadFileIds.isEmpty)
+
+        // Releasing download keeps transfer alive (no cancelDownloadFile).
+        store.cancelDownload(stableId: lec.stableId)
+        XCTAssertEqual(coordinator.activeConsumerCount(fileId: 9001), 1)
+        XCTAssertTrue(mock.cancelDownloadFileIds.isEmpty)
+
+        // Releasing final consumer (stream) sends cancelDownloadFile exactly once.
+        let cancelled = coordinator.releaseConsumer(streamTicket, cancelIfUnused: true, client: mock)
+        XCTAssertTrue(cancelled)
+        XCTAssertEqual(mock.cancelDownloadFileIds, [9001])
+        XCTAssertEqual(coordinator.activeConsumerCount(fileId: 9001), 0)
+
+        // Subsequent request gets a strictly newer generation (cannot attach to cancelled gen).
+        let newTicket = coordinator.registerConsumer(fileId: 9001, role: .stream, owner: "stream-new")
+        XCTAssertGreaterThan(newTicket.generation, firstGen)
+        _ = coordinator.releaseConsumer(newTicket, cancelIfUnused: false, client: mock)
+    }
+
+    @MainActor
+    func testPartialStreamDeparturePromotesRemainingDownloadConsumer() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dl_promote_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let mock = MockTDLibClient()
+        mock.autoDispatch = false
+        let coordinator = TelegramTdLibGuard(client: mock)
+
+        let streamTicket = coordinator.registerConsumer(fileId: 9002, role: .stream, owner: "stream")
+        XCTAssertTrue(coordinator.claimDownloadDispatch(ticket: streamTicket, offset: 0, limit: 1024, priority: 32))
+        _ = mock.sendRequest(["@type": "downloadFile", "file_id": 9002, "offset": 0, "limit": 1024, "priority": 32], timeoutSeconds: 10) { _ in }
+
+        let store = DownloadStore(baseDirectory: tempDir, client: mock, coordinator: coordinator, isClientReady: { true }, observeUpdates: false)
+        store.downloadLecture(makeLecture(stableId: "9:9:9002", fileId: 9002, size: 4096))
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        // Still only 1 dispatch while both are attached.
+        XCTAssertEqual(mock.countRequests(ofType: "downloadFile"), 1)
+
+        // Departing partial stream triggers full-file continuation for the remaining download.
+        let cancelled = coordinator.releaseConsumer(streamTicket, cancelIfUnused: true, client: mock)
+        XCTAssertFalse(cancelled)
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        XCTAssertEqual(mock.countRequests(ofType: "downloadFile"), 2)
+        let lastReq = try XCTUnwrap(mock.lastRequest(ofType: "downloadFile"))
+        XCTAssertEqual((lastReq.payload["offset"] as? NSNumber)?.int64Value, 0)
+        XCTAssertEqual((lastReq.payload["limit"] as? NSNumber)?.int64Value, 0)
+        store.cancelDownload(stableId: "9:9:9002")
+    }
+
+    @MainActor
+    func testPDFSwitchClearsPreviousDocumentAndIgnoresStaleUpdate() async throws {
+        let mock = MockTDLibClient()
+        mock.autoDispatch = false
+        let coordinator = TelegramTdLibGuard(client: mock)
+        let pdf = PDFTransferController(client: mock, coordinator: coordinator)
+
+        // Create a minimal valid single-page PDF on disk.
+        let pdfURL = FileManager.default.temporaryDirectory.appendingPathComponent("valid_\(UUID().uuidString).pdf")
+        defer { try? FileManager.default.removeItem(at: pdfURL) }
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 100, height: 100))
+        try renderer.pdfData { ctx in
+            ctx.beginPage()
+        }.write(to: pdfURL)
+
+        pdf.load(fileId: 0, localFilePath: pdfURL.path)
+        XCTAssertNotNil(pdf.document)
+        XCTAssertEqual(pdf.totalPages, 1)
+
+        // Switching to a remote PDF must clear the old document immediately.
+        pdf.load(fileId: 9003)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertNil(pdf.document)
+        XCTAssertEqual(pdf.totalPages, 0)
+        XCTAssertEqual(pdf.resolvedPath, "")
+
+        // A stale update for another fileId must not populate the new PDF.
+        pdf.handleFileUpdate([
+            "id": 9999,
+            "size": 100,
+            "local": ["path": pdfURL.path, "downloaded_size": 100, "is_downloading_completed": true]
+        ], sessionId: UUID(), fileId: 9999)
+        XCTAssertNil(pdf.document)
+        pdf.cancel()
+    }
+
+    @MainActor
+    func testDownloadLoadRejectsZeroByteTruncatedFile() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dl_zero_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let emptyFile = tempDir.appendingPathComponent("truncated.mp4")
+        try Data().write(to: emptyFile)
+
+        let truncatedRecord: [String: Any] = [
+            "lectures": [[
+                "fileId": "1:1:777",
+                "name": "Truncated Lecture",
+                "localPath": emptyFile.path,
+                "downloadId": 777,
+                "downloadedAt": 1700000000000
+            ]],
+            "pdfs": []
+        ]
+        let metaData = try JSONSerialization.data(withJSONObject: truncatedRecord)
+        try metaData.write(to: tempDir.appendingPathComponent("downloads.json"))
+
+        let mock = MockTDLibClient()
+        let coordinator = TelegramTdLibGuard(client: mock)
+        let store = DownloadStore(baseDirectory: tempDir, client: mock, coordinator: coordinator, isClientReady: { false }, observeUpdates: false)
+        XCTAssertTrue(store.downloadedLectures.isEmpty)
+        XCTAssertNil(store.localLecturePath(for: "1:1:777"))
     }
 }

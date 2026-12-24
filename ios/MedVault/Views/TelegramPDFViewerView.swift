@@ -29,6 +29,11 @@ final class PDFTransferController: ObservableObject {
 
     func load(fileId: Int, localFilePath: String? = nil) {
         cancel()
+        self.document = nil
+        self.resolvedPath = ""
+        self.totalPages = 0
+        self.progress = 0
+        self.errorMessage = nil
 
         if let localFilePath,
            FileManager.default.fileExists(atPath: localFilePath),
@@ -37,7 +42,6 @@ final class PDFTransferController: ObservableObject {
             self.document = doc
             self.totalPages = doc.pageCount
             self.progress = 1
-            self.errorMessage = nil
             return
         }
 
@@ -55,18 +59,25 @@ final class PDFTransferController: ObservableObject {
         let sessionId = UUID()
         self.activeSessionId = sessionId
         self.activeFileId = fileId
-        self.errorMessage = nil
-        self.progress = 0
 
         let ticket = coordinator.registerConsumer(
             fileId: fileId,
             role: .pdf,
-            owner: "pdf-viewer-\(sessionId.uuidString.prefix(8))"
-        ) { [weak self] file in
-            Task { @MainActor [weak self] in
-                self?.handleFileUpdate(file, sessionId: sessionId, fileId: fileId)
+            owner: "pdf-viewer-\(sessionId.uuidString.prefix(8))",
+            onUpdate: { [weak self] file in
+                Task { @MainActor [weak self] in
+                    self?.handleFileUpdate(file, sessionId: sessionId, fileId: fileId)
+                }
+            },
+            onNeedsFullDownload: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self,
+                          self.activeSessionId == sessionId,
+                          let currentTicket = self.activeTicket else { return }
+                    self.dispatchDownload(ticket: currentTicket, sessionId: sessionId)
+                }
             }
-        }
+        )
         self.activeTicket = ticket
 
         coordinator.scheduleTransferOperation(ticket: ticket, client: client) { [weak self] activeTicket in
@@ -88,13 +99,16 @@ final class PDFTransferController: ObservableObject {
             return
         }
 
-        coordinator.markTransferDispatched(
-            fileId: ticket.fileId,
-            generation: ticket.generation,
+        // Single-dispatch guarantee: if another consumer already dispatched this file's transfer,
+        // share it and wait for coordinator-dispatched updateFile notifications instead of duplicating RPCs.
+        guard coordinator.claimDownloadDispatch(
+            ticket: ticket,
             offset: 0,
             limit: 0,
             priority: TelegramTdLibGuard.priorityPDF
-        )
+        ) else {
+            return
+        }
 
         let handle = client.sendRequest([
             "@type": "downloadFile",
@@ -135,7 +149,10 @@ final class PDFTransferController: ObservableObject {
     }
 
     func handleFileUpdate(_ file: [String: Any], sessionId: UUID, fileId: Int) {
-        guard activeSessionId == sessionId, activeFileId == fileId else { return }
+        guard activeSessionId == sessionId,
+              activeFileId == fileId,
+              let ticket = activeTicket,
+              ticket.fileId == fileId else { return }
 
         let size = max(
             (file["size"] as? NSNumber)?.doubleValue ?? 0,

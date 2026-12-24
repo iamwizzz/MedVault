@@ -74,6 +74,15 @@ final class TelegramTdLibGuard: ObservableObject {
         let owner: String
         let enqueuedAtMs: Int64
         let onUpdate: (([String: Any]) -> Void)?
+        let onNeedsFullDownload: (() -> Void)?
+    }
+
+    private struct ByteRange: Equatable {
+        let start: Int64
+        let end: Int64 // exclusive; Int64.max for full file
+        func covers(start reqStart: Int64, end reqEnd: Int64) -> Bool {
+            self.start <= reqStart && self.end >= reqEnd
+        }
     }
 
     private struct TransferRecord {
@@ -87,6 +96,9 @@ final class TelegramTdLibGuard: ObservableObject {
         var lastKnownDownloadedSize: Int64 = 0
         var lastKnownPath: String?
         var isDispatched: Bool = false
+        var activeFullDownloadDispatched: Bool = false
+        var dispatchedRanges: [ByteRange] = []
+        var activeDispatchedPriority: Int = 0
         var isCompleted: Bool = false
         var inFlightHandles: [UUID: TDLibRequestHandle] = [:]
     }
@@ -289,7 +301,8 @@ final class TelegramTdLibGuard: ObservableObject {
         fileId: Int,
         role: TDLibTransferRole,
         owner: String,
-        onUpdate: (([String: Any]) -> Void)? = nil
+        onUpdate: (([String: Any]) -> Void)? = nil,
+        onNeedsFullDownload: (() -> Void)? = nil
     ) -> TDLibConsumerTicket {
         lock.lock()
         let now = nowProviderMs()
@@ -311,7 +324,8 @@ final class TelegramTdLibGuard: ObservableObject {
             generation: record.generation,
             owner: owner,
             enqueuedAtMs: now,
-            onUpdate: onUpdate
+            onUpdate: onUpdate,
+            onNeedsFullDownload: onNeedsFullDownload
         )
         record.consumers[token] = consumer
         record.activePriority = record.consumers.values.map { $0.role.rawValue }.max() ?? role.rawValue
@@ -345,6 +359,9 @@ final class TelegramTdLibGuard: ObservableObject {
     /// Releases a consumer ticket. Sends `cancelDownloadFile` if and only if
     /// no valid consumers remain for that file, the transfer was dispatched,
     /// it has not completed, and `cancelIfUnused` is true.
+    /// If a partial-range consumer departs while a full-file consumer (PDF/download)
+    /// still remains, triggers the remaining consumer's `onNeedsFullDownload` callback
+    /// outside the lock so the transfer finishes seamlessly.
     /// Returns `true` if `cancelDownloadFile` was issued to the TDLib client.
     @discardableResult
     func releaseConsumer(
@@ -355,6 +372,7 @@ final class TelegramTdLibGuard: ObservableObject {
         var handlesToCancel: [TDLibRequestHandle] = []
         var shouldSendCancelDownload = false
         var shouldPump = false
+        var promoteCallback: (() -> Void)?
 
         lock.lock()
         // Drop any queued operation owned by this departed consumer.
@@ -399,6 +417,18 @@ final class TelegramTdLibGuard: ObservableObject {
             shouldPump = true
         } else {
             record.activePriority = record.consumers.values.map { $0.role.rawValue }.max() ?? 0
+            // If a stream holding only a partial range departs while a PDF/download still needs
+            // the full file, reset range-only state so the remaining full-file consumer can continue.
+            if removed.role == .stream && !roleStillPresent && !record.activeFullDownloadDispatched && !record.isCompleted {
+                if let candidate = record.consumers.values
+                    .filter({ $0.role == .pdf || $0.role == .download })
+                    .sorted(by: { $0.role > $1.role })
+                    .first {
+                    record.isDispatched = false
+                    record.dispatchedRanges.removeAll()
+                    promoteCallback = candidate.onNeedsFullDownload
+                }
+            }
             transfers[ticket.fileId] = record
         }
         lock.unlock()
@@ -416,10 +446,75 @@ final class TelegramTdLibGuard: ObservableObject {
             ], timeoutSeconds: 8) { _ in }
         }
 
+        if let promoteCallback {
+            promoteCallback()
+        }
+
         if shouldPump {
             pumpScheduledOperations()
         }
         return shouldSendCancelDownload
+    }
+
+    /// Atomically claims the right to send an underlying TDLib `downloadFile` RPC.
+    /// Guarantees that while a transfer is active for `fileId`, multiple shared
+    /// consumers (stream, PDF, download, thumbnail) produce at most ONE active
+    /// `downloadFile` dispatch, while allowing a foreground stream to advance to
+    /// new uncovered sparse byte ranges when no full-file download is active.
+    func claimDownloadDispatch(
+        ticket: TDLibConsumerTicket,
+        offset: Int64 = 0,
+        limit: Int64 = 0,
+        priority: Int? = nil
+    ) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+
+        guard !isFloodWaitingUnsafe(),
+              var record = transfers[ticket.fileId],
+              record.generation == ticket.generation,
+              record.consumers[ticket.token] != nil,
+              !record.isCompleted else {
+            return false
+        }
+
+        let isFullFile = (offset == 0 && limit == 0)
+        let reqStart = max(0, offset)
+        let reqEnd: Int64 = (limit <= 0) ? Int64.max : (reqStart + limit)
+
+        // If a full-file download is already dispatched, never send a duplicate.
+        if record.activeFullDownloadDispatched {
+            return false
+        }
+
+        if record.isDispatched {
+            // Non-stream consumers share the already-active transfer instead of duplicating RPCs.
+            if ticket.role != .stream {
+                return false
+            }
+            // Stream consumers suppress duplicate/covered sparse range windows.
+            if record.dispatchedRanges.contains(where: { $0.covers(start: reqStart, end: reqEnd) }) {
+                return false
+            }
+        }
+
+        record.isDispatched = true
+        record.activeOffset = reqStart
+        record.activeLimit = max(0, limit)
+        if isFullFile {
+            record.activeFullDownloadDispatched = true
+            record.dispatchedRanges = [ByteRange(start: 0, end: Int64.max)]
+        } else {
+            record.dispatchedRanges.append(ByteRange(start: reqStart, end: reqEnd))
+            if record.dispatchedRanges.count > 64 {
+                record.dispatchedRanges.removeFirst(record.dispatchedRanges.count - 64)
+            }
+        }
+        let effPriority = priority ?? ticket.role.rawValue
+        record.activeDispatchedPriority = max(record.activeDispatchedPriority, effPriority)
+        record.activePriority = max(record.activePriority, effPriority)
+        transfers[ticket.fileId] = record
+        return true
     }
 
     func markTransferDispatched(
@@ -434,11 +529,24 @@ final class TelegramTdLibGuard: ObservableObject {
             lock.unlock()
             return
         }
+        let isFullFile = (offset == 0 && limit == 0)
+        let reqStart = max(0, offset)
+        let reqEnd: Int64 = (limit <= 0) ? Int64.max : (reqStart + limit)
         record.isDispatched = true
-        record.activeOffset = offset
-        record.activeLimit = limit
+        record.activeOffset = reqStart
+        record.activeLimit = max(0, limit)
+        if isFullFile {
+            record.activeFullDownloadDispatched = true
+            record.dispatchedRanges = [ByteRange(start: 0, end: Int64.max)]
+        } else {
+            record.dispatchedRanges.append(ByteRange(start: reqStart, end: reqEnd))
+            if record.dispatchedRanges.count > 64 {
+                record.dispatchedRanges.removeFirst(record.dispatchedRanges.count - 64)
+            }
+        }
         if let priority, priority > record.activePriority {
             record.activePriority = priority
+            record.activeDispatchedPriority = max(record.activeDispatchedPriority, priority)
         }
         transfers[fileId] = record
         lock.unlock()
@@ -654,7 +762,11 @@ final class TelegramTdLibGuard: ObservableObject {
 
         var shouldPump = false
         lock.lock()
-        if let record = transfers[fileId], record.generation == generation {
+        if var record = transfers[fileId], record.generation == generation {
+            record.isDispatched = false
+            record.activeFullDownloadDispatched = false
+            record.dispatchedRanges.removeAll()
+            transfers[fileId] = record
             releaseAllSlotsForFileUnsafe(fileId: fileId)
             shouldPump = true
         }
@@ -742,13 +854,15 @@ final class TelegramTdLibGuard: ObservableObject {
                     _ = self.releaseConsumer(activeTicket, cancelIfUnused: false, client: activeClient)
                     return
                 }
-                self.markTransferDispatched(
-                    fileId: activeTicket.fileId,
-                    generation: activeTicket.generation,
+                guard self.claimDownloadDispatch(
+                    ticket: activeTicket,
                     offset: 0,
                     limit: 0,
                     priority: Self.priorityThumbnail
-                )
+                ) else {
+                    _ = self.releaseConsumer(activeTicket, cancelIfUnused: false, client: activeClient)
+                    return
+                }
                 let handle = activeClient.sendRequest([
                     "@type": "downloadFile",
                     "file_id": activeTicket.fileId,

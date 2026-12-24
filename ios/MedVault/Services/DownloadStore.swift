@@ -561,9 +561,14 @@ final class DownloadStore: ObservableObject {
             mimeType: lecture.mimeType,
             durationSeconds: lecture.durationSeconds
         )
+        let prevLectures = downloadedLectures
         downloadedLectures.removeAll { $0.fileId == lecture.stableId }
         downloadedLectures.insert(record, at: 0)
-        save()
+        guard save() else {
+            downloadedLectures = prevLectures
+            markFailed(stableId: lecture.stableId, expectedGeneration: expectedGeneration, message: lastPersistenceError ?? "Failed to save offline index.")
+            return
+        }
 
         transferGenerations.removeValue(forKey: lecture.stableId)
         inflightHandles.removeValue(forKey: lecture.stableId)
@@ -613,9 +618,14 @@ final class DownloadStore: ObservableObject {
             downloadedAt: Int64(Date().timeIntervalSince1970 * 1000),
             subjectName: pdf.subjectName
         )
+        let prevPDFs = downloadedPDFs
         downloadedPDFs.removeAll { $0.stableId == pdf.stableId }
         downloadedPDFs.insert(record, at: 0)
-        save()
+        guard save() else {
+            downloadedPDFs = prevPDFs
+            markFailed(stableId: pdf.stableId, expectedGeneration: expectedGeneration, message: lastPersistenceError ?? "Failed to save offline index.")
+            return
+        }
 
         transferGenerations.removeValue(forKey: pdf.stableId)
         inflightHandles.removeValue(forKey: pdf.stableId)
@@ -682,21 +692,28 @@ final class DownloadStore: ObservableObject {
         do {
             let data = try Data(contentsOf: metadataURL)
             let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
-            downloadedLectures = snapshot.lectures.filter { FileManager.default.fileExists(atPath: $0.localPath) }
-            downloadedPDFs = snapshot.pdfs.filter { FileManager.default.fileExists(atPath: $0.localPath) }
+            downloadedLectures = snapshot.lectures.filter {
+                FileManager.default.fileExists(atPath: $0.localPath) && fileSize(at: $0.localPath) > 0
+            }
+            downloadedPDFs = snapshot.pdfs.filter {
+                FileManager.default.fileExists(atPath: $0.localPath) && fileSize(at: $0.localPath) > 0
+            }
         } catch {
             lastPersistenceError = "Failed to load offline index: \(error.localizedDescription)"
         }
     }
 
-    private func save() {
+    @discardableResult
+    private func save() -> Bool {
         let snapshot = Snapshot(lectures: downloadedLectures, pdfs: downloadedPDFs)
         do {
             let data = try JSONEncoder().encode(snapshot)
             try data.write(to: metadataURL, options: .atomic)
             lastPersistenceError = nil
+            return true
         } catch {
             lastPersistenceError = "Failed to save offline index: \(error.localizedDescription)"
+            return false
         }
     }
 

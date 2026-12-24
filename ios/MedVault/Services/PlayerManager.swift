@@ -545,7 +545,9 @@ final class PlayerManager: ObservableObject {
             let typeRaw = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue
             let optionsRaw = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? NSNumber)?.uintValue ?? 0
             Task { @MainActor [weak self] in
-                guard let self, let typeRaw,
+                guard let self,
+                      self.playbackGeneration == expectedGen,
+                      let typeRaw,
                       let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
                 if type == .began {
                     self.player?.pause()
@@ -571,7 +573,9 @@ final class PlayerManager: ObservableObject {
         ) { [weak self] note in
             let reasonRaw = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue
             Task { @MainActor [weak self] in
-                guard let self, let reasonRaw,
+                guard let self,
+                      self.playbackGeneration == expectedGen,
+                      let reasonRaw,
                       let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw),
                       reason == .oldDeviceUnavailable else { return }
                 self.pause()

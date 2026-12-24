@@ -240,6 +240,10 @@ final class TelegramAuthManager: ObservableObject, TDLibClientProtocol {
 
             switch self.internalState {
             case .starting, .waitingForPhone, .waitingForCode, .waitingForPassword:
+                if self.pendingRequests.count >= 64 {
+                    let dropped = self.pendingRequests.removeFirst()
+                    dropped.completion(["@type": "error", "code": 503, "message": "Too many pending requests while connecting."])
+                }
                 self.pendingRequests.append((requestId, request, timeoutSeconds, completion))
             case .failed(let message):
                 completion(["@type": "error", "code": 503, "message": message])
