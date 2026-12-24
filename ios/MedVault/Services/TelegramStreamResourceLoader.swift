@@ -925,12 +925,16 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
                 let alreadyDone = resumed
                 stateLock.unlock()
                 if let handle {
-                    if alreadyDone {
-                        // Do not retain a completed handle.
-                    } else if Task.isCancelled {
+                    let shouldCancel = self.withLock { () -> Bool in
+                        if alreadyDone { return false }
+                        if Task.isCancelled || self.isCancelledAll || self.finishedRequests.contains(requestKey) {
+                            return true
+                        }
+                        self.activeHandles[requestKey] = handle
+                        return false
+                    }
+                    if shouldCancel {
                         handle.cancel()
-                    } else {
-                        self.withLock { self.activeHandles[requestKey] = handle }
                     }
                 }
             }
