@@ -136,6 +136,50 @@ object TelegramPdfStore {
     private fun directory(context: Context, edition: MedVaultEdition, topicId: Int): File =
         File(context.filesDir, "study-pdfs/${edition.name.lowercase()}/$topicId").apply { mkdirs() }
 
+    private const val TITLE_PREFS = "medvault_pdf_titles"
+
+    fun saveTitle(context: Context, file: File, title: String) {
+        val clean = title.trim()
+        if (clean.isBlank()) return
+        context.applicationContext.getSharedPreferences(TITLE_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(file.absolutePath, clean)
+            .putString("name:${file.name}", clean)
+            .apply()
+    }
+
+    fun displayTitle(context: Context, file: File): String {
+        val prefs = context.applicationContext.getSharedPreferences(TITLE_PREFS, Context.MODE_PRIVATE)
+        prefs.getString(file.absolutePath, null)?.takeIf { it.isNotBlank() }?.let { return it }
+        prefs.getString("name:${file.name}", null)?.takeIf { it.isNotBlank() }?.let { return it }
+        val base = file.nameWithoutExtension
+        // Strip leading timestamp prefix from locally imported PDFs (e.g. 1766530000000_Anatomy.pdf)
+        val withoutImportTs = base.replace(Regex("^\\d{12,14}_"), "")
+        if (!withoutImportTs.matches(Regex("^\\d+$"))) return withoutImportTs
+        // Fallback: search cached PDF metadata JSONs on disk by messageId
+        val msgId = withoutImportTs.toLongOrNull() ?: return base
+        val metaDir = File(context.applicationContext.filesDir, "library_meta")
+        if (metaDir.isDirectory) {
+            metaDir.listFiles()?.forEach { jsonFile ->
+                if (jsonFile.name.startsWith("pdfs_") && jsonFile.name.endsWith(".json")) {
+                    val found = runCatching {
+                        val arr = org.json.JSONArray(jsonFile.readText())
+                        (0 until arr.length()).asSequence()
+                            .mapNotNull { arr.optJSONObject(it) }
+                            .firstOrNull { it.optLong("messageId", -1L) == msgId }
+                            ?.optString("title", "")
+                            ?.takeIf { it.isNotBlank() }
+                    }.getOrNull()
+                    if (found != null) {
+                        saveTitle(context, file, found)
+                        return found
+                    }
+                }
+            }
+        }
+        return "Study PDF #$base"
+    }
+
     fun localFile(context: Context, edition: MedVaultEdition, document: TelegramPdfDocument): File =
         File(directory(context, edition, document.topicId), "${document.messageId}.pdf")
 
@@ -199,6 +243,7 @@ object TelegramPdfStore {
                     target.parentFile?.mkdirs()
                     source.inputStream().use { input -> FileOutputStream(target).use { output -> input.copyTo(output) } }
                     if (target.length() == 0L) throw IllegalStateException("Downloaded PDF is empty.")
+                    saveTitle(context, target, document.title)
                     finish(Result.success(target))
                 } catch (error: Exception) {
                     target.delete()
@@ -394,7 +439,8 @@ fun TelegramDocumentLibraryScreen(
     onConnectAccount: () -> Unit,
     activeEdition: MedVaultEdition,
     onOpenPractice: () -> Unit = {},
-    state: TelegramDocumentLibraryState
+    state: TelegramDocumentLibraryState,
+    onOpenSlideNotes: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var authState by state.authState
@@ -532,12 +578,29 @@ fun TelegramDocumentLibraryScreen(
         loadTopicAt(0)
     }
 
-    BackHandler(enabled = selectedTopic != null) { selectedTopic = null; documents = emptyList(); documentSearch = "" }
+    val isTabletMasterDetail = LocalConfiguration.current.screenWidthDp >= 840 && topics.isNotEmpty() && documentSearch.isBlank()
+    BackHandler(enabled = (selectedTopic != null && !isTabletMasterDetail) || documentSearch.isNotBlank()) {
+        if (documentSearch.isNotBlank()) {
+            documentSearch = ""
+        } else if (selectedTopic != null && !isTabletMasterDetail) {
+            selectedTopic = null
+            documents = emptyList()
+            documentSearch = ""
+        }
+    }
 
     Column(Modifier.fillMaxSize().ambientObsidianCanvas().windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout)).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { if (selectedTopic != null) { selectedTopic = null; documents = emptyList(); documentSearch = "" } else onBack() }) {
+            IconButton(onClick = {
+                if (selectedTopic != null && !isTabletMasterDetail) {
+                    selectedTopic = null
+                    documents = emptyList()
+                    documentSearch = ""
+                } else {
+                    onBack()
+                }
+            }) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = MedVaultIOS.textPrimary)
             }
             Text(if (edition == MedVaultEdition.QBANK) "QBank Vault" else "Notes Vault",
@@ -580,6 +643,8 @@ fun TelegramDocumentLibraryScreen(
             }
             if (edition == MedVaultEdition.QBANK) {
                 TextButton(onClick = onOpenPractice) { Text("Practice", color = MedVaultIOS.accentPrimary, fontWeight = FontWeight.SemiBold) }
+            } else if (edition == MedVaultEdition.NOTES) {
+                TextButton(onClick = onOpenSlideNotes) { Text("Slide Notes", color = MedVaultIOS.accentPrimary, fontWeight = FontWeight.SemiBold) }
             }
         }
 
@@ -685,7 +750,6 @@ fun TelegramDocumentLibraryScreen(
                 }
             }
         }
-        val isTabletMasterDetail = LocalConfiguration.current.screenWidthDp >= 840 && topics.isNotEmpty() && documentSearch.isBlank()
         LaunchedEffect(isTabletMasterDetail, topics) {
             if (isTabletMasterDetail && selectedTopic == null) {
                 topics.firstOrNull()?.let(openPdfTopic)
@@ -817,7 +881,10 @@ fun TelegramDocumentLibraryScreen(
                     Card(
                         modifier = Modifier.animateItem().fillMaxWidth().liquidGlassCard(18.dp)
                             .iosPressable(scaleDown = 0.99f) {
-                                if (local.isFile) onOpenPdf(local, document.title) else downloadDocument(true)
+                                if (local.isFile) {
+                                    TelegramPdfStore.saveTitle(context, local, document.title)
+                                    onOpenPdf(local, document.title)
+                                } else downloadDocument(true)
                             },
                         colors = CardDefaults.cardColors(containerColor = Color.Transparent),
                         shape = RoundedCornerShape(18.dp), border = null

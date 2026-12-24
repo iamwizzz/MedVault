@@ -236,13 +236,12 @@ class MainActivity : ComponentActivity() {
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).apply {
-            val hideTypes = if (fullscreen && resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
-                WindowInsetsCompat.Type.systemBars()
-            } else {
-                WindowInsetsCompat.Type.statusBars()
-            }
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            hide(hideTypes)
+            if (fullscreen) {
+                hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                show(WindowInsetsCompat.Type.systemBars())
+            }
         }
     }
 
@@ -463,6 +462,7 @@ class MainActivity : ComponentActivity() {
                         reopenTelegramHistoryRecord(record)
                     },
                     onLocalImportChanged = { downloadedLectures = DownloadStore.getAll(this@MainActivity) },
+                    onOpenSlideNotes = { screen = "lecture_notes" },
                     onSettings = { screen = "settings" },
                     onGoogleSettings = { screen = "google_settings" },
                     onTelegramSettings = { screen = "telegram_settings" },
@@ -2214,7 +2214,8 @@ private fun MedVaultRoot(
     onOpenPdfExternal: (File, String) -> Unit = { _, _ -> },
     onMarkTelegramComplete: (TelegramLecture, Boolean) -> Unit = { _, _ -> },
     onOpenLectureAt: (WatchRecord, Long?) -> Unit = { rec, _ -> onHistoryFile(rec) },
-    onLocalImportChanged: () -> Unit = {}
+    onLocalImportChanged: () -> Unit = {},
+    onOpenSlideNotes: () -> Unit = {}
 ) {
     val telegramLibraryState = remember { TelegramLibraryScreenState() }
     val reducedMotion = rememberReducedMotion()
@@ -2347,7 +2348,8 @@ private fun MedVaultRoot(
                         watchRecords = history)
                     "telegram_setup" -> TelegramStudySourcesSettingsScreen(onBack = onHome, onConnectAccount = onOpenTelegram)
                     "qbank" -> TelegramDocumentLibraryScreen(MedVaultEdition.QBANK, onHome, onOpenPdf, onOpenStudySources, onOpenTelegram, activeEdition = activeEdition, onOpenPractice = onOpenPractice, state = qbankLibraryState)
-                    "notes" -> TelegramDocumentLibraryScreen(MedVaultEdition.NOTES, onHome, onOpenPdf, onOpenStudySources, onOpenTelegram, activeEdition = MedVaultEdition.NOTES, state = notesLibraryState)
+                    "notes" -> TelegramDocumentLibraryScreen(MedVaultEdition.NOTES, onHome, onOpenPdf, onOpenStudySources, onOpenTelegram, activeEdition = MedVaultEdition.NOTES, state = notesLibraryState, onOpenSlideNotes = onOpenSlideNotes)
+                    "lecture_notes" -> LectureImageNotesGalleryScreen(onBack = onHome)
                     "rapid_revision" -> TelegramLibraryScreen(onBack = onHome, onConnect = onOpenTelegram,
                         onPlayLecture = onPlayTelegramLecture, onDownloadLecture = onDownloadTelegramLecture,
                         downloadedLectures = downloadedLectures, downloadWorkItems = downloadWorkItems,
@@ -3052,19 +3054,24 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
             }
         }
     }
+    val isTabletWide = LocalConfiguration.current.screenWidthDp >= 840 && !setupMode && topics.isNotEmpty() && topicSearch.isBlank()
     val backProgress = remember { Animatable(0f) }
-    PredictiveBackHandler(enabled = true) { progress ->
+    PredictiveBackHandler(enabled = (topic != null && !isTabletWide) || topicSearch.isNotBlank()) { progress ->
         try {
             progress.collect { event -> backProgress.snapTo(event.progress) }
-            if (topic != null) {
-                state.cancelTopicRequest()
-                topic = null
-                messages = emptyList()
-                busy = false
-                topicSearch = ""
-            } else {
-                state.cancelTopicRequest()
-                onBack()
+            when {
+                topicSearch.isNotBlank() -> topicSearch = ""
+                topic != null && !isTabletWide -> {
+                    state.cancelTopicRequest()
+                    topic = null
+                    messages = emptyList()
+                    busy = false
+                    topicSearch = ""
+                }
+                else -> {
+                    state.cancelTopicRequest()
+                    onBack()
+                }
             }
             backProgress.animateTo(0f, spring(dampingRatio = 0.88f, stiffness = 520f))
         } catch (cancelled: CancellationException) {
@@ -3152,18 +3159,22 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                 alpha = 1f - 0.08f * progress
             }
             .ambientObsidianCanvas()
-            .padding(horizontal = 16.dp, vertical = 16.dp),
+            .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = {
-                if (topic != null) {
+                if (topic != null && !isTabletWide) {
                     state.cancelTopicRequest()
                     topic = null
                     messages = emptyList()
                     busy = false
                     topicSearch = ""
-                } else onBack()
+                } else {
+                    state.cancelTopicRequest()
+                    onBack()
+                }
             }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = MedVaultIOS.textPrimary) }
             Text(topic?.name ?: "Video Library", Modifier.weight(1f), color = Color.White,
                 fontSize = 25.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -4758,6 +4769,9 @@ private fun VideoScreen(
     var hudSeq by remember { mutableIntStateOf(0) }
     var seekSeq by remember { mutableIntStateOf(0) }
     val hapticView = LocalView.current
+    val toast = LocalLiquidToast.current
+    var activePlayerView by remember { mutableStateOf<PlayerView?>(null) }
+    var captureRevision by remember(lecture?.stableId) { mutableIntStateOf(0) }
     val configuration = LocalConfiguration.current
     val isTabletDevice = configuration.smallestScreenWidthDp >= 600
     val isTabletLandscape = !fullscreen && !pipMode && configuration.screenWidthDp >= 840 && lecture != null
@@ -4884,12 +4898,14 @@ private fun VideoScreen(
                         keepScreenOn = playing
                         setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
                         setShutterBackgroundColor(android.graphics.Color.BLACK)
+                        activePlayerView = this
                     }
                 },
                 update = { view ->
                     view.player = player
                     view.useController = false
                     view.keepScreenOn = playing
+                    activePlayerView = view
                 },
                 modifier = Modifier.fillMaxSize()
             )
@@ -5144,6 +5160,36 @@ private fun VideoScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (lecture != null) {
+                            Surface(
+                                Modifier.size(36.dp).iosPressable(scaleDown = 0.90f, hapticTick = true) {
+                                    val tsMs = player.currentPosition.coerceAtLeast(0L)
+                                    LectureImageNotesStore.captureFromPlayerView(
+                                        context = context,
+                                        playerView = activePlayerView,
+                                        lectureStableId = lecture.stableId,
+                                        lectureTitle = lecture.title,
+                                        subjectName = lecture.subjectName,
+                                        timestampMs = tsMs
+                                    ) { result ->
+                                        result.onSuccess {
+                                            captureRevision++
+                                            MedVaultHaptics.perform(hapticView, MedVaultHaptics.Kind.SUCCESS)
+                                            toast.show("Saved slide note at ${formatNoteTimestamp(tsMs)}", LiquidToastKind.SUCCESS)
+                                        }.onFailure { err ->
+                                            MedVaultHaptics.perform(hapticView, MedVaultHaptics.Kind.WARNING)
+                                            toast.show(err.message ?: "Could not capture slide", LiquidToastKind.WARNING)
+                                        }
+                                    }
+                                },
+                                shape = CircleShape, color = Color.White.copy(alpha = 0.14f),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.20f))
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.PhotoCamera, "Capture slide as note", tint = Color(0xFF78AFFF), modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
                         if (fullscreen) {
                             Surface(
                                 Modifier.size(36.dp).iosPressable(scaleDown = 0.90f, hapticTick = true) {
@@ -5308,7 +5354,7 @@ private fun VideoScreen(
         }
     }
 
-    if (isTabletLandscape && lecture != null) {
+    if (isTabletLandscape) {
         Row(Modifier.fillMaxSize().background(AppBg)) {
             Column(
                 Modifier.weight(if (splitPdfPair != null) 0.54f else 0.62f).fillMaxHeight().background(Color.Black),
@@ -5327,7 +5373,7 @@ private fun VideoScreen(
                         onOpenFull = { f, t -> splitPdfPair = null; onOpenPdf(f, t) },
                         modifier = Modifier.fillMaxSize()
                     )
-                } else {
+                } else if (lecture != null) {
                     TelegramLectureWorkspace(
                         lecture = lecture,
                         player = player,
@@ -5339,12 +5385,13 @@ private fun VideoScreen(
                         activeDownloads = activeDownloads,
                         downloadedLectures = downloadedLectures,
                         onMarkComplete = onMarkComplete,
-                        onOpenPdf = openPdfSmart
+                        onOpenPdf = openPdfSmart,
+                        captureRevision = captureRevision
                     )
                 }
             }
         }
-    } else if (isTabletPortrait && lecture != null) {
+    } else if (isTabletPortrait) {
         Column(
             Modifier.fillMaxSize().background(AppBg)
         ) {

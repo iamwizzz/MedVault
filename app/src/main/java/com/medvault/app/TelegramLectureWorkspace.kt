@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -152,7 +153,8 @@ internal fun TelegramLectureWorkspace(
     activeDownloads: List<ActiveDownload> = emptyList(),
     downloadedLectures: List<DownloadedLecture> = emptyList(),
     onMarkComplete: (TelegramLecture, Boolean) -> Unit = { _, _ -> },
-    onOpenPdf: (File, String) -> Unit = { _, _ -> }
+    onOpenPdf: (File, String) -> Unit = { _, _ -> },
+    captureRevision: Int = 0
 ) {
     val context = LocalContext.current
     val toast = LocalLiquidToast.current
@@ -576,7 +578,76 @@ internal fun TelegramLectureWorkspace(
                 }
             }
             2 -> {
+                var localCaptureVersion by remember { mutableIntStateOf(0) }
+                var activeImageNote by remember { mutableStateOf<LectureImageNote?>(null) }
+                val capturedNotes = remember(lecture.stableId, captureRevision, localCaptureVersion) {
+                    LectureImageNotesStore.forLecture(context, lecture.stableId)
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "CAPTURED SLIDE NOTES",
+                            color = MedVaultIOS.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.1.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (capturedNotes.isNotEmpty()) {
+                            Text("${capturedNotes.size} snaps", color = Color(0xFF78AFFF), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    if (capturedNotes.isEmpty()) {
+                        Text(
+                            "Tap the camera button on the video player to capture slides as image notes for this lecture.",
+                            color = MedVaultIOS.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    } else {
+                        androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            items(capturedNotes, key = { it.id }) { note ->
+                                Column(
+                                    Modifier.width(136.dp).clip(RoundedCornerShape(12.dp))
+                                        .background(Color(0xFF131C2E))
+                                        .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
+                                        .clickable { activeImageNote = note }
+                                ) {
+                                    Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
+                                        coil.compose.AsyncImage(
+                                            model = File(note.imagePath),
+                                            contentDescription = note.caption.ifBlank { "Slide note" },
+                                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        Surface(
+                                            modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp),
+                                            shape = RoundedCornerShape(5.dp),
+                                            color = Color(0xC8090D16)
+                                        ) {
+                                            Text(
+                                                formatNoteTimestamp(note.timestampMs),
+                                                color = Color.White,
+                                                fontSize = 9.sp,
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    if (note.caption.isNotBlank()) {
+                                        Text(
+                                            note.caption,
+                                            color = MedVaultIOS.textSecondary,
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(4.dp))
                     Text(
                         "PAIRED OFFLINE PDFs",
                         color = MedVaultIOS.textSecondary,
@@ -593,11 +664,12 @@ internal fun TelegramLectureWorkspace(
                         )
                     } else {
                         pairedPdfs.forEach { pdf ->
+                            val pdfTitle = remember(pdf.absolutePath) { TelegramPdfStore.displayTitle(context, pdf) }
                             Row(
                                 Modifier
                                     .fillMaxWidth()
                                     .liquidGlassCard(14.dp, Color(0xFFFF6B6B))
-                                    .iosPressable(scaleDown = 0.97f) { onOpenPdf(pdf, pdf.nameWithoutExtension) }
+                                    .iosPressable(scaleDown = 0.97f) { onOpenPdf(pdf, pdfTitle) }
                                     .padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(11.dp)
@@ -611,7 +683,7 @@ internal fun TelegramLectureWorkspace(
                                 }
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        pdf.nameWithoutExtension,
+                                        pdfTitle,
                                         color = Color.White,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold,
@@ -628,6 +700,23 @@ internal fun TelegramLectureWorkspace(
                             }
                         }
                     }
+                }
+                activeImageNote?.let { note ->
+                    LectureImageNoteViewerDialog(
+                        note = note,
+                        onDismiss = { activeImageNote = null },
+                        onSeekTo = { ms -> player.seekTo(ms) },
+                        onCaptionUpdated = { cap ->
+                            LectureImageNotesStore.updateCaption(context, note.id, cap)
+                            localCaptureVersion++
+                            activeImageNote = LectureImageNotesStore.forLecture(context, lecture.stableId).firstOrNull { it.id == note.id }
+                        },
+                        onDelete = {
+                            LectureImageNotesStore.delete(context, note)
+                            activeImageNote = null
+                            localCaptureVersion++
+                        }
+                    )
                 }
             }
             else -> {
