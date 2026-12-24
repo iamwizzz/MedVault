@@ -1,0 +1,47 @@
+name: MedVault
+options:
+  bundleIdPrefix: com.medvault
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+
+packages:
+  TDLibFramework:
+    url: https://github.com/Swiftgram/TDLibFramework.git
+    exactVersion: 1.8.71-96f502d3
+
+configFiles:
+  Debug: Secrets.xcconfig
+  Release: Secrets.xcconfig
+
+targets:
+  MedVault:
+    type: application
+    platform: iOS
+    sources:
+      - path: MedVault
+        excludes:
+          - Info.plist
+          - MedVault.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.medvault.app
+        PRODUCT_NAME: MedVault
+        MARKETING_VERSION: 1.0.0
+        CURRENT_PROJECT_VERSION: 1
+        SWIFT_VERSION: "5.9"
+        ARCHS: arm64
+        SUPPORTED_PLATFORMS: iphoneos
+        INFOPLIST_FILE: MedVault/Info.plist
+        CODE_SIGN_ENTITLEMENTS: MedVault/MedVault.entitlements
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+        ENABLE_BITCODE: "NO"
+    dependencies:
+      - package: TDLibFramework
+        product: TDLibFramework
+      - sdk: PDFKit.framework
+      - sdk: AVKit.framework
+      - sdk: AVFoundation.framework

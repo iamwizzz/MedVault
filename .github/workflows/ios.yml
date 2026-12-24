@@ -1,0 +1,73 @@
+name: Build MedVault iOS (Unsigned IPA)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["ios-fresh"]
+
+concurrency:
+  group: medvault-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          fi
+
+      - name: Write Secrets.xcconfig
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          cat > ios/Secrets.xcconfig <<EOF
+          TELEGRAM_API_ID = ${TELEGRAM_API_ID:-0}
+          TELEGRAM_API_HASH = ${TELEGRAM_API_HASH:-}
+          EOF
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec ios/project.yml
+
+      - name: Build unsigned iOS app (arm64)
+        run: |
+          xcodebuild \
+            -project ios/MedVault.xcodeproj \
+            -scheme MedVault \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath ios/DerivedData \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package MedVault-unsigned.ipa
+        run: |
+          set -euo pipefail
+          APP_PATH="ios/DerivedData/Build/Products/Release-iphoneos/MedVault.app"
+          test -d "$APP_PATH"
+          rm -rf build_ipa MedVault-unsigned.ipa
+          mkdir -p build_ipa/Payload
+          cp -R "$APP_PATH" build_ipa/Payload/MedVault.app
+          (cd build_ipa && zip -qry ../MedVault-unsigned.ipa Payload)
+          test -s MedVault-unsigned.ipa
+          ls -lh MedVault-unsigned.ipa
+
+      - name: Upload MedVault-unsigned.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MedVault-unsigned-ipa
+          path: MedVault-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
