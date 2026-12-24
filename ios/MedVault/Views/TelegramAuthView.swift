@@ -11,10 +11,10 @@ struct TelegramAuthView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Connect Telegram")
+                    Text("Connect Content Account")
                         .font(.title2.weight(.bold))
                         .foregroundStyle(MedVaultTheme.textPrimary)
-                    Text("Sign in with your Telegram account to stream lectures and access study notes.")
+                    Text("Sign in with your content account to stream lectures and access study notes.")
                         .font(.subheadline)
                         .foregroundStyle(MedVaultTheme.textSecondary)
                 }
@@ -42,7 +42,7 @@ struct TelegramAuthView: View {
         case .starting:
             HStack(spacing: 12) {
                 ProgressView()
-                Text("Starting TDLib client...")
+                Text("Connecting to library server...")
                     .foregroundStyle(MedVaultTheme.textSecondary)
             }
             .padding()
@@ -134,11 +134,11 @@ struct TelegramAuthView: View {
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
         case .ready(let userId):
-            Text("Signed in as user \(userId)")
+            Text("Signed in (Account #\(userId))")
                 .foregroundStyle(MedVaultTheme.accentGreen)
 
         case .closed:
-            Button("Connect Telegram") {
+            Button("Connect Account") {
                 authManager.startIfNeeded()
             }
             .buttonStyle(.borderedProminent)

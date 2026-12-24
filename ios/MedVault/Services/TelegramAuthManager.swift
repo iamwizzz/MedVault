@@ -82,7 +82,7 @@ final class TelegramAuthManager: ObservableObject {
         let apiHash = Self.loadTelegramAPIHash()
         guard apiId > 0, !apiHash.isEmpty else {
             stateLock.unlock()
-            publishState(.failed("Telegram API credentials are missing from this build."))
+            publishState(.failed("Content API credentials are missing from this build."))
             return
         }
 
@@ -117,7 +117,7 @@ final class TelegramAuthManager: ObservableObject {
     func submitCode(_ code: String) {
         let normalized = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else {
-            publishError("Enter the Telegram login code.")
+            publishError("Enter the login code.")
             return
         }
         publishError(nil)
@@ -129,7 +129,7 @@ final class TelegramAuthManager: ObservableObject {
 
     func submitPassword(_ password: String) {
         guard !password.isEmpty else {
-            publishError("Enter your Telegram two-step verification password.")
+            publishError("Enter your two-step verification password.")
             return
         }
         publishError(nil)
@@ -305,7 +305,7 @@ final class TelegramAuthManager: ObservableObject {
         sendWithCallback(clientId: activeClientId, payload: ["@type": "getMe"]) { [weak self] response in
             guard let self else { return }
             if (response["@type"] as? String) == "error" {
-                let message = response["message"] as? String ?? "Failed to verify Telegram user."
+                let message = response["message"] as? String ?? "Failed to verify account."
                 self.publishState(.failed(message))
                 return
             }
@@ -334,14 +334,14 @@ final class TelegramAuthManager: ObservableObject {
         stateLock.lock()
         guard let activeClientId = clientId else {
             stateLock.unlock()
-            publishState(.failed("Telegram client is not running."))
+            publishState(.failed("Library client is not running."))
             return
         }
         stateLock.unlock()
 
         sendWithCallback(clientId: activeClientId, payload: payload) { [weak self] response in
             if (response["@type"] as? String) == "error" {
-                let message = response["message"] as? String ?? "Telegram request failed."
+                let message = response["message"] as? String ?? "Account request failed."
                 self?.publishError(message)
             }
         }
@@ -351,14 +351,14 @@ final class TelegramAuthManager: ObservableObject {
         stateLock.lock()
         guard let activeClientId = clientId else {
             stateLock.unlock()
-            publishState(.failed("Telegram client is not running."))
+            publishState(.failed("Library client is not running."))
             return
         }
         stateLock.unlock()
 
         sendWithCallback(clientId: activeClientId, payload: payload) { [weak self] response in
             if (response["@type"] as? String) == "error" {
-                let message = response["message"] as? String ?? "Telegram request failed."
+                let message = response["message"] as? String ?? "Account request failed."
                 self?.publishState(.failed(message))
             }
         }

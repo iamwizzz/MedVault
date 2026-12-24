@@ -24,7 +24,7 @@ struct SpotlightSearchView: View {
                 id: "lec:\(lecture.stableId)",
                 kind: "Lecture",
                 title: lecture.displayTitle,
-                subtitle: lecture.subjectName.isEmpty ? "Telegram Lecture" : lecture.subjectName,
+                subtitle: lecture.subjectName.isEmpty ? "Lecture" : lecture.subjectName,
                 icon: "play.circle.fill"
             ) {
                 dismiss()

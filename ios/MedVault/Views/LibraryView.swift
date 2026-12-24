@@ -63,7 +63,7 @@ struct LibraryView: View {
                             .foregroundStyle(MedVaultTheme.textSecondary)
                     }
                     .task(id: bound.chatId) {
-                        await repository.loadTopics(for: bound.chatId)
+                        await repository.loadTopics(for: bound.chatId, isForum: bound.isForum)
                     }
                 } else {
                     ForEach(topics) { topic in
@@ -92,7 +92,7 @@ struct LibraryView: View {
             .scrollContentBackground(.hidden)
             .searchable(text: $searchText, prompt: "Search subjects")
             .refreshable {
-                await repository.loadTopics(for: bound.chatId)
+                await repository.loadTopics(for: bound.chatId, isForum: bound.isForum, forceRefresh: true)
             }
         } else {
             VStack(spacing: 14) {
@@ -101,7 +101,7 @@ struct LibraryView: View {
                     .foregroundStyle(MedVaultTheme.accentPrimary)
                 Text("No Source Bound for \(activeEdition.displayName)")
                     .font(.headline)
-                Text("Configure your Telegram forum sources in Settings → Library Sources.")
+                Text("Configure your library sources in Settings → Library Sources.")
                     .font(.subheadline)
                     .foregroundStyle(MedVaultTheme.textSecondary)
                     .multilineTextAlignment(.center)

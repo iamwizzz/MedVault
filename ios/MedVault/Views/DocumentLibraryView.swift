@@ -83,7 +83,7 @@ struct DocumentLibraryView: View {
                                 .foregroundStyle(MedVaultTheme.textSecondary)
                         }
                         .task(id: bound.chatId) {
-                            await repository.loadTopics(for: bound.chatId)
+                            await repository.loadTopics(for: bound.chatId, isForum: bound.isForum)
                         }
                     } else {
                         ForEach(topics) { topic in
@@ -103,7 +103,7 @@ struct DocumentLibraryView: View {
             .scrollContentBackground(.hidden)
             .searchable(text: $searchText, prompt: "Search subjects")
             .refreshable {
-                await repository.loadTopics(for: bound.chatId)
+                await repository.loadTopics(for: bound.chatId, isForum: bound.isForum, forceRefresh: true)
             }
         } else {
             List {
@@ -132,8 +132,8 @@ struct DocumentLibraryView: View {
                     }
                 }
 
-                Section("Telegram PDFs") {
-                    Text("No Telegram source bound for \(targetEdition.displayName). Bind one in Settings → Library Sources.")
+                Section("Study PDFs") {
+                    Text("No library source bound for \(targetEdition.displayName). Bind one in Settings → Library Sources.")
                         .font(.caption)
                         .foregroundStyle(MedVaultTheme.textSecondary)
                 }

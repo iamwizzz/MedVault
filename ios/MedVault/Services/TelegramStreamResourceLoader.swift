@@ -241,7 +241,7 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
             TelegramAuthManager.shared.sendRequest(request) { response in
                 if (response["@type"] as? String) == "error" {
                     let code = (response["code"] as? NSNumber)?.intValue ?? -1
-                    let msg = response["message"] as? String ?? "Telegram stream error"
+                    let msg = response["message"] as? String ?? "Stream error"
                     continuation.resume(throwing: TelegramLibraryError.tdlibError(code: code, message: msg))
                 } else {
                     continuation.resume(returning: response)

@@ -110,7 +110,7 @@ struct TelegramPDFViewerView: View {
                     ProgressView(value: progress > 0 ? progress : nil)
                         .frame(width: 200)
                         .tint(MedVaultTheme.accentPrimary)
-                    Text(progress > 0 ? "Downloading PDF (\(Int(progress * 100))%)..." : "Fetching PDF from Telegram...")
+                    Text(progress > 0 ? "Downloading PDF (\(Int(progress * 100))%)..." : "Fetching PDF...")
                         .font(.subheadline)
                         .foregroundStyle(MedVaultTheme.textSecondary)
                 }

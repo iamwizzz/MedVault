@@ -18,12 +18,12 @@ struct SettingsView: View {
                     .textInputAutocapitalization(.words)
             }
 
-            Section("Telegram Account") {
+            Section("Content Account") {
                 NavigationLink {
                     TelegramAuthView()
                 } label: {
                     HStack {
-                        Label("Content Account", systemImage: "paperplane.fill")
+                        Label("Content Account", systemImage: "person.crop.circle.fill")
                         Spacer()
                         Text(authManager.state.isReady ? "Connected" : "Sign In")
                             .font(.caption)
@@ -74,18 +74,18 @@ struct SettingsView: View {
             }
 
             Section("About MedVault") {
+                Text("MedVault is a personal medical learning library for lectures, question banks, tests and revision.")
+                    .font(.caption)
+                    .foregroundStyle(MedVaultTheme.textSecondary)
                 HStack {
                     Text("Version")
                     Spacer()
-                    Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0")
+                    Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")
                         .foregroundStyle(MedVaultTheme.textSecondary)
                 }
-                HStack {
-                    Text("TDLib")
-                    Spacer()
-                    Text("1.8.71")
-                        .foregroundStyle(MedVaultTheme.textSecondary)
-                }
+                Text("Developed by Aftab Khan")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(MedVaultTheme.accentPrimary)
             }
         }
         .scrollContentBackground(.hidden)
@@ -162,7 +162,7 @@ struct LibraryAccessLockView: View {
                         .foregroundStyle(MedVaultTheme.accentPrimary)
                     Text("Library Sources Locked")
                         .font(.title3.bold())
-                    Text("Enter the MedVault access password to configure Telegram forum sources.")
+                    Text("Enter the MedVault access password to configure library sources.")
                         .font(.subheadline)
                         .foregroundStyle(MedVaultTheme.textSecondary)
                         .multilineTextAlignment(.center)

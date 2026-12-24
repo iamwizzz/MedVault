@@ -356,7 +356,7 @@ private struct FeedHomeView: View {
                         .font(.title)
                         .foregroundStyle(MedVaultTheme.accentPrimary)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(authManager.state.isReady ? "Start Watching Lectures" : "Connect Telegram")
+                        Text(authManager.state.isReady ? "Start Watching Lectures" : "Connect Content Account")
                             .font(.headline)
                             .foregroundStyle(MedVaultTheme.textPrimary)
                         Text(authManager.state.isReady ? "Browse your configured edition in Lectures" : "Sign in to stream and download lectures")

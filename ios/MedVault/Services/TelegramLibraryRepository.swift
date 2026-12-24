@@ -7,7 +7,7 @@ enum TelegramLibraryError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .tdlibError(_, let message): return message
-        case .invalidResponse: return "Unexpected response from Telegram."
+        case .invalidResponse: return "Unexpected response from library server."
         }
     }
 }
@@ -26,16 +26,18 @@ final class TelegramLibraryRepository: ObservableObject {
     @Published private(set) var floodWaitUntilMs: Int64 = 0
     @Published var lastError: String?
 
-    private let authManager = TelegramAuthManager.shared
+    private let metaDir: URL
     private let persistenceURL: URL
 
     private init() {
         let baseURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         let dir = baseURL.appendingPathComponent("MedVault", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        self.metaDir = dir.appendingPathComponent("library_meta", isDirectory: true)
+        try? FileManager.default.createDirectory(at: metaDir, withIntermediateDirectories: true)
         self.persistenceURL = dir.appendingPathComponent("selected_sources.json")
         loadPersistedSelections()
+        warmDiskCache()
     }
 
     // MARK: - Edition Source Persistence
@@ -43,6 +45,7 @@ final class TelegramLibraryRepository: ObservableObject {
     func selectSource(_ source: TelegramSourceCandidate, for edition: MedVaultEdition) {
         selectedSourcesByEdition[edition] = source
         savePersistedSelections()
+        topicsByChat.removeValue(forKey: source.chatId)
     }
 
     func clearSource(for edition: MedVaultEdition) {
@@ -74,9 +77,7 @@ final class TelegramLibraryRepository: ObservableObject {
         }
     }
 
-    // MARK: - Chats & Forum Discovery
-
-    private var lastMetadataCallMs: Int64 = 0
+    // MARK: - Fast Concurrent Group Discovery
 
     func refreshSources() async {
         isLoadingSources = true
@@ -84,52 +85,35 @@ final class TelegramLibraryRepository: ObservableObject {
         defer { isLoadingSources = false }
 
         do {
-            // Ensure TDLib has loaded chats from Telegram servers on fresh sessions (404 means end of list).
-            _ = try? await sendTDLibGuarded([
-                "@type": "loadChats",
-                "chat_list": ["@type": "chatListMain"],
-                "limit": 100
-            ])
-
-            let chatsResp = try await sendTDLibGuarded([
+            let chatsResp = try await sendTDLibWithFloodGuard([
                 "@type": "getChats",
                 "chat_list": ["@type": "chatListMain"],
                 "limit": 100
             ])
             let chatIds = (chatsResp["chat_ids"] as? [NSNumber])?.map { $0.int64Value } ?? []
+            if chatIds.isEmpty {
+                sources = []
+                return
+            }
 
+            // Concurrent batched discovery (max 4 in flight) — matches fast Android discovery.
             var candidates: [TelegramSourceCandidate] = []
-            for chatId in chatIds {
-                guard let chat = try? await sendTDLibGuarded(["@type": "getChat", "chat_id": chatId]) else {
-                    continue
+            let batchSize = 4
+            for start in stride(from: 0, to: chatIds.count, by: batchSize) {
+                let slice = Array(chatIds[start..<min(start + batchSize, chatIds.count)])
+                let batchResults = await withTaskGroup(of: TelegramSourceCandidate?.self) { group in
+                    for chatId in slice {
+                        group.addTask { [weak self] in
+                            await self?.inspectChatCandidate(chatId: chatId)
+                        }
+                    }
+                    var found: [TelegramSourceCandidate] = []
+                    for await item in group {
+                        if let item { found.append(item) }
+                    }
+                    return found
                 }
-                let title = chat["title"] as? String ?? "Untitled"
-                guard let typeObj = chat["type"] as? [String: Any],
-                      let typeName = typeObj["@type"] as? String,
-                      typeName == "chatTypeSupergroup",
-                      let supergroupId = (typeObj["supergroup_id"] as? NSNumber)?.int64Value else {
-                    continue
-                }
-
-                let sg = try? await sendTDLibGuarded([
-                    "@type": "getSupergroup",
-                    "supergroup_id": supergroupId
-                ])
-                let isForum = sg?["is_forum"] as? Bool ?? false
-                let usernames = sg?["usernames"] as? [String: Any]
-                let username = (usernames?["editable_username"] as? String)
-                    ?? (sg?["username"] as? String)
-
-                if isForum {
-                    candidates.append(
-                        TelegramSourceCandidate(
-                            chatId: chatId,
-                            title: title,
-                            username: username,
-                            isForum: true
-                        )
-                    )
-                }
+                candidates.append(contentsOf: batchResults)
             }
 
             sources = candidates.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
@@ -138,63 +122,92 @@ final class TelegramLibraryRepository: ObservableObject {
         }
     }
 
-    private func sendTDLibGuarded(_ request: [String: Any]) async throws -> [String: Any] {
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        if floodWaitUntilMs > nowMs {
-            let waitSec = min(Int((floodWaitUntilMs - nowMs) / 1000) + 1, 30)
-            try await Task.sleep(nanoseconds: UInt64(waitSec) * 1_000_000_000)
+    private nonisolated func inspectChatCandidate(chatId: Int64) async -> TelegramSourceCandidate? {
+        guard let chat = try? await sendTDLib(["@type": "getChat", "chat_id": chatId]) else {
+            return nil
         }
-        let elapsed = Int64(Date().timeIntervalSince1970 * 1000) - lastMetadataCallMs
-        if elapsed < 180 {
-            try await Task.sleep(nanoseconds: UInt64(180 - elapsed) * 1_000_000)
+        let title = chat["title"] as? String ?? "Untitled"
+        guard let typeObj = chat["type"] as? [String: Any],
+              let typeName = typeObj["@type"] as? String else {
+            return nil
         }
-        lastMetadataCallMs = Int64(Date().timeIntervalSince1970 * 1000)
 
-        do {
-            return try await sendTDLib(request)
-        } catch let TelegramLibraryError.tdlibError(code, message) where code == 429 || message.uppercased().contains("FLOOD_WAIT") {
-            let digits = message.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
-            let waitSeconds = min(max(Int(digits) ?? 5, 1), 300)
-            floodWaitUntilMs = Int64(Date().timeIntervalSince1970 * 1000) + Int64(waitSeconds) * 1000
-            if waitSeconds <= 15 {
-                try await Task.sleep(nanoseconds: UInt64(waitSeconds) * 1_000_000_000)
-                return try await sendTDLib(request)
+        switch typeName {
+        case "chatTypeSupergroup":
+            let isChannel = typeObj["is_channel"] as? Bool ?? false
+            guard !isChannel,
+                  let supergroupId = (typeObj["supergroup_id"] as? NSNumber)?.int64Value,
+                  let sg = try? await sendTDLib(["@type": "getSupergroup", "supergroup_id": supergroupId]) else {
+                return nil
             }
-            throw TelegramLibraryError.tdlibError(code: code, message: "Telegram rate limit: wait \(waitSeconds)s")
+            let isForum = sg["is_forum"] as? Bool ?? false
+            let usernames = sg["usernames"] as? [String: Any]
+            let username = (usernames?["editable_username"] as? String) ?? (sg["username"] as? String)
+            return TelegramSourceCandidate(chatId: chatId, title: title, username: username, isForum: isForum)
+
+        case "chatTypeBasicGroup":
+            return TelegramSourceCandidate(chatId: chatId, title: title, username: nil, isForum: false)
+
+        default:
+            return nil
         }
     }
 
-    // MARK: - Forum Topics
+    // MARK: - Forum Topics (with non-forum General fallback & TDLib 1.8.71 forum_topic_id)
 
-    func loadTopics(for chatId: Int64) async {
+    func loadTopics(for chatId: Int64, isForum: Bool? = nil, forceRefresh: Bool = false) async {
         lastError = nil
+
+        let resolvedIsForum = isForum
+            ?? selectedSourcesByEdition.values.first(where: { $0.chatId == chatId })?.isForum
+            ?? true
+
+        if !resolvedIsForum {
+            let general = [TelegramForumTopic(chatId: chatId, topicId: 0, name: "General", isGeneral: true, isClosed: false)]
+            topicsByChat[chatId] = general
+            persistTopics(chatId: chatId, topics: general)
+            return
+        }
+
+        if !forceRefresh, let cached = readPersistedTopics(chatId: chatId), !cached.isEmpty {
+            topicsByChat[chatId] = cached
+            return
+        }
+
+        var collected: [Int: TelegramForumTopic] = [:]
+        var offsetDate = 0
+        var offsetMessageId: Int64 = 0
+        var offsetForumTopicId = 0
+
         do {
-            let response = try await sendTDLibGuarded([
-                "@type": "getForumTopics",
-                "chat_id": chatId,
-                "query": "",
-                "offset_date": 0,
-                "offset_message_id": 0,
-                "offset_message_thread_id": 0,
-                "limit": 100
-            ])
+            for _ in 0..<10 {
+                let response = try await sendTDLibWithFloodGuard([
+                    "@type": "getForumTopics",
+                    "chat_id": chatId,
+                    "query": "",
+                    "offset_date": offsetDate,
+                    "offset_message_id": offsetMessageId,
+                    "offset_forum_topic_id": offsetForumTopicId,
+                    "limit": 100
+                ])
 
-            let rawTopics = response["topics"] as? [[String: Any]] ?? []
-            var parsed: [TelegramForumTopic] = []
-            for item in rawTopics {
-                guard let info = item["info"] as? [String: Any],
-                      let topicId = (info["message_thread_id"] as? NSNumber)?.intValue else {
-                    continue
-                }
-                let name = info["name"] as? String ?? "Topic \(topicId)"
-                let isGeneral = info["is_general"] as? Bool ?? false
-                let isClosed = info["is_closed"] as? Bool ?? false
-                let lastMsg = item["last_message"] as? [String: Any]
-                let lastMsgId = (lastMsg?["id"] as? NSNumber)?.int64Value ?? 0
-                let lastMsgDate = (lastMsg?["date"] as? NSNumber)?.intValue ?? 0
+                let rawTopics = response["topics"] as? [[String: Any]] ?? []
+                if rawTopics.isEmpty { break }
 
-                parsed.append(
-                    TelegramForumTopic(
+                for item in rawTopics {
+                    guard let info = item["info"] as? [String: Any],
+                          let topicId = (info["forum_topic_id"] as? NSNumber)?.intValue
+                            ?? (info["message_thread_id"] as? NSNumber)?.intValue else {
+                        continue
+                    }
+                    let name = info["name"] as? String ?? "Topic \(topicId)"
+                    let isGeneral = info["is_general"] as? Bool ?? false
+                    let isClosed = info["is_closed"] as? Bool ?? false
+                    let lastMsg = item["last_message"] as? [String: Any]
+                    let lastMsgId = (lastMsg?["id"] as? NSNumber)?.int64Value ?? 0
+                    let lastMsgDate = (lastMsg?["date"] as? NSNumber)?.intValue ?? 0
+
+                    collected[topicId] = TelegramForumTopic(
                         chatId: chatId,
                         topicId: topicId,
                         name: name,
@@ -203,9 +216,28 @@ final class TelegramLibraryRepository: ObservableObject {
                         lastMessageId: lastMsgId,
                         lastMessageDate: lastMsgDate
                     )
-                )
+                }
+
+                if rawTopics.count < 100 { break }
+                if let last = rawTopics.last,
+                   let lastInfo = last["info"] as? [String: Any],
+                   let lastTopicId = (lastInfo["forum_topic_id"] as? NSNumber)?.intValue
+                    ?? (lastInfo["message_thread_id"] as? NSNumber)?.intValue,
+                   let lastMsg = last["last_message"] as? [String: Any] {
+                    offsetDate = (lastMsg["date"] as? NSNumber)?.intValue ?? 0
+                    offsetMessageId = (lastMsg["id"] as? NSNumber)?.int64Value ?? 0
+                    offsetForumTopicId = lastTopicId
+                } else {
+                    break
+                }
             }
-            topicsByChat[chatId] = parsed
+
+            let sorted = collected.values.sorted {
+                if $0.isGeneral != $1.isGeneral { return $0.isGeneral }
+                return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+            }
+            topicsByChat[chatId] = sorted
+            persistTopics(chatId: chatId, topics: sorted)
         } catch {
             lastError = error.localizedDescription
         }
@@ -213,25 +245,43 @@ final class TelegramLibraryRepository: ObservableObject {
 
     // MARK: - Topic History (Lectures & PDFs)
 
-    func loadTopicContent(chatId: Int64, topicId: Int, subjectName: String) async {
+    func loadTopicContent(chatId: Int64, topicId: Int, subjectName: String, forceRefresh: Bool = false) async {
         lastError = nil
         let key = "\(chatId):\(topicId)"
+
+        if !forceRefresh,
+           let cachedLecs = lecturesByTopic[key], !cachedLecs.isEmpty {
+            return
+        }
 
         var collectedLectures: [TelegramLecture] = []
         var collectedDocs: [TelegramStudyDocument] = []
         var fromMessageId: Int64 = 0
 
         do {
-            for _ in 0..<5 {
-                let response = try await sendTDLibGuarded([
-                    "@type": "getForumTopicHistory",
-                    "chat_id": chatId,
-                    "message_thread_id": topicId,
-                    "from_message_id": fromMessageId,
-                    "offset": 0,
-                    "limit": 50
-                ])
+            for page in 0..<15 {
+                let request: [String: Any]
+                if topicId == 0 {
+                    request = [
+                        "@type": "getChatHistory",
+                        "chat_id": chatId,
+                        "from_message_id": fromMessageId,
+                        "offset": 0,
+                        "limit": 100,
+                        "only_local": false
+                    ]
+                } else {
+                    request = [
+                        "@type": "getForumTopicHistory",
+                        "chat_id": chatId,
+                        "forum_topic_id": topicId,
+                        "from_message_id": fromMessageId,
+                        "offset": 0,
+                        "limit": 100
+                    ]
+                }
 
+                let response = try await sendTDLibWithFloodGuard(request)
                 let messages = response["messages"] as? [[String: Any]] ?? []
                 if messages.isEmpty { break }
 
@@ -248,10 +298,17 @@ final class TelegramLibraryRepository: ObservableObject {
                 } else {
                     break
                 }
+
+                if page > 0 {
+                    try? await Task.sleep(nanoseconds: 180_000_000)
+                }
             }
 
-            lecturesByTopic[key] = collectedLectures.reversed()
-            documentsByTopic[key] = collectedDocs.reversed()
+            let finalLectures = collectedLectures.reversed().map { $0 }
+            let finalDocs = collectedDocs.reversed().map { $0 }
+            lecturesByTopic[key] = finalLectures
+            documentsByTopic[key] = finalDocs
+            persistTopicContent(chatId: chatId, topicId: topicId, lectures: finalLectures, docs: finalDocs)
         } catch {
             lastError = error.localizedDescription
         }
@@ -310,6 +367,14 @@ final class TelegramLibraryRepository: ObservableObject {
             fileName = anim["file_name"] as? String ?? "lecture_\(messageId).mp4"
             mimeType = anim["mime_type"] as? String ?? "video/mp4"
             duration = (anim["duration"] as? NSNumber)?.intValue ?? 0
+
+        case "messageVideoNote":
+            guard let vn = content["video_note"] as? [String: Any],
+                  let file = vn["video"] as? [String: Any] else { return nil }
+            fileObj = file
+            fileName = "video_note_\(messageId).mp4"
+            mimeType = "video/mp4"
+            duration = (vn["duration"] as? NSNumber)?.intValue ?? 0
 
         default:
             return nil
@@ -385,6 +450,7 @@ final class TelegramLibraryRepository: ObservableObject {
             messageId: messageId,
             title: title,
             fileName: name,
+            caption: captionText,
             fileId: fileId,
             fileSizeBytes: fileSize,
             mimeType: mime.isEmpty ? "application/pdf" : mime,
@@ -394,12 +460,14 @@ final class TelegramLibraryRepository: ObservableObject {
     }
 
     private func hasVideoExtension(_ name: String) -> Bool {
-        let ext = (name.split(separator: "?").first.map(String.init) ?? name as String)
+        let ext = (name.split(separator: "?").first.map(String.init) ?? name)
             .split(separator: ".")
             .last?
             .lowercased() ?? ""
         return ["mp4", "m4v", "mov", "mkv", "webm", "avi", "mpeg", "mpg", "3gp"].contains(ext)
     }
+
+    // MARK: - Snapshots & Thumbnails
 
     func cachedLecturesSnapshot() -> [TelegramLecture] {
         lecturesByTopic.values.flatMap { $0 }
@@ -427,14 +495,91 @@ final class TelegramLibraryRepository: ObservableObject {
         }
     }
 
-    // MARK: - Async TDLib Bridge
+    // MARK: - Disk Metadata Cache
+
+    private func persistTopics(chatId: Int64, topics: [TelegramForumTopic]) {
+        let url = metaDir.appendingPathComponent("topics_\(chatId).json")
+        if let data = try? JSONEncoder().encode(topics) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    private func readPersistedTopics(chatId: Int64) -> [TelegramForumTopic]? {
+        let url = metaDir.appendingPathComponent("topics_\(chatId).json")
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let modDate = attrs[.modificationDate] as? Date,
+              Date().timeIntervalSince(modDate) < 6 * 3600,
+              let data = try? Data(contentsOf: url),
+              let topics = try? JSONDecoder().decode([TelegramForumTopic].self, from: data) else {
+            return nil
+        }
+        return topics
+    }
+
+    private func persistTopicContent(chatId: Int64, topicId: Int, lectures: [TelegramLecture], docs: [TelegramStudyDocument]) {
+        let lecURL = metaDir.appendingPathComponent("lectures_\(chatId)_\(topicId).json")
+        let docURL = metaDir.appendingPathComponent("pdfs_\(chatId)_\(topicId).json")
+        if let data = try? JSONEncoder().encode(lectures) {
+            try? data.write(to: lecURL, options: .atomic)
+        }
+        if let data = try? JSONEncoder().encode(docs) {
+            try? data.write(to: docURL, options: .atomic)
+        }
+    }
+
+    private func warmDiskCache() {
+        guard let files = try? FileManager.default.contentsOfDirectory(at: metaDir, includingPropertiesForKeys: nil) else {
+            return
+        }
+        for file in files {
+            let name = file.lastPathComponent
+            if name.hasPrefix("lectures_"), name.hasSuffix(".json") {
+                let rawKey = name.dropFirst("lectures_".count).dropLast(".json".count)
+                let key = rawKey.replacingOccurrences(of: "_", with: ":")
+                if let data = try? Data(contentsOf: file),
+                   let parsed = try? JSONDecoder().decode([TelegramLecture].self, from: data) {
+                    lecturesByTopic[key] = parsed
+                }
+            } else if name.hasPrefix("pdfs_"), name.hasSuffix(".json") {
+                let rawKey = name.dropFirst("pdfs_".count).dropLast(".json".count)
+                let key = rawKey.replacingOccurrences(of: "_", with: ":")
+                if let data = try? Data(contentsOf: file),
+                   let parsed = try? JSONDecoder().decode([TelegramStudyDocument].self, from: data) {
+                    documentsByTopic[key] = parsed
+                }
+            }
+        }
+    }
+
+    // MARK: - Flood Guard & Async TDLib Bridge
+
+    private func sendTDLibWithFloodGuard(_ request: [String: Any]) async throws -> [String: Any] {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if floodWaitUntilMs > nowMs {
+            let waitSec = min(Int((floodWaitUntilMs - nowMs) / 1000) + 1, 30)
+            try await Task.sleep(nanoseconds: UInt64(waitSec) * 1_000_000_000)
+        }
+
+        do {
+            return try await sendTDLib(request)
+        } catch let TelegramLibraryError.tdlibError(code, message) where code == 429 || message.uppercased().contains("FLOOD_WAIT") {
+            let digits = message.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
+            let waitSeconds = min(max(Int(digits) ?? 5, 1), 300)
+            floodWaitUntilMs = Int64(Date().timeIntervalSince1970 * 1000) + Int64(waitSeconds) * 1000
+            if waitSeconds <= 15 {
+                try await Task.sleep(nanoseconds: UInt64(waitSeconds) * 1_000_000_000)
+                return try await sendTDLib(request)
+            }
+            throw TelegramLibraryError.tdlibError(code: code, message: "Server cooling down. Please wait \(waitSeconds)s and retry.")
+        }
+    }
 
     nonisolated func sendTDLib(_ request: [String: Any]) async throws -> [String: Any] {
         try await withCheckedThrowingContinuation { continuation in
             TelegramAuthManager.shared.sendRequest(request) { response in
                 if (response["@type"] as? String) == "error" {
                     let code = (response["code"] as? NSNumber)?.intValue ?? -1
-                    let msg = response["message"] as? String ?? "Telegram error"
+                    let msg = response["message"] as? String ?? "Library server error"
                     continuation.resume(throwing: TelegramLibraryError.tdlibError(code: code, message: msg))
                 } else {
                     continuation.resume(returning: response)
