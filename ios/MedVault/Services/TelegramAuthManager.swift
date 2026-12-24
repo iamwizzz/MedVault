@@ -3,8 +3,9 @@ import Security
 import TDLibFramework
 import UIKit
 
-/// Owns a single TDLib client and manages the Telegram authorization lifecycle.
-/// The TDLib database encryption key is stored in the iOS Keychain.
+/// Owns a single TDLib client and manages the authorization lifecycle.
+/// All internal state is serialized on `syncQueue`; `@Published` properties are
+/// dispatched to `DispatchQueue.main` for SwiftUI observation.
 final class TelegramAuthManager: ObservableObject {
     enum AuthState: Equatable {
         case starting
@@ -26,10 +27,12 @@ final class TelegramAuthManager: ObservableObject {
     @Published private(set) var state: AuthState = .closed
     @Published var authErrorMessage: String?
 
-    private let stateLock = NSLock()
+    private let syncQueue = DispatchQueue(label: "com.medvault.tdlib.auth.sync")
+    private let receiveQueue = DispatchQueue(label: "com.medvault.tdlib.receive", qos: .userInitiated)
+
+    private var internalState: AuthState = .closed
     private var clientId: Int32?
     private var isReceiveLoopActive = false
-    private let receiveQueue = DispatchQueue(label: "com.medvault.tdlib.receive", qos: .userInitiated)
 
     private var callbacks: [String: ([String: Any]) -> Void] = [:]
     private var updateObservers: [UUID: ([String: Any]) -> Void] = [:]
@@ -43,12 +46,8 @@ final class TelegramAuthManager: ObservableObject {
         guard let raw = Bundle.main.object(forInfoDictionaryKey: "TelegramAPIID") else {
             return 0
         }
-        if let intVal = raw as? Int {
-            return intVal
-        }
-        if let numVal = raw as? NSNumber {
-            return numVal.intValue
-        }
+        if let intVal = raw as? Int { return intVal }
+        if let numVal = raw as? NSNumber { return numVal.intValue }
         if let strVal = raw as? String {
             return Int(strVal.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
         }
@@ -69,35 +68,32 @@ final class TelegramAuthManager: ObservableObject {
     // MARK: - Lifecycle
 
     func startIfNeeded() {
-        stateLock.lock()
-        if let existingClient = clientId {
-            stateLock.unlock()
-            if case .failed = state {
-                sendRaw(clientId: existingClient, payload: ["@type": "getAuthorizationState"])
+        syncQueue.async { [weak self] in
+            guard let self else { return }
+            if let existingClient = self.clientId {
+                if case .failed = self.internalState {
+                    self.sendRaw(clientId: existingClient, payload: ["@type": "getAuthorizationState"])
+                }
+                return
             }
-            return
+
+            let apiId = Self.loadTelegramAPIID()
+            let apiHash = Self.loadTelegramAPIHash()
+            guard apiId > 0, !apiHash.isEmpty else {
+                self.transitionState(.failed("Content API credentials are missing from this build."))
+                return
+            }
+
+            let newClientId = td_create_client_id()
+            self.clientId = newClientId
+            self.isReceiveLoopActive = true
+            self.transitionState(.starting)
+            self.configureLogVerbosity()
+            self.startReceiveLoop()
+
+            // Trigger WaitTdlibParameters by querying authorization state.
+            self.sendRaw(clientId: newClientId, payload: ["@type": "getAuthorizationState"])
         }
-
-        let apiId = Self.loadTelegramAPIID()
-        let apiHash = Self.loadTelegramAPIHash()
-        guard apiId > 0, !apiHash.isEmpty else {
-            stateLock.unlock()
-            publishState(.failed("Content API credentials are missing from this build."))
-            return
-        }
-
-        let newClientId = td_create_client_id()
-        clientId = newClientId
-        isReceiveLoopActive = true
-        stateLock.unlock()
-
-        publishError(nil)
-        publishState(.starting)
-        configureLogVerbosity()
-        startReceiveLoop()
-
-        // Trigger WaitTdlibParameters by querying authorization state.
-        sendRaw(clientId: newClientId, payload: ["@type": "getAuthorizationState"])
     }
 
     func submitPhoneNumber(_ phoneNumber: String) {
@@ -141,48 +137,59 @@ final class TelegramAuthManager: ObservableObject {
 
     func logOut() {
         publishError(nil)
-        sendAuthRequest(["@type": "logOut"])
+        syncQueue.async { [weak self] in
+            guard let self, let activeClientId = self.clientId else {
+                self?.transitionState(.closed)
+                return
+            }
+            self.sendWithCallbackOnSyncQueue(clientId: activeClientId, payload: ["@type": "logOut"], timeoutSeconds: 15) { [weak self] response in
+                if (response["@type"] as? String) == "error" {
+                    let message = response["message"] as? String ?? "Account request failed."
+                    self?.syncQueue.async {
+                        self?.transitionState(.failed(message))
+                    }
+                }
+            }
+        }
     }
 
     @discardableResult
     func addUpdateObserver(_ observer: @escaping ([String: Any]) -> Void) -> UUID {
         let token = UUID()
-        stateLock.lock()
-        updateObservers[token] = observer
-        stateLock.unlock()
+        syncQueue.async { [weak self] in
+            self?.updateObservers[token] = observer
+        }
         return token
     }
 
     func removeUpdateObserver(_ token: UUID) {
-        stateLock.lock()
-        updateObservers.removeValue(forKey: token)
-        stateLock.unlock()
+        syncQueue.async { [weak self] in
+            self?.updateObservers.removeValue(forKey: token)
+        }
     }
 
     /// Sends non-authentication TDLib requests once authorized (queues while connecting).
-    func sendRequest(_ request: [String: Any], completion: @escaping ([String: Any]) -> Void) {
-        stateLock.lock()
-        let activeClientId = clientId
-        let isReady = state.isReady
-        if let activeClientId, isReady {
-            stateLock.unlock()
-            sendWithCallback(clientId: activeClientId, payload: request, completion: completion)
-            return
-        }
+    func sendRequest(_ request: [String: Any], timeoutSeconds: TimeInterval = 20, completion: @escaping ([String: Any]) -> Void) {
+        syncQueue.async { [weak self] in
+            guard let self else {
+                completion(["@type": "error", "code": 503, "message": "Library client deallocated."])
+                return
+            }
+            if let activeClientId = self.clientId, self.internalState.isReady {
+                self.sendWithCallbackOnSyncQueue(clientId: activeClientId, payload: request, timeoutSeconds: timeoutSeconds, completion: completion)
+                return
+            }
 
-        switch state {
-        case .starting, .waitingForPhone, .waitingForCode, .waitingForPassword:
-            pendingRequests.append((request, completion))
-            stateLock.unlock()
-        case .failed(let message):
-            stateLock.unlock()
-            completion(["@type": "error", "code": 503, "message": message])
-        case .closed:
-            stateLock.unlock()
-            completion(["@type": "error", "code": 503, "message": "Library connection is closed."])
-        case .ready:
-            stateLock.unlock()
-            completion(["@type": "error", "code": 503, "message": "Library connection is not ready."])
+            switch self.internalState {
+            case .starting, .waitingForPhone, .waitingForCode, .waitingForPassword:
+                self.pendingRequests.append((request, completion))
+            case .failed(let message):
+                completion(["@type": "error", "code": 503, "message": message])
+            case .closed:
+                completion(["@type": "error", "code": 503, "message": "Library connection is closed."])
+            case .ready:
+                completion(["@type": "error", "code": 503, "message": "Library connection is not ready."])
+            }
         }
     }
 
@@ -201,9 +208,7 @@ final class TelegramAuthManager: ObservableObject {
     private func startReceiveLoop() {
         receiveQueue.async { [weak self] in
             while let self {
-                self.stateLock.lock()
-                let active = self.isReceiveLoopActive
-                self.stateLock.unlock()
+                let active = self.syncQueue.sync { self.isReceiveLoopActive }
                 if !active { break }
 
                 guard let rawPointer = td_receive(1.0) else {
@@ -213,22 +218,20 @@ final class TelegramAuthManager: ObservableObject {
                 guard let object = Self.jsonObject(from: jsonString) else {
                     continue
                 }
-                self.handleIncomingObject(object)
+                self.syncQueue.async {
+                    self.handleIncomingObjectOnSyncQueue(object)
+                }
             }
         }
     }
 
-    private func handleIncomingObject(_ object: [String: Any]) {
-        if let extra = object["@extra"] as? String {
-            stateLock.lock()
-            let callback = callbacks.removeValue(forKey: extra)
-            stateLock.unlock()
-            callback?(object)
+    private func handleIncomingObjectOnSyncQueue(_ object: [String: Any]) {
+        if let extra = object["@extra"] as? String,
+           let callback = callbacks.removeValue(forKey: extra) {
+            callback(object)
         }
 
-        stateLock.lock()
         let observers = Array(updateObservers.values)
-        stateLock.unlock()
         for observer in observers {
             observer(object)
         }
@@ -241,29 +244,29 @@ final class TelegramAuthManager: ObservableObject {
 
         switch authType {
         case "authorizationStateWaitTdlibParameters":
-            sendTdlibParameters()
+            sendTdlibParametersOnSyncQueue()
         case "authorizationStateWaitPhoneNumber":
-            publishState(.waitingForPhone)
+            transitionState(.waitingForPhone)
         case "authorizationStateWaitCode":
-            publishState(.waitingForCode)
+            transitionState(.waitingForCode)
         case "authorizationStateWaitPassword":
-            publishState(.waitingForPassword)
+            transitionState(.waitingForPassword)
         case "authorizationStateReady":
-            fetchCurrentUserAndMarkReady()
+            fetchCurrentUserAndMarkReadyOnSyncQueue()
         case "authorizationStateLoggingOut", "authorizationStateClosing":
-            publishState(.starting)
+            transitionState(.starting)
         case "authorizationStateClosed":
-            stateLock.lock()
             clientId = nil
             isReceiveLoopActive = false
-            stateLock.unlock()
-            publishState(.closed)
+            failPendingAndCallbacksOnSyncQueue(code: 503, message: "Library connection is closed.")
+            transitionState(.closed)
         default:
             break
         }
     }
 
-    private func sendTdlibParameters() {
+    private func sendTdlibParametersOnSyncQueue() {
+        guard let activeClientId = clientId else { return }
         let apiId = Self.loadTelegramAPIID()
         let apiHash = Self.loadTelegramAPIHash()
         let (dbPath, filesPath) = tdlibDirectories()
@@ -291,93 +294,115 @@ final class TelegramAuthManager: ObservableObject {
             "application_version": appVersion
         ]
 
-        sendAuthRequest(parameters)
-    }
-
-    private func fetchCurrentUserAndMarkReady() {
-        stateLock.lock()
-        guard let activeClientId = clientId else {
-            stateLock.unlock()
-            return
-        }
-        stateLock.unlock()
-
-        sendWithCallback(clientId: activeClientId, payload: ["@type": "getMe"]) { [weak self] response in
-            guard let self else { return }
+        sendWithCallbackOnSyncQueue(clientId: activeClientId, payload: parameters, timeoutSeconds: 20) { [weak self] response in
             if (response["@type"] as? String) == "error" {
-                let message = response["message"] as? String ?? "Failed to verify account."
-                self.publishState(.failed(message))
-                return
+                let message = response["message"] as? String ?? "Account setup failed."
+                self?.syncQueue.async {
+                    self?.transitionState(.failed(message))
+                }
             }
-            let userId = (response["id"] as? NSNumber)?.int64Value ?? 0
-            self.publishState(.ready(userId: userId))
-            self.drainPendingRequests()
         }
     }
 
-    private func drainPendingRequests() {
-        stateLock.lock()
-        guard let activeClientId = clientId, state.isReady else {
-            stateLock.unlock()
-            return
+    private func fetchCurrentUserAndMarkReadyOnSyncQueue() {
+        guard let activeClientId = clientId else { return }
+
+        sendWithCallbackOnSyncQueue(clientId: activeClientId, payload: ["@type": "getMe"], timeoutSeconds: 15) { [weak self] response in
+            guard let self else { return }
+            self.syncQueue.async {
+                if (response["@type"] as? String) == "error" {
+                    let message = response["message"] as? String ?? "Failed to verify account."
+                    self.failPendingAndCallbacksOnSyncQueue(code: 503, message: message)
+                    self.transitionState(.failed(message))
+                    return
+                }
+                let userId = (response["id"] as? NSNumber)?.int64Value ?? 0
+                // Update internalState synchronously BEFORE draining pendingRequests to eliminate the .ready race.
+                self.transitionState(.ready(userId: userId))
+                self.drainPendingRequestsOnSyncQueue()
+            }
         }
+    }
+
+    private func drainPendingRequestsOnSyncQueue() {
+        guard let activeClientId = clientId, internalState.isReady else { return }
         let queued = pendingRequests
         pendingRequests.removeAll()
-        stateLock.unlock()
 
         for (request, completion) in queued {
-            sendWithCallback(clientId: activeClientId, payload: request, completion: completion)
+            sendWithCallbackOnSyncQueue(clientId: activeClientId, payload: request, timeoutSeconds: 20, completion: completion)
+        }
+    }
+
+    private func failPendingAndCallbacksOnSyncQueue(code: Int, message: String) {
+        let errorPayload: [String: Any] = ["@type": "error", "code": code, "message": message]
+        let queued = pendingRequests
+        pendingRequests.removeAll()
+        for (_, completion) in queued {
+            completion(errorPayload)
+        }
+        let inflight = callbacks
+        callbacks.removeAll()
+        for (_, completion) in inflight {
+            completion(errorPayload)
         }
     }
 
     private func sendAuthInputRequest(_ payload: [String: Any]) {
-        stateLock.lock()
-        guard let activeClientId = clientId else {
-            stateLock.unlock()
-            publishState(.failed("Library client is not running."))
-            return
-        }
-        stateLock.unlock()
-
-        sendWithCallback(clientId: activeClientId, payload: payload) { [weak self] response in
-            if (response["@type"] as? String) == "error" {
-                let message = response["message"] as? String ?? "Account request failed."
-                self?.publishError(message)
+        syncQueue.async { [weak self] in
+            guard let self else { return }
+            guard let activeClientId = self.clientId else {
+                self.transitionState(.failed("Library client is not running."))
+                return
+            }
+            self.sendWithCallbackOnSyncQueue(clientId: activeClientId, payload: payload, timeoutSeconds: 20) { [weak self] response in
+                if (response["@type"] as? String) == "error" {
+                    let code = (response["code"] as? NSNumber)?.intValue ?? -1
+                    let rawMsg = response["message"] as? String ?? "Account request failed."
+                    if code == 429 || rawMsg.uppercased().contains("FLOOD_WAIT") {
+                        let digits = rawMsg.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
+                        let secs = max(Int(digits) ?? 5, 1)
+                        self?.publishError("Too many attempts. Please wait \(secs)s and try again.")
+                    } else {
+                        self?.publishError(rawMsg)
+                    }
+                }
             }
         }
     }
 
-    private func sendAuthRequest(_ payload: [String: Any]) {
-        stateLock.lock()
-        guard let activeClientId = clientId else {
-            stateLock.unlock()
-            publishState(.failed("Library client is not running."))
-            return
-        }
-        stateLock.unlock()
-
-        sendWithCallback(clientId: activeClientId, payload: payload) { [weak self] response in
-            if (response["@type"] as? String) == "error" {
-                let message = response["message"] as? String ?? "Account request failed."
-                self?.publishState(.failed(message))
-            }
-        }
-    }
-
-    private func sendWithCallback(
+    private func sendWithCallbackOnSyncQueue(
         clientId: Int32,
         payload: [String: Any],
+        timeoutSeconds: TimeInterval,
         completion: @escaping ([String: Any]) -> Void
     ) {
         let extra = UUID().uuidString
         var mutablePayload = payload
         mutablePayload["@extra"] = extra
 
-        stateLock.lock()
-        callbacks[extra] = completion
-        stateLock.unlock()
+        let lock = NSLock()
+        var completed = false
+        let exactOnceCompletion: ([String: Any]) -> Void = { response in
+            lock.lock()
+            guard !completed else {
+                lock.unlock()
+                return
+            }
+            completed = true
+            lock.unlock()
+            completion(response)
+        }
 
+        callbacks[extra] = exactOnceCompletion
         sendRaw(clientId: clientId, payload: mutablePayload)
+
+        syncQueue.asyncAfter(deadline: .now() + timeoutSeconds) { [weak self] in
+            guard let self else { return }
+            if let timedOut = self.callbacks.removeValue(forKey: extra) {
+                timedOut(["@type": "error", "code": 408, "message": "Request timed out."])
+            }
+        }
     }
 
     private func sendRaw(clientId: Int32, payload: [String: Any]) {
@@ -385,7 +410,8 @@ final class TelegramAuthManager: ObservableObject {
         td_send(clientId, json)
     }
 
-    private func publishState(_ newState: AuthState) {
+    private func transitionState(_ newState: AuthState) {
+        internalState = newState
         DispatchQueue.main.async {
             self.authErrorMessage = nil
             self.state = newState

@@ -14,6 +14,7 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
     private var activeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var cachedLocalPath: String?
     private var cachedFileSize: Int64
+    private var floodWaitUntilMs: Int64 = 0
 
     init(fileId: Int, expectedSize: Int64, mimeType: String) {
         self.fileId = fileId
@@ -45,10 +46,11 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
     }
 
     func cancelAll() {
-        lock.lock()
-        let tasks = Array(activeTasks.values)
-        activeTasks.removeAll()
-        lock.unlock()
+        let tasks = withLock {
+            let list = Array(activeTasks.values)
+            activeTasks.removeAll()
+            return list
+        }
         for task in tasks {
             task.cancel()
         }
@@ -68,13 +70,11 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         let task = Task { [weak self] in
             guard let self else { return }
             await self.handle(loadingRequest: loadingRequest)
-            self.lock.lock()
-            self.activeTasks.removeValue(forKey: key)
-            self.lock.unlock()
         }
-        lock.lock()
-        activeTasks[key] = task
-        lock.unlock()
+        withLock {
+            activeTasks[key]?.cancel()
+            activeTasks[key] = task
+        }
         return true
     }
 
@@ -83,9 +83,7 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         didCancel loadingRequest: AVAssetResourceLoadingRequest
     ) {
         let key = ObjectIdentifier(loadingRequest)
-        lock.lock()
-        let task = activeTasks.removeValue(forKey: key)
-        lock.unlock()
+        let task = withLock { activeTasks.removeValue(forKey: key) }
         task?.cancel()
     }
 
@@ -104,6 +102,7 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         }
 
         do {
+            try Task.checkCancellation()
             let fileInfo = try await ensureFileMetadata()
             let totalSize = max(cachedFileSize, fileInfo.size)
             cachedFileSize = totalSize
@@ -121,13 +120,13 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
                 try await fulfill(dataRequest: dataRequest, totalSize: totalSize)
             }
 
-            if !Task.isCancelled {
+            if !Task.isCancelled && !loadingRequest.isCancelled {
                 loadingRequest.finishLoading()
             }
         } catch is CancellationError {
             // Cancelled by AVPlayer during seek/teardown.
         } catch {
-            if !Task.isCancelled {
+            if !Task.isCancelled && !loadingRequest.isCancelled {
                 loadingRequest.finishLoading(with: error)
             }
         }
@@ -147,25 +146,61 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         let readSliceSize: Int64 = 256 * 1024
         let tdlibWindowSize: Int64 = 2 * 1024 * 1024
         var lastRequestedDownloadOffset: Int64 = -1
+        var consecutiveErrors = 0
+        let requestDeadline = Date().addingTimeInterval(45)
 
         while currentOffset < endOffset {
             try Task.checkCancellation()
+            if Date() > requestDeadline {
+                throw TelegramLibraryError.tdlibError(code: 408, message: "Stream chunk timed out.")
+            }
 
             if lastRequestedDownloadOffset < 0 || currentOffset >= lastRequestedDownloadOffset + (tdlibWindowSize / 2) {
                 let limit = totalSize > 0 ? min(tdlibWindowSize, totalSize - currentOffset) : tdlibWindowSize
-                _ = try? await sendTDLib([
-                    "@type": "downloadFile",
-                    "file_id": fileId,
-                    "priority": 32,
-                    "offset": currentOffset,
-                    "limit": max(limit, 1),
-                    "synchronous": false
-                ])
-                lastRequestedDownloadOffset = currentOffset
+                do {
+                    let dlResp = try await sendTDLibWithRetry([
+                        "@type": "downloadFile",
+                        "file_id": fileId,
+                        "priority": 32,
+                        "offset": currentOffset,
+                        "limit": max(limit, 1),
+                        "synchronous": false
+                    ])
+                    if let path = (dlResp["local"] as? [String: Any])?["path"] as? String, !path.isEmpty {
+                        withLock { cachedLocalPath = path }
+                    }
+                    lastRequestedDownloadOffset = currentOffset
+                    consecutiveErrors = 0
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    consecutiveErrors += 1
+                    if consecutiveErrors >= 4 {
+                        throw error
+                    }
+                    let backoffNs = UInt64(min(1 << consecutiveErrors, 8)) * 250_000_000
+                    try await Task.sleep(nanoseconds: backoffNs)
+                    continue
+                }
             }
 
-            let availablePrefix = try await getDownloadedPrefixSize(at: currentOffset)
-            guard availablePrefix > 0, let path = await currentLocalPath() else {
+            let availablePrefix: Int64
+            do {
+                availablePrefix = try await getDownloadedPrefixSize(at: currentOffset)
+                consecutiveErrors = 0
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                consecutiveErrors += 1
+                if consecutiveErrors >= 5 {
+                    throw error
+                }
+                let backoffNs = UInt64(min(1 << consecutiveErrors, 8)) * 200_000_000
+                try await Task.sleep(nanoseconds: backoffNs)
+                continue
+            }
+
+            guard availablePrefix > 0, let path = try await currentLocalPath() else {
                 try await Task.sleep(nanoseconds: 60_000_000)
                 continue
             }
@@ -189,7 +224,7 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         if cachedFileSize > 0, let path = withLock({ cachedLocalPath }), !path.isEmpty {
             return (cachedFileSize, path)
         }
-        let resp = try await sendTDLib([
+        let resp = try await sendTDLibWithRetry([
             "@type": "getFile",
             "file_id": fileId
         ])
@@ -204,12 +239,12 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         return (size, path)
     }
 
-    private func currentLocalPath() async -> String? {
+    private func currentLocalPath() async throws -> String? {
         if let existing = withLock({ cachedLocalPath }), !existing.isEmpty, FileManager.default.fileExists(atPath: existing) {
             return existing
         }
-        let resp = try? await sendTDLib(["@type": "getFile", "file_id": fileId])
-        if let path = (resp?["local"] as? [String: Any])?["path"] as? String, !path.isEmpty {
+        let resp = try await sendTDLibWithRetry(["@type": "getFile", "file_id": fileId])
+        if let path = (resp["local"] as? [String: Any])?["path"] as? String, !path.isEmpty {
             withLock { cachedLocalPath = path }
             return path
         }
@@ -217,7 +252,7 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
     }
 
     private func getDownloadedPrefixSize(at offset: Int64) async throws -> Int64 {
-        let resp = try await sendTDLib([
+        let resp = try await sendTDLibWithRetry([
             "@type": "getFileDownloadedPrefixSize",
             "file_id": fileId,
             "offset": offset
@@ -236,15 +271,73 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         }
     }
 
-    private func sendTDLib(_ request: [String: Any]) async throws -> [String: Any] {
-        try await withCheckedThrowingContinuation { continuation in
+    // MARK: - Bounded Retry, Deadline & Exact-Once Continuation
+
+    private func sendTDLibWithRetry(_ request: [String: Any], maxAttempts: Int = 3) async throws -> [String: Any] {
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            let waitUntil = withLock { floodWaitUntilMs }
+            if waitUntil > nowMs {
+                let waitSec = min(Int((waitUntil - nowMs) / 1000) + 1, 20)
+                try await Task.sleep(nanoseconds: UInt64(waitSec) * 1_000_000_000)
+            }
+
+            do {
+                return try await sendTDLibOnce(request, timeoutSeconds: 15.0)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let TelegramLibraryError.tdlibError(code, message) where code == 429 || message.uppercased().contains("FLOOD_WAIT") {
+                attempt += 1
+                let digits = message.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
+                let waitSec = min(max(Int(digits) ?? 5, 1), 30)
+                withLock {
+                    floodWaitUntilMs = Int64(Date().timeIntervalSince1970 * 1000) + Int64(waitSec) * 1000
+                }
+                if attempt >= maxAttempts || waitSec > 20 {
+                    throw TelegramLibraryError.tdlibError(code: code, message: message)
+                }
+                try await Task.sleep(nanoseconds: UInt64(waitSec) * 1_000_000_000)
+            } catch {
+                attempt += 1
+                if attempt >= maxAttempts {
+                    throw error
+                }
+                let backoffNs = UInt64(attempt) * 300_000_000
+                try await Task.sleep(nanoseconds: backoffNs)
+            }
+        }
+    }
+
+    private func sendTDLibOnce(_ request: [String: Any], timeoutSeconds: TimeInterval) async throws -> [String: Any] {
+        try Task.checkCancellation()
+        return try await withCheckedThrowingContinuation { continuation in
+            let stateLock = NSLock()
+            var resumed = false
+
+            func finish(_ result: Result<[String: Any], Error>) {
+                stateLock.lock()
+                guard !resumed else {
+                    stateLock.unlock()
+                    return
+                }
+                resumed = true
+                stateLock.unlock()
+                continuation.resume(with: result)
+            }
+
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeoutSeconds) {
+                finish(.failure(TelegramLibraryError.tdlibError(code: 408, message: "Stream request timed out.")))
+            }
+
             TelegramAuthManager.shared.sendRequest(request) { response in
                 if (response["@type"] as? String) == "error" {
                     let code = (response["code"] as? NSNumber)?.intValue ?? -1
                     let msg = response["message"] as? String ?? "Stream error"
-                    continuation.resume(throwing: TelegramLibraryError.tdlibError(code: code, message: msg))
+                    finish(.failure(TelegramLibraryError.tdlibError(code: code, message: msg)))
                 } else {
-                    continuation.resume(returning: response)
+                    finish(.success(response))
                 }
             }
         }

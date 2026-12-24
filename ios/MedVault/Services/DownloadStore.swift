@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 struct DownloadedPDF: Identifiable, Codable, Hashable {
@@ -11,7 +12,8 @@ struct DownloadedPDF: Identifiable, Codable, Hashable {
 }
 
 struct ActiveDownloadItem: Identifiable, Equatable {
-    enum Status: String {
+    enum Status: String, Codable {
+        case queued
         case downloading
         case paused
         case failed
@@ -25,7 +27,7 @@ struct ActiveDownloadItem: Identifiable, Equatable {
     var progress: Double
     var downloadedBytes: Int64
     var totalBytes: Int64
-    var status: Status = .downloading
+    var status: Status = .queued
     var errorMessage: String?
 }
 
@@ -42,9 +44,29 @@ final class DownloadStore: ObservableObject {
         var pdfs: [DownloadedPDF]
     }
 
+    private struct QueuedEntry: Codable {
+        let stableId: String
+        let fileId: Int
+        let isPDF: Bool
+        var lecture: TelegramLecture?
+        var pdf: TelegramStudyDocument?
+        var status: ActiveDownloadItem.Status
+        var retryCount: Int
+        var downloadedBytes: Int64
+        var totalBytes: Int64
+        var errorMessage: String?
+    }
+
+    private let maxConcurrentDownloads = 2
+    private let maxRetries = 3
+
     private let metadataURL: URL
+    private let queueURL: URL
     private let offlineDir: URL
+    private var queue: [String: QueuedEntry] = [:]
     private var updateObserverToken: UUID?
+    private var authCancellable: AnyCancellable?
+    private var floodWaitUntilMs: Int64 = 0
 
     private init() {
         let baseURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -53,9 +75,12 @@ final class DownloadStore: ObservableObject {
         self.offlineDir = dir.appendingPathComponent("OfflineMedia", isDirectory: true)
         try? FileManager.default.createDirectory(at: offlineDir, withIntermediateDirectories: true)
         self.metadataURL = dir.appendingPathComponent("downloads.json")
+        self.queueURL = dir.appendingPathComponent("download_queue.json")
 
         load()
+        loadQueueAndRecover()
         startObservingTDLibUpdates()
+        observeAuthForRecovery()
     }
 
     func totalVideoBytes() -> Int64 {
@@ -92,69 +117,87 @@ final class DownloadStore: ObservableObject {
 
     func downloadLecture(_ lecture: TelegramLecture) {
         guard localLecturePath(for: lecture.stableId) == nil,
-              activeDownloads[lecture.stableId] == nil else { return }
+              queue[lecture.stableId] == nil else { return }
 
-        activeDownloads[lecture.stableId] = ActiveDownloadItem(
+        let entry = QueuedEntry(
             stableId: lecture.stableId,
             fileId: lecture.fileId,
-            title: lecture.displayTitle,
             isPDF: false,
-            progress: 0,
+            lecture: lecture,
+            pdf: nil,
+            status: .queued,
+            retryCount: 0,
             downloadedBytes: 0,
-            totalBytes: lecture.fileSizeBytes
+            totalBytes: lecture.fileSizeBytes,
+            errorMessage: nil
         )
-
-        pendingLectureMeta[lecture.fileId] = lecture
-        requestTDLibDownload(fileId: lecture.fileId, priority: 12)
+        queue[lecture.stableId] = entry
+        syncActiveItem(from: entry)
+        saveQueue()
+        pumpQueue()
     }
 
     func downloadPDF(_ doc: TelegramStudyDocument) {
         guard localPDFPath(for: doc.stableId) == nil,
-              activeDownloads[doc.stableId] == nil else { return }
+              queue[doc.stableId] == nil else { return }
 
-        activeDownloads[doc.stableId] = ActiveDownloadItem(
+        let entry = QueuedEntry(
             stableId: doc.stableId,
             fileId: doc.fileId,
-            title: doc.title,
             isPDF: true,
-            progress: 0,
+            lecture: nil,
+            pdf: doc,
+            status: .queued,
+            retryCount: 0,
             downloadedBytes: 0,
-            totalBytes: doc.fileSizeBytes
+            totalBytes: doc.fileSizeBytes,
+            errorMessage: nil
         )
-
-        pendingPDFMeta[doc.fileId] = doc
-        requestTDLibDownload(fileId: doc.fileId, priority: 22)
+        queue[doc.stableId] = entry
+        syncActiveItem(from: entry)
+        saveQueue()
+        pumpQueue()
     }
 
     func pauseDownload(stableId: String) {
-        guard var item = activeDownloads[stableId] else { return }
-        item.status = .paused
-        activeDownloads[stableId] = item
+        guard var entry = queue[stableId] else { return }
+        entry.status = .paused
+        queue[stableId] = entry
+        syncActiveItem(from: entry)
+        saveQueue()
+
         TelegramAuthManager.shared.sendRequest([
             "@type": "cancelDownloadFile",
-            "file_id": item.fileId,
+            "file_id": entry.fileId,
             "only_if_pending": false
         ]) { _ in }
+
+        pumpQueue()
     }
 
     func resumeDownload(stableId: String) {
-        guard var item = activeDownloads[stableId] else { return }
-        item.status = .downloading
-        item.errorMessage = nil
-        activeDownloads[stableId] = item
-        requestTDLibDownload(fileId: item.fileId, priority: item.isPDF ? 22 : 12)
+        guard var entry = queue[stableId] else { return }
+        entry.status = .queued
+        entry.errorMessage = nil
+        entry.retryCount = 0
+        queue[stableId] = entry
+        syncActiveItem(from: entry)
+        saveQueue()
+        pumpQueue()
     }
 
     func cancelDownload(stableId: String) {
-        guard let item = activeDownloads.removeValue(forKey: stableId) else { return }
-        pendingLectureMeta.removeValue(forKey: item.fileId)
-        pendingPDFMeta.removeValue(forKey: item.fileId)
+        guard let entry = queue.removeValue(forKey: stableId) else { return }
+        activeDownloads.removeValue(forKey: stableId)
+        saveQueue()
 
         TelegramAuthManager.shared.sendRequest([
             "@type": "cancelDownloadFile",
-            "file_id": item.fileId,
+            "file_id": entry.fileId,
             "only_if_pending": false
         ]) { _ in }
+
+        pumpQueue()
     }
 
     func importLocalFile(from url: URL) {
@@ -222,23 +265,94 @@ final class DownloadStore: ObservableObject {
         save()
     }
 
-    // MARK: - TDLib Integration
+    // MARK: - Queue & Concurrency
 
-    private var pendingLectureMeta: [Int: TelegramLecture] = [:]
-    private var pendingPDFMeta: [Int: TelegramStudyDocument] = [:]
+    private func pumpQueue() {
+        guard TelegramAuthManager.shared.state.isReady else { return }
 
-    private func requestTDLibDownload(fileId: Int, priority: Int) {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if floodWaitUntilMs > nowMs {
+            let delaySec = min(Double(floodWaitUntilMs - nowMs) / 1000.0 + 0.2, 30.0)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(delaySec * 1_000_000_000))
+                self?.pumpQueue()
+            }
+            return
+        }
+
+        let activeCount = queue.values.filter { $0.status == .downloading }.count
+        guard activeCount < maxConcurrentDownloads else { return }
+
+        let slots = maxConcurrentDownloads - activeCount
+        let candidates = queue.values.filter { $0.status == .queued }.prefix(slots)
+
+        for var entry in candidates {
+            entry.status = .downloading
+            queue[entry.stableId] = entry
+            syncActiveItem(from: entry)
+            saveQueue()
+            requestTDLibDownload(for: entry)
+        }
+    }
+
+    private func requestTDLibDownload(for entry: QueuedEntry) {
+        let priority = entry.isPDF ? 22 : 12
         TelegramAuthManager.shared.sendRequest([
             "@type": "downloadFile",
-            "file_id": fileId,
+            "file_id": entry.fileId,
             "priority": priority,
             "offset": 0,
             "limit": 0,
             "synchronous": false
         ]) { [weak self] response in
-            Task { @MainActor in
-                self?.processFileObject(response)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if (response["@type"] as? String) == "error" {
+                    let code = (response["code"] as? NSNumber)?.intValue ?? -1
+                    let msg = response["message"] as? String ?? "Download failed."
+                    self.handleDownloadError(stableId: entry.stableId, code: code, message: msg)
+                } else {
+                    self.processFileObject(response)
+                }
             }
+        }
+    }
+
+    private func handleDownloadError(stableId: String, code: Int, message: String) {
+        guard var entry = queue[stableId], entry.status == .downloading else { return }
+
+        if code == 429 || message.uppercased().contains("FLOOD_WAIT") {
+            let digits = message.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
+            let waitSec = min(max(Int(digits) ?? 5, 1), 60)
+            floodWaitUntilMs = Int64(Date().timeIntervalSince1970 * 1000) + Int64(waitSec) * 1000
+            entry.status = .queued
+            entry.errorMessage = "Rate limited (\(waitSec)s)"
+            queue[stableId] = entry
+            syncActiveItem(from: entry)
+            saveQueue()
+            pumpQueue()
+            return
+        }
+
+        if entry.retryCount < maxRetries {
+            entry.retryCount += 1
+            entry.status = .queued
+            entry.errorMessage = nil
+            queue[stableId] = entry
+            syncActiveItem(from: entry)
+            saveQueue()
+            let backoffNs = UInt64(entry.retryCount) * 1_000_000_000
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: backoffNs)
+                self?.pumpQueue()
+            }
+        } else {
+            entry.status = .failed
+            entry.errorMessage = message
+            queue[stableId] = entry
+            syncActiveItem(from: entry)
+            saveQueue()
+            pumpQueue()
         }
     }
 
@@ -248,10 +362,20 @@ final class DownloadStore: ObservableObject {
                   let file = update["file"] as? [String: Any] else {
                 return
             }
-            Task { @MainActor in
+            Task { @MainActor [weak self] in
                 self?.processFileObject(file)
             }
         }
+    }
+
+    private func observeAuthForRecovery() {
+        authCancellable = TelegramAuthManager.shared.$state
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] state in
+                if state.isReady {
+                    self?.pumpQueue()
+                }
+            }
     }
 
     private func processFileObject(_ file: [String: Any]) {
@@ -259,6 +383,9 @@ final class DownloadStore: ObservableObject {
               let local = file["local"] as? [String: Any] else {
             return
         }
+
+        let matchingEntries = queue.values.filter { $0.fileId == fileId }
+        guard !matchingEntries.isEmpty else { return }
 
         let size = max(
             (file["size"] as? NSNumber)?.int64Value ?? 0,
@@ -268,38 +395,51 @@ final class DownloadStore: ObservableObject {
         let completed = local["is_downloading_completed"] as? Bool ?? false
         let tdlibPath = local["path"] as? String ?? ""
 
-        if let lecture = pendingLectureMeta[fileId] {
-            updateActiveItem(stableId: lecture.stableId, downloaded: downloaded, total: size)
-            if completed, !tdlibPath.isEmpty, FileManager.default.fileExists(atPath: tdlibPath) {
-                finalizeLecture(lecture, from: tdlibPath)
-            }
-        } else if let pdf = pendingPDFMeta[fileId] {
-            updateActiveItem(stableId: pdf.stableId, downloaded: downloaded, total: size)
-            if completed, !tdlibPath.isEmpty, FileManager.default.fileExists(atPath: tdlibPath) {
-                finalizePDF(pdf, from: tdlibPath)
+        for var entry in matchingEntries {
+            if entry.status == .paused { continue }
+            entry.downloadedBytes = downloaded
+            if size > 0 { entry.totalBytes = size }
+            queue[entry.stableId] = entry
+            syncActiveItem(from: entry)
+
+            if completed, !tdlibPath.isEmpty {
+                if let lecture = entry.lecture {
+                    finalizeLecture(lecture, expectedSize: entry.totalBytes, from: tdlibPath)
+                } else if let pdf = entry.pdf {
+                    finalizePDF(pdf, expectedSize: entry.totalBytes, from: tdlibPath)
+                }
             }
         }
     }
 
-    private func updateActiveItem(stableId: String, downloaded: Int64, total: Int64) {
-        guard var item = activeDownloads[stableId] else { return }
-        item.downloadedBytes = downloaded
-        if total > 0 {
-            item.totalBytes = total
-            item.progress = min(max(Double(downloaded) / Double(total), 0), 1)
+    private func finalizeLecture(_ lecture: TelegramLecture, expectedSize: Int64, from sourcePath: String) {
+        guard verifySourceFile(at: sourcePath, expectedSize: expectedSize) else {
+            markFailed(stableId: lecture.stableId, message: "Downloaded file is incomplete.")
+            return
         }
-        activeDownloads[stableId] = item
-    }
-
-    private func finalizeLecture(_ lecture: TelegramLecture, from sourcePath: String) {
-        pendingLectureMeta.removeValue(forKey: lecture.fileId)
-        activeDownloads.removeValue(forKey: lecture.stableId)
 
         let ext = (lecture.fileName as NSString).pathExtension
         let safeExt = ext.isEmpty ? "mp4" : ext
         let destURL = offlineDir.appendingPathComponent("lecture_\(lecture.chatId)_\(lecture.topicId)_\(lecture.messageId).\(safeExt)")
-        try? FileManager.default.removeItem(at: destURL)
-        try? FileManager.default.copyItem(at: URL(fileURLWithPath: sourcePath), to: destURL)
+
+        do {
+            try FileManager.default.removeItemIfExists(at: destURL)
+            try FileManager.default.copyItem(at: URL(fileURLWithPath: sourcePath), to: destURL)
+            let srcSize = fileSize(at: sourcePath)
+            let dstSize = fileSize(at: destURL.path)
+            guard dstSize > 0, (srcSize == 0 || dstSize == srcSize) else {
+                try? FileManager.default.removeItem(at: destURL)
+                markFailed(stableId: lecture.stableId, message: "File copy verification failed.")
+                return
+            }
+        } catch {
+            markFailed(stableId: lecture.stableId, message: error.localizedDescription)
+            return
+        }
+
+        queue.removeValue(forKey: lecture.stableId)
+        activeDownloads.removeValue(forKey: lecture.stableId)
+        saveQueue()
 
         let record = DownloadedLecture(
             fileId: lecture.stableId,
@@ -318,15 +458,35 @@ final class DownloadStore: ObservableObject {
         downloadedLectures.removeAll { $0.fileId == lecture.stableId }
         downloadedLectures.insert(record, at: 0)
         save()
+        pumpQueue()
     }
 
-    private func finalizePDF(_ pdf: TelegramStudyDocument, from sourcePath: String) {
-        pendingPDFMeta.removeValue(forKey: pdf.fileId)
-        activeDownloads.removeValue(forKey: pdf.stableId)
+    private func finalizePDF(_ pdf: TelegramStudyDocument, expectedSize: Int64, from sourcePath: String) {
+        guard verifySourceFile(at: sourcePath, expectedSize: expectedSize) else {
+            markFailed(stableId: pdf.stableId, message: "Downloaded PDF is incomplete.")
+            return
+        }
 
         let destURL = offlineDir.appendingPathComponent("notes_\(pdf.chatId)_\(pdf.topicId)_\(pdf.messageId).pdf")
-        try? FileManager.default.removeItem(at: destURL)
-        try? FileManager.default.copyItem(at: URL(fileURLWithPath: sourcePath), to: destURL)
+
+        do {
+            try FileManager.default.removeItemIfExists(at: destURL)
+            try FileManager.default.copyItem(at: URL(fileURLWithPath: sourcePath), to: destURL)
+            let srcSize = fileSize(at: sourcePath)
+            let dstSize = fileSize(at: destURL.path)
+            guard dstSize > 0, (srcSize == 0 || dstSize == srcSize) else {
+                try? FileManager.default.removeItem(at: destURL)
+                markFailed(stableId: pdf.stableId, message: "PDF copy verification failed.")
+                return
+            }
+        } catch {
+            markFailed(stableId: pdf.stableId, message: error.localizedDescription)
+            return
+        }
+
+        queue.removeValue(forKey: pdf.stableId)
+        activeDownloads.removeValue(forKey: pdf.stableId)
+        saveQueue()
 
         let record = DownloadedPDF(
             stableId: pdf.stableId,
@@ -339,9 +499,52 @@ final class DownloadStore: ObservableObject {
         downloadedPDFs.removeAll { $0.stableId == pdf.stableId }
         downloadedPDFs.insert(record, at: 0)
         save()
+        pumpQueue()
     }
 
-    // MARK: - Persistence
+    private func verifySourceFile(at path: String, expectedSize: Int64) -> Bool {
+        guard FileManager.default.fileExists(atPath: path) else { return false }
+        let actual = fileSize(at: path)
+        guard actual > 0 else { return false }
+        if expectedSize > 0 {
+            return actual >= expectedSize
+        }
+        return true
+    }
+
+    private func fileSize(at path: String) -> Int64 {
+        (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.int64Value ?? 0
+    }
+
+    private func markFailed(stableId: String, message: String) {
+        guard var entry = queue[stableId] else { return }
+        entry.status = .failed
+        entry.errorMessage = message
+        queue[stableId] = entry
+        syncActiveItem(from: entry)
+        saveQueue()
+        pumpQueue()
+    }
+
+    private func syncActiveItem(from entry: QueuedEntry) {
+        let title = entry.lecture?.displayTitle ?? entry.pdf?.title ?? "Download"
+        let progress: Double = entry.totalBytes > 0
+            ? min(max(Double(entry.downloadedBytes) / Double(entry.totalBytes), 0), 1)
+            : 0
+        activeDownloads[entry.stableId] = ActiveDownloadItem(
+            stableId: entry.stableId,
+            fileId: entry.fileId,
+            title: title,
+            isPDF: entry.isPDF,
+            progress: progress,
+            downloadedBytes: entry.downloadedBytes,
+            totalBytes: entry.totalBytes,
+            status: entry.status,
+            errorMessage: entry.errorMessage
+        )
+    }
+
+    // MARK: - Persistence & Relaunch Recovery
 
     private func load() {
         guard let data = try? Data(contentsOf: metadataURL),
@@ -356,6 +559,35 @@ final class DownloadStore: ObservableObject {
         let snapshot = Snapshot(lectures: downloadedLectures, pdfs: downloadedPDFs)
         if let data = try? JSONEncoder().encode(snapshot) {
             try? data.write(to: metadataURL, options: .atomic)
+        }
+    }
+
+    private func loadQueueAndRecover() {
+        guard let data = try? Data(contentsOf: queueURL),
+              let saved = try? JSONDecoder().decode([String: QueuedEntry].self, from: data) else {
+            return
+        }
+        for (key, var entry) in saved {
+            // Re-queue any in-flight downloads from previous session.
+            if entry.status == .downloading {
+                entry.status = .queued
+            }
+            queue[key] = entry
+            syncActiveItem(from: entry)
+        }
+    }
+
+    private func saveQueue() {
+        if let data = try? JSONEncoder().encode(queue) {
+            try? data.write(to: queueURL, options: .atomic)
+        }
+    }
+}
+
+private extension FileManager {
+    func removeItemIfExists(at url: URL) throws {
+        if fileExists(atPath: url.path) {
+            try removeItem(at: url)
         }
     }
 }

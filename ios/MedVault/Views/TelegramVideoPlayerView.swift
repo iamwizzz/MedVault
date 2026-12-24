@@ -62,7 +62,26 @@ struct TelegramVideoPlayerView: View {
 
     private var videoSurface: some View {
         ZStack {
-            if let player = pm.player {
+            if case .failed(let message) = pm.playbackState {
+                VStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.title2)
+                        .foregroundStyle(MedVaultTheme.accentRed)
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(MedVaultTheme.textSecondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                    Button("Retry") {
+                        pm.retryCurrent()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: isFullscreen ? UIScreen.main.bounds.height * 0.72 : 240)
+                .background(Color.black)
+            } else if let player = pm.player {
                 VideoPlayer(player: player)
                     .frame(height: isFullscreen ? UIScreen.main.bounds.height * 0.72 : 240)
             } else {
@@ -70,6 +89,14 @@ struct TelegramVideoPlayerView: View {
                     .fill(Color.black)
                     .frame(height: 240)
                     .overlay(ProgressView().tint(.white))
+            }
+
+            if pm.playbackState == .buffering || pm.playbackState == .preparing {
+                ProgressView()
+                    .tint(.white)
+                    .padding(10)
+                    .background(.black.opacity(0.55))
+                    .clipShape(Circle())
             }
 
             // Double-tap seek zones
@@ -102,11 +129,9 @@ struct TelegramVideoPlayerView: View {
             }
             .onLongPressGesture(minimumDuration: 0.35, pressing: { pressing in
                 guard !touchLocked else { return }
+                pm.setTemporaryBoost(pressing)
                 if pressing {
-                    pm.player?.rate = 2.0
                     showHUD("2.0x Boost")
-                } else if pm.isPlaying {
-                    pm.player?.rate = pm.playbackRate
                 }
             }, perform: {})
 
@@ -203,6 +228,29 @@ struct TelegramVideoPlayerView: View {
     private var workspaceSection: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                if let countdown = pm.autoPlayCountdown, let next = pm.nextLectureInPlaylist {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Up next in \(countdown)s")
+                                .font(.caption.bold())
+                                .foregroundStyle(MedVaultTheme.accentPrimary)
+                            Text(next.displayTitle)
+                                .font(.caption)
+                                .foregroundStyle(MedVaultTheme.textPrimary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Button("Cancel") { pm.cancelAutoPlayNext() }
+                            .font(.caption)
+                        Button("Play Now") { pm.playNextNow() }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.mini)
+                    }
+                    .padding(10)
+                    .background(MedVaultTheme.bgSurfacePrimary)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
                 VStack(alignment: .leading, spacing: 4) {
                     Text(pm.currentTitle)
                         .font(.headline)
