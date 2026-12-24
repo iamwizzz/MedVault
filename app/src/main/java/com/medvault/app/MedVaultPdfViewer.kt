@@ -673,3 +673,203 @@ fun MedVaultPdfViewerScreen(
         )
     }
 }
+
+/**
+ * Compact embedded PDF pane for tablet split-screen study alongside video lectures.
+ */
+@Composable
+fun EmbeddedPdfStudyPane(
+    file: File,
+    title: String,
+    onClose: () -> Unit,
+    onOpenFull: (File, String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val haptics = rememberMedVaultHaptics()
+    val scope = rememberCoroutineScope()
+
+    var pageCount by remember(file.absolutePath) { mutableIntStateOf(0) }
+    var currentPage by remember(file.absolutePath) {
+        mutableIntStateOf(PdfReaderStore.lastPage(context, file).coerceAtLeast(0))
+    }
+    val pageCache = remember(file.absolutePath) { object : LruCache<Int, Bitmap>(4) {} }
+    var bitmap by remember(file.absolutePath) { mutableStateOf<Bitmap?>(null) }
+    var loading by remember(file.absolutePath) { mutableStateOf(true) }
+    var darkTint by remember { mutableStateOf(PdfReaderStore.darkTint(context)) }
+    var scale by remember(currentPage) { mutableFloatStateOf(1f) }
+    var offset by remember(currentPage) { mutableStateOf(Offset.Zero) }
+    val rendererHolder = remember(file.absolutePath) { mutableStateOf<Pair<ParcelFileDescriptor, PdfRenderer>?>(null) }
+
+    DisposableEffect(file.absolutePath) {
+        val job = scope.launch(Dispatchers.IO) {
+            runCatching {
+                val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                pfd to PdfRenderer(pfd)
+            }.onSuccess { pair ->
+                withContext(Dispatchers.Main) {
+                    rendererHolder.value = pair
+                    pageCount = pair.second.pageCount
+                    currentPage = currentPage.coerceIn(0, (pair.second.pageCount - 1).coerceAtLeast(0))
+                    loading = false
+                }
+            }.onFailure {
+                withContext(Dispatchers.Main) { loading = false }
+            }
+        }
+        onDispose {
+            job.cancel()
+            PdfReaderStore.saveLastPage(context, file, currentPage)
+            pageCache.evictAll()
+            val pair = rendererHolder.value
+            rendererHolder.value = null
+            runCatching { pair?.second?.close() }
+            runCatching { pair?.first?.close() }
+        }
+    }
+
+    LaunchedEffect(rendererHolder.value, currentPage) {
+        val renderer = rendererHolder.value?.second ?: return@LaunchedEffect
+        if (currentPage !in 0 until renderer.pageCount) return@LaunchedEffect
+        PdfReaderStore.saveLastPage(context, file, currentPage)
+        pageCache.get(currentPage)?.let { bitmap = it }
+        val rendered = withContext(Dispatchers.IO) {
+            pageCache.get(currentPage) ?: runCatching {
+                synchronized(renderer) {
+                    renderer.openPage(currentPage).use { page ->
+                        val targetWidth = 1280
+                        val targetHeight = (targetWidth.toFloat() * page.height / page.width.coerceAtLeast(1))
+                            .toInt().coerceIn(320, 2400)
+                        val out = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+                        out.eraseColor(android.graphics.Color.WHITE)
+                        page.render(out, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        pageCache.put(currentPage, out)
+                        out
+                    }
+                }
+            }.getOrNull()
+        }
+        if (rendered != null) bitmap = rendered
+    }
+
+    val darkMatrix = remember {
+        ColorFilter.colorMatrix(
+            ColorMatrix(
+                floatArrayOf(
+                    -0.88f, 0f, 0f, 0f, 224f,
+                    0f, -0.86f, 0f, 0f, 218f,
+                    0f, 0f, -0.80f, 0f, 204f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+        )
+    }
+
+    Column(modifier.background(Color(0xFF0B101B))) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF101726))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (pageCount > 0) "Page ${currentPage + 1} / $pageCount" else "Notes PDF", color = MedVaultIOS.textSecondary, fontSize = 11.sp)
+            }
+            IconButton(
+                onClick = {
+                    darkTint = !darkTint
+                    PdfReaderStore.setDarkTint(context, darkTint)
+                    haptics(MedVaultHaptics.Kind.SELECTION)
+                },
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(if (darkTint) Icons.Default.LightMode else Icons.Default.DarkMode, "Dark tint", tint = if (darkTint) Color(0xFFFFD580) else Color.White, modifier = Modifier.size(18.dp))
+            }
+            IconButton(onClick = { onOpenFull(file, title) }, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Default.OpenInNew, "Full viewer", tint = MedVaultIOS.accentPrimary, modifier = Modifier.size(18.dp))
+            }
+            TextButton(onClick = onClose, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                Text("Workspace", color = MedVaultIOS.accentPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        Box(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(if (darkTint) Color(0xFF0A0B0F) else Color(0xFF14161D))
+                .pointerInput(currentPage, pageCount, scale) {
+                    if (scale <= 1.05f && pageCount > 1) {
+                        var totalDrag = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { totalDrag = 0f },
+                            onHorizontalDrag = { _, dragAmount -> totalDrag += dragAmount },
+                            onDragEnd = {
+                                if (totalDrag < -90f && currentPage + 1 < pageCount) {
+                                    currentPage++
+                                    haptics(MedVaultHaptics.Kind.SELECTION)
+                                } else if (totalDrag > 90f && currentPage > 0) {
+                                    currentPage--
+                                    haptics(MedVaultHaptics.Kind.SELECTION)
+                                }
+                            }
+                        )
+                    }
+                }
+                .pointerInput(currentPage) {
+                    detectTapGestures(onDoubleTap = {
+                        if (scale > 1.2f) { scale = 1f; offset = Offset.Zero } else { scale = 2.2f }
+                    })
+                }
+                .pointerInput(currentPage) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        val next = (scale * zoom).coerceIn(1f, 4f)
+                        scale = next
+                        offset = if (next > 1.02f) Offset((offset.x + pan.x).coerceIn(-500f * (next - 1f), 500f * (next - 1f)), (offset.y + pan.y).coerceIn(-700f * (next - 1f), 700f * (next - 1f))) else Offset.Zero
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            if (loading) {
+                CircularProgressIndicator(color = MedVaultIOS.accentPrimary)
+            } else if (bitmap != null) {
+                Image(
+                    bitmap = bitmap!!.asImageBitmap(),
+                    contentDescription = "PDF page ${currentPage + 1}",
+                    contentScale = ContentScale.Fit,
+                    colorFilter = if (darkTint) darkMatrix else null,
+                    modifier = Modifier.fillMaxSize().padding(4.dp).graphicsLayer {
+                        scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y
+                    }
+                )
+            } else {
+                Text("Unable to render PDF.", color = MedVaultIOS.textSecondary, fontSize = 12.sp)
+            }
+        }
+
+        if (pageCount > 1) {
+            Row(
+                Modifier.fillMaxWidth().background(Color(0xFF101726)).padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                IconButton(enabled = currentPage > 0, onClick = { currentPage--; haptics(MedVaultHaptics.Kind.SELECTION) }, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Default.ChevronLeft, "Previous page", tint = if (currentPage > 0) Color.White else MedVaultIOS.textTertiary)
+                }
+                Slider(
+                    value = currentPage.toFloat(),
+                    onValueChange = { currentPage = it.toInt().coerceIn(0, pageCount - 1) },
+                    valueRange = 0f..(pageCount - 1).toFloat(),
+                    colors = SliderDefaults.colors(thumbColor = MedVaultIOS.accentPrimary, activeTrackColor = MedVaultIOS.accentPrimary, inactiveTrackColor = Color.White.copy(alpha = 0.16f)),
+                    modifier = Modifier.weight(1f).height(24.dp).padding(horizontal = 6.dp)
+                )
+                IconButton(enabled = currentPage < pageCount - 1, onClick = { currentPage++; haptics(MedVaultHaptics.Kind.SELECTION) }, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Default.ChevronRight, "Next page", tint = if (currentPage < pageCount - 1) Color.White else MedVaultIOS.textTertiary)
+                }
+            }
+        }
+    }
+}

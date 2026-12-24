@@ -39,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -658,7 +659,71 @@ fun TelegramDocumentLibraryScreen(
                     Button(onClick = onManageSources) { Icon(Icons.Default.Settings, null); Spacer(Modifier.width(6.dp)); Text("Configure library") }
                 }
             }
-        } else if (selectedTopic == null && documentSearch.isBlank()) {
+        } else {
+        val openPdfTopic: (TelegramForumTopic) -> Unit = { topic ->
+            selectedTopic = topic
+            documentSearch = ""
+            val cacheKey = "${sourceEdition.name}:${topic.chatId}:${topic.topicId}"
+            val cachedDocuments = state.documentsCache[cacheKey]
+                ?: repo?.cachedDocumentsForTopic(topic)?.takeIf { it.isNotEmpty() }?.also {
+                    state.documentsCache[cacheKey] = it
+                }
+            documents = cachedDocuments.orEmpty()
+            busy = cachedDocuments == null
+            error = null
+            repo?.loadAllTopicMessages(topic) { result ->
+                StudyMain.post {
+                    busy = false
+                    result.onSuccess { messages ->
+                        val freshDocuments = messages.mapNotNull { TelegramPdfDocument.fromMessage(topic.chatId, topic.topicId, it, topic.name) }
+                            .distinctBy { it.stableId }
+                        documents = freshDocuments
+                        state.documentsCache[cacheKey] = freshDocuments
+                    }.onFailure {
+                        if (cachedDocuments == null) error = it.message
+                    }
+                }
+            }
+        }
+        val isTabletMasterDetail = LocalConfiguration.current.screenWidthDp >= 840 && topics.isNotEmpty() && documentSearch.isBlank()
+        LaunchedEffect(isTabletMasterDetail, topics) {
+            if (isTabletMasterDetail && selectedTopic == null) {
+                topics.firstOrNull()?.let(openPdfTopic)
+            }
+        }
+        Row(Modifier.weight(1f).fillMaxWidth()) {
+            if (isTabletMasterDetail) {
+                LazyColumn(
+                    modifier = Modifier.width(288.dp).fillMaxHeight().padding(end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp)
+                ) {
+                    items(topics, key = { it.topicId }) { topic ->
+                        val active = selectedTopic?.topicId == topic.topicId
+                        Card(
+                            Modifier.fillMaxWidth().iosPressable { openPdfTopic(topic) },
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (active) StudyAccent.copy(alpha = 0.16f) else MedVaultIOS.bgSurfacePrimary
+                            ),
+                            shape = RoundedCornerShape(16.dp),
+                            border = androidx.compose.foundation.BorderStroke(
+                                if (active) 1.2.dp else 0.75.dp,
+                                if (active) StudyAccent.copy(alpha = 0.65f) else MedVaultIOS.borderHairline
+                            )
+                        ) {
+                            Row(Modifier.fillMaxWidth().padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.FolderOpen, null, tint = StudyAccent, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Text(topic.name, Modifier.weight(1f), fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+                Box(Modifier.width(1.dp).fillMaxHeight().background(Color.White.copy(alpha = 0.08f)))
+                Spacer(Modifier.width(14.dp))
+            }
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+        if (selectedTopic == null && documentSearch.isBlank() && !isTabletMasterDetail) {
             if (error != null && topics.isEmpty()) {
                 Card(Modifier.fillMaxWidth().liquidGlassCard(18.dp), colors = CardDefaults.cardColors(containerColor = Color.Transparent)) {
                     Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -672,31 +737,7 @@ fun TelegramDocumentLibraryScreen(
             LazyColumn(state = documentListState, verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 104.dp)) {
                 items(topics, key = { it.topicId }) { topic ->
                     Card(
-                        Modifier.animateItem().fillMaxWidth().liquidGlassCard(18.dp).iosPressable {
-                            selectedTopic = topic
-                            documentSearch = ""
-                            val cacheKey = "${sourceEdition.name}:${topic.chatId}:${topic.topicId}"
-                            val cachedDocuments = state.documentsCache[cacheKey]
-                                ?: repo?.cachedDocumentsForTopic(topic)?.takeIf { it.isNotEmpty() }?.also {
-                                    state.documentsCache[cacheKey] = it
-                                }
-                            documents = cachedDocuments.orEmpty()
-                            busy = cachedDocuments == null
-                            error = null
-                            repo?.loadAllTopicMessages(topic) { result ->
-                                StudyMain.post {
-                                    busy = false
-                                    result.onSuccess { messages ->
-                                        val freshDocuments = messages.mapNotNull { TelegramPdfDocument.fromMessage(topic.chatId, topic.topicId, it, topic.name) }
-                                            .distinctBy { it.stableId }
-                                        documents = freshDocuments
-                                        state.documentsCache[cacheKey] = freshDocuments
-                                    }.onFailure {
-                                        if (cachedDocuments == null) error = it.message
-                                    }
-                                }
-                            }
-                        },
+                        Modifier.animateItem().fillMaxWidth().liquidGlassCard(18.dp).iosPressable { openPdfTopic(topic) },
                         colors = CardDefaults.cardColors(containerColor = MedVaultIOS.bgSurfacePrimary),
                         shape = RoundedCornerShape(18.dp),
                         border = androidx.compose.foundation.BorderStroke(0.75.dp, MedVaultIOS.borderHairline)
@@ -829,6 +870,9 @@ fun TelegramDocumentLibraryScreen(
                     items(4) { SkeletonBox(Modifier.fillMaxWidth().height(112.dp), cornerRadius = 18.dp) }
                 }
             }
+        }
+            }
+        }
         }
         status?.let { Text(it, color = StudyAccent, fontSize = 12.sp) }
     }
