@@ -346,12 +346,24 @@ final class DownloadStore: ObservableObject {
         let ticket = coordinator.registerConsumer(
             fileId: entry.fileId,
             role: role,
-            owner: "download-\(stableId)-g\(generation)"
-        ) { [weak self] file in
-            Task { @MainActor [weak self] in
-                self?.processFileObject(file, expectedStableId: stableId, expectedGeneration: generation)
+            owner: "download-\(stableId)-g\(generation)",
+            onUpdate: { [weak self] file in
+                Task { @MainActor [weak self] in
+                    self?.processFileObject(file, expectedStableId: stableId, expectedGeneration: generation)
+                }
+            },
+            onNeedsFullDownload: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self,
+                          self.transferGenerations[stableId] == generation,
+                          self.queue[stableId]?.status == .downloading,
+                          let currentTicket = self.activeTickets[stableId] else {
+                        return
+                    }
+                    self.dispatchTDLibDownload(for: entry, ticket: currentTicket, generation: generation)
+                }
             }
-        }
+        )
         activeTickets[stableId] = ticket
 
         coordinator.scheduleTransferOperation(ticket: ticket, client: client) { [weak self] activeTicket in
@@ -368,13 +380,15 @@ final class DownloadStore: ObservableObject {
 
     private func dispatchTDLibDownload(for entry: QueuedEntry, ticket: TDLibConsumerTicket, generation: Int) {
         let priority = entry.isPDF ? TelegramTdLibGuard.priorityPDF : TelegramTdLibGuard.priorityDownload
-        coordinator.markTransferDispatched(
-            fileId: entry.fileId,
-            generation: ticket.generation,
+        // Single-dispatch guarantee: share any already-active transfer for this fileId.
+        guard coordinator.claimDownloadDispatch(
+            ticket: ticket,
             offset: 0,
             limit: 0,
             priority: priority
-        )
+        ) else {
+            return
+        }
 
         let handle = client.sendRequest([
             "@type": "downloadFile",
