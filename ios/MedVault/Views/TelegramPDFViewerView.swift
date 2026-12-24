@@ -6,19 +6,33 @@ struct TelegramPDFViewerView: View {
     let stableId: String
     let telegramFileId: Int
     let localFilePath: String?
+    var chatId: Int64 = 0
+    var topicId: Int = 0
+    var messageId: Int64 = 0
+
+    @StateObject private var settings = AppSettingsStore.shared
+    @StateObject private var bookmarks = BookmarksStore.shared
 
     @State private var document: PDFDocument?
+    @State private var resolvedPath: String = ""
     @State private var progress: Double = 0
     @State private var currentPageIndex: Int = 0
     @State private var totalPages: Int = 0
+    @State private var sliderValue: Double = 0
     @State private var errorMessage: String?
     @State private var observerToken: UUID?
+    @State private var showingPageBookmarks = false
+    @State private var jumpToPageTrigger: Int?
+    @State private var toastText: String?
 
     init(studyDocument: TelegramStudyDocument, localFilePath: String? = nil) {
         self.title = studyDocument.title
         self.stableId = studyDocument.stableId
         self.telegramFileId = studyDocument.fileId
         self.localFilePath = localFilePath
+        self.chatId = studyDocument.chatId
+        self.topicId = studyDocument.topicId
+        self.messageId = studyDocument.messageId
     }
 
     init(title: String, stableId: String, localFilePath: String) {
@@ -34,22 +48,51 @@ struct TelegramPDFViewerView: View {
                 PDFKitRepresentable(
                     document: document,
                     initialPageIndex: currentPageIndex,
+                    jumpToPageIndex: $jumpToPageTrigger,
                     onPageChanged: { page, total in
                         currentPageIndex = page
                         totalPages = total
-                        savePageProgress(page: page, total: total)
+                        sliderValue = Double(page)
+                        settings.setLastPdfPage(page, for: stableId)
                     }
                 )
+                .colorInvert(settings.pdfDarkTint)
                 .ignoresSafeArea(edges: .bottom)
 
                 if totalPages > 0 {
-                    Text("Page \(currentPageIndex + 1) of \(totalPages)")
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(.ultraThinMaterial)
-                        .clipShape(Capsule())
-                        .padding(.bottom, 12)
+                    VStack(spacing: 6) {
+                        if totalPages > 1 {
+                            Slider(value: $sliderValue, in: 0...Double(totalPages - 1), step: 1) { editing in
+                                if !editing {
+                                    jumpToPageTrigger = Int(sliderValue)
+                                }
+                            }
+                            .tint(MedVaultTheme.accentPrimary)
+                        }
+                        HStack {
+                            Text("Page \(currentPageIndex + 1) of \(totalPages)")
+                                .font(.caption.weight(.medium))
+                            Spacer()
+                            Button {
+                                settings.togglePdfPageBookmark(
+                                    docKey: stableId,
+                                    docTitle: title,
+                                    filePath: resolvedPath,
+                                    pageIndex: currentPageIndex
+                                )
+                            } label: {
+                                let isMarked = settings.isPageBookmarked(docKey: stableId, pageIndex: currentPageIndex)
+                                Image(systemName: isMarked ? "bookmark.fill" : "bookmark")
+                                    .foregroundStyle(isMarked ? MedVaultTheme.accentAmber : .white)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(.ultraThinMaterial)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
                 }
             } else if let errorMessage {
                 VStack(spacing: 12) {
@@ -72,21 +115,124 @@ struct TelegramPDFViewerView: View {
                         .foregroundStyle(MedVaultTheme.textSecondary)
                 }
             }
+
+            if let toastText {
+                Text(toastText)
+                    .font(.caption.bold())
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(.black.opacity(0.8))
+                    .clipShape(Capsule())
+                    .padding(.bottom, 84)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(MedVaultTheme.bgCanvas.ignoresSafeArea())
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    settings.pdfDarkTint.toggle()
+                } label: {
+                    Image(systemName: settings.pdfDarkTint ? "sun.max.fill" : "moon.fill")
+                }
+
+                Button {
+                    showingPageBookmarks = true
+                } label: {
+                    Image(systemName: "list.bullet.rectangle")
+                }
+
+                Menu {
+                    Button {
+                        PlannerDatabase.shared.quickAddRevisionTask(title: "Review PDF: \(title)", subject: "Notes")
+                        showToast("Added to Revision Planner")
+                    } label: {
+                        Label("Add to Revision Planner", systemImage: "calendar.badge.plus")
+                    }
+
+                    if chatId != 0 {
+                        Button {
+                            bookmarks.toggleBookmark(
+                                type: "pdf",
+                                stableId: stableId,
+                                title: title,
+                                edition: settings.activeEdition.rawValue,
+                                chatId: chatId,
+                                topicId: topicId,
+                                messageId: messageId,
+                                page: currentPageIndex
+                            )
+                        } label: {
+                            let isSaved = bookmarks.isBookmarked(type: "pdf", stableId: stableId)
+                            Label(isSaved ? "Remove Bookmark" : "Bookmark PDF", systemImage: isSaved ? "bookmark.slash" : "bookmark")
+                        }
+                    }
+
+                    if !resolvedPath.isEmpty {
+                        ShareLink(item: URL(fileURLWithPath: resolvedPath)) {
+                            Label("Open / Share Externally", systemImage: "square.and.arrow.up")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+            }
+        }
+        .sheet(isPresented: $showingPageBookmarks) {
+            NavigationStack {
+                let docBookmarks = settings.pdfPageBookmarks.filter { $0.docKey == stableId }
+                List {
+                    if docBookmarks.isEmpty {
+                        Text("No bookmarked pages in this PDF yet.")
+                            .foregroundStyle(MedVaultTheme.textSecondary)
+                    } else {
+                        ForEach(docBookmarks) { bm in
+                            Button {
+                                jumpToPageTrigger = bm.pageIndex
+                                showingPageBookmarks = false
+                            } label: {
+                                HStack {
+                                    Text("Page \(bm.pageIndex + 1)")
+                                        .font(.headline)
+                                    Spacer()
+                                    if !bm.note.isEmpty {
+                                        Text(bm.note)
+                                            .font(.caption)
+                                            .foregroundStyle(MedVaultTheme.textSecondary)
+                                    }
+                                }
+                            }
+                        }
+                        .onDelete { indices in
+                            for index in indices {
+                                settings.removePdfPageBookmark(docBookmarks[index])
+                            }
+                        }
+                    }
+                }
+                .navigationTitle("Bookmarked Pages")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close") { showingPageBookmarks = false }
+                    }
+                }
+            }
+        }
         .onAppear(perform: loadPDF)
         .onDisappear(perform: cleanupObserver)
     }
 
     private func loadPDF() {
-        currentPageIndex = UserDefaults.standard.integer(forKey: pageStorageKey)
+        currentPageIndex = settings.lastPdfPage(for: stableId)
+        sliderValue = Double(currentPageIndex)
 
         if let localFilePath,
            FileManager.default.fileExists(atPath: localFilePath),
            let doc = PDFDocument(url: URL(fileURLWithPath: localFilePath)) {
+            self.resolvedPath = localFilePath
             self.document = doc
             self.totalPages = doc.pageCount
             return
@@ -110,7 +256,7 @@ struct TelegramPDFViewerView: View {
         TelegramAuthManager.shared.sendRequest([
             "@type": "downloadFile",
             "file_id": telegramFileId,
-            "priority": 32,
+            "priority": 22,
             "offset": 0,
             "limit": 0,
             "synchronous": false
@@ -142,6 +288,7 @@ struct TelegramPDFViewerView: View {
             }
             if completed, !path.isEmpty, FileManager.default.fileExists(atPath: path) {
                 if let doc = PDFDocument(url: URL(fileURLWithPath: path)) {
+                    self.resolvedPath = path
                     self.document = doc
                     self.totalPages = doc.pageCount
                     self.cleanupObserver()
@@ -159,19 +306,29 @@ struct TelegramPDFViewerView: View {
         }
     }
 
-    private var pageStorageKey: String {
-        "pdf_last_page_\(stableId)"
+    private func showToast(_ text: String) {
+        toastText = text
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            if toastText == text { toastText = nil }
+        }
     }
+}
 
-    private func savePageProgress(page: Int, total: Int) {
-        UserDefaults.standard.set(page, forKey: pageStorageKey)
-        UserDefaults.standard.set(total, forKey: "\(pageStorageKey)_total")
+private extension View {
+    @ViewBuilder
+    func colorInvert(_ enabled: Bool) -> some View {
+        if enabled {
+            self.colorInvert()
+        } else {
+            self
+        }
     }
 }
 
 struct PDFKitRepresentable: UIViewRepresentable {
     let document: PDFDocument
     let initialPageIndex: Int
+    @Binding var jumpToPageIndex: Int?
     let onPageChanged: (Int, Int) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -200,6 +357,14 @@ struct PDFKitRepresentable: UIViewRepresentable {
     func updateUIView(_ uiView: PDFView, context: Context) {
         if uiView.document !== document {
             uiView.document = document
+        }
+        if let target = jumpToPageIndex,
+           target >= 0, target < document.pageCount,
+           let page = document.page(at: target) {
+            uiView.go(to: page)
+            DispatchQueue.main.async {
+                jumpToPageIndex = nil
+            }
         }
     }
 

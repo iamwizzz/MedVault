@@ -1,41 +1,30 @@
 import Foundation
 
 enum MedVaultTab: String, CaseIterable, Identifiable {
-    case feed
-    case library
-    case planner
-    case downloads
+    case home
+    case videos
+    case qbank
+    case offline
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .feed: return "Home"
-        case .library: return "Library"
-        case .planner: return "Planner"
-        case .downloads: return "Downloads"
+        case .home: return "Home"
+        case .videos: return "Lectures"
+        case .qbank: return "QBank"
+        case .offline: return "Offline"
         }
     }
 
     var systemImage: String {
         switch self {
-        case .feed: return "house.fill"
-        case .library: return "books.vertical.fill"
-        case .planner: return "calendar"
-        case .downloads: return "arrow.down.circle.fill"
+        case .home: return "house.fill"
+        case .videos: return "play.rectangle.on.rectangle.fill"
+        case .qbank: return "checklist"
+        case .offline: return "arrow.down.circle.fill"
         }
     }
-}
-
-struct DriveItem: Identifiable, Codable, Hashable {
-    let id: String
-    let name: String
-    let mimeType: String
-    var thumbnailLink: String?
-    var size: Int64?
-    var accountId: String = "default"
-    var sharedDriveId: String?
-    var isSharedDriveRoot: Bool = false
 }
 
 struct DownloadedLecture: Identifiable, Codable, Hashable {
@@ -63,7 +52,7 @@ struct WatchRecord: Identifiable, Codable, Hashable {
     let durationMs: Int64
     let updatedAt: Int64
     let completed: Bool
-    var accountId: String = "default"
+    var accountId: String = "telegram-local"
 }
 
 struct TelegramSourceCandidate: Identifiable, Codable, Hashable {
@@ -101,6 +90,32 @@ struct TelegramLecture: Identifiable, Codable, Hashable {
     var thumbnailFileId: Int?
     let messageDate: Int
     var subjectName: String = ""
+
+    var displayTitle: String {
+        let lower = title.lowercased()
+        for ext in [".mp4", ".mkv", ".webm", ".mov", ".m4v"] {
+            if lower.hasSuffix(ext) {
+                return String(title.dropLast(ext.count))
+            }
+        }
+        return title
+    }
+}
+
+struct TelegramStudyDocument: Identifiable, Codable, Hashable {
+    var id: String { stableId }
+    let stableId: String
+    let chatId: Int64
+    let topicId: Int
+    let messageId: Int64
+    let title: String
+    let fileName: String
+    var caption: String = ""
+    let fileId: Int
+    let fileSizeBytes: Int64
+    let mimeType: String
+    let messageDate: Int
+    var subjectName: String = ""
 }
 
 enum MedVaultEdition: String, CaseIterable, Codable {
@@ -118,6 +133,20 @@ enum MedVaultEdition: String, CaseIterable, Codable {
     case qbank = "QBANK"
     case tests = "TESTS"
 
+    static var primaryEditions: [MedVaultEdition] { [.m, .p, .u] }
+
+    static var sourceRoles: [MedVaultEdition] {
+        [.m, .p, .u, .qbankM, .qbankP, .qbankU, .revision, .notes]
+    }
+
+    var qbankEdition: MedVaultEdition {
+        switch self {
+        case .p: return .qbankP
+        case .u: return .qbankU
+        default: return .qbankM
+        }
+    }
+
     var displayName: String {
         switch self {
         case .m: return "Edition M"
@@ -130,49 +159,192 @@ enum MedVaultEdition: String, CaseIterable, Codable {
         case .notesP: return "Notes P"
         case .notesU: return "Notes U"
         case .revision: return "Rapid Revision"
-        case .notes: return "Study Notes"
-        case .qbank: return "QBank"
+        case .notes: return "Notes Vault"
+        case .qbank: return "QBank Vault"
         case .tests: return "Grand Tests"
         }
     }
 }
 
-struct TelegramStudyDocument: Identifiable, Codable, Hashable {
-    var id: String { stableId }
-    let stableId: String
+// MARK: - Bookmarks, Timestamps & Image Notes
+
+struct MedVaultBookmark: Identifiable, Codable, Hashable {
+    var id: String { key }
+    let key: String // "{type}:{stableId}"
+    let type: String // "video" | "pdf"
+    let title: String
+    let edition: String
     let chatId: Int64
     let topicId: Int
     let messageId: Int64
+    var page: Int?
+}
+
+struct LectureTimestamp: Identifiable, Codable, Hashable {
+    var id: String { "\(timeMs):\(tag):\(title)" }
+    let timeMs: Int64
+    var title: String
+    var tag: String
+}
+
+struct LectureImageNote: Identifiable, Codable, Hashable {
+    let id: String
+    let lectureStableId: String
+    let lectureTitle: String
+    let subjectName: String
+    let timestampMs: Int64
+    let imagePath: String
+    var caption: String
+    let createdAt: Int64
+}
+
+struct PdfPageBookmark: Identifiable, Codable, Hashable {
+    var id: String { "\(docKey):\(pageIndex)" }
+    let docKey: String
+    let docTitle: String
+    let filePath: String
+    let pageIndex: Int
+    var note: String
+    let createdAt: Int64
+}
+
+// MARK: - Medical Updates & Content Feed
+
+struct ContentFeedItem: Identifiable, Codable, Hashable {
+    var id: String { "\(category):\(itemId)" }
+    let category: String
+    let itemId: String
     let title: String
-    let fileName: String
-    let fileId: Int
-    let fileSizeBytes: Int64
-    let mimeType: String
-    let messageDate: Int
+    let description: String
+    let url: String
+    let sourceName: String
+    let tier: String
+    let publishedAt: String
+    let collectedAt: String
+}
+
+// MARK: - QBank
+
+struct MedVaultMcq: Identifiable, Codable, Hashable {
+    let id: String
+    let subject: String
+    let question: String
+    let options: [String]
+    let answerIndex: Int
+    let explanation: String
+}
+
+// MARK: - Planner
+
+enum PlannerTaskStatus: String, CaseIterable, Codable {
+    case pending = "PENDING"
+    case inProgress = "IN_PROGRESS"
+    case completed = "COMPLETED"
+
+    var label: String {
+        switch self {
+        case .pending: return "Pending"
+        case .inProgress: return "In progress"
+        case .completed: return "Completed"
+        }
+    }
+
+    var next: PlannerTaskStatus {
+        switch self {
+        case .pending: return .inProgress
+        case .inProgress: return .completed
+        case .completed: return .pending
+        }
+    }
+}
+
+enum PlannerTaskType: String, CaseIterable, Codable {
+    case lecture = "Lecture"
+    case reading = "Reading"
+    case mcqs = "MCQs"
+    case revision = "Revision"
+    case practical = "Practical"
+    case assignment = "Assignment"
+    case custom = "Custom"
+    case study = "Study"
+}
+
+enum PlannerTaskPriority: String, CaseIterable, Codable {
+    case low = "Low"
+    case normal = "Normal"
+    case high = "High"
+}
+
+enum PlannerSessionStatus: String, CaseIterable, Codable {
+    case planned = "PLANNED"
+    case completed = "COMPLETED"
+    case skipped = "SKIPPED"
+}
+
+struct PlannerSubject: Identifiable, Codable, Hashable {
+    var id: Int64
+    var name: String
+    var shortName: String = ""
+    var colorArgb: Int64 = 0xFF0A84FF
+    var icon: String = "book.fill"
+    var sortOrder: Int = 0
+    var isArchived: Bool = false
+    var createdAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+}
+
+struct PlannerTopic: Identifiable, Codable, Hashable {
+    var id: Int64
+    var subjectId: Int64
+    var name: String
+    var parentTopicId: Int64?
+    var sortOrder: Int = 0
+    var isArchived: Bool = false
+    var createdAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+}
+
+struct PlannerTaskItem: Identifiable, Codable, Hashable {
+    var id: Int64
+    var title: String
     var subjectName: String = ""
-}
-
-struct ExamItem: Identifiable, Codable, Hashable {
-    var id: UUID = UUID()
-    var title: String
-    var examDate: Date
-    var category: String = "NEET PG"
-}
-
-struct RevisionTask: Identifiable, Codable, Hashable {
-    var id: UUID = UUID()
-    var title: String
-    var subject: String
-    var dueDate: Date
-    var isCompleted: Bool = false
+    var dueDate: String? // YYYY-MM-DD
+    var status: PlannerTaskStatus = .pending
+    var type: String = PlannerTaskType.study.rawValue
+    var priority: String = PlannerTaskPriority.normal.rawValue
+    var durationMinutes: Int = 30
     var notes: String = ""
+    var subjectId: Int64?
+    var topicId: Int64?
+    var createdAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    var completedAt: Int64?
 }
 
-struct DailyTarget: Identifiable, Codable, Hashable {
-    var id: UUID = UUID()
+struct PlannerSession: Identifiable, Codable, Hashable {
+    var id: Int64
     var title: String
-    var targetMinutes: Int
-    var completedMinutes: Int = 0
-    var dateKey: String // yyyy-MM-dd
+    var taskId: Int64?
+    var subjectId: Int64?
+    var topicId: Int64?
+    var startAt: Int64 // epoch ms
+    var endAt: Int64 // epoch ms
+    var status: PlannerSessionStatus = .planned
+    var actualDurationMinutes: Int?
+    var notes: String = ""
+    var createdAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
 }
 
+struct PlannerExam: Identifiable, Codable, Hashable {
+    var id: Int64
+    var name: String
+    var type: String = "University"
+    var examDate: String // YYYY-MM-DD
+    var notes: String = ""
+    var subjectIds: [Int64] = []
+    var createdAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+}
+
+struct PlannerReminderSettings: Codable, Equatable {
+    var sessionEnabled: Bool = true
+    var taskEnabled: Bool = true
+    var taskAdvanceEnabled: Bool = false
+    var examEnabled: Bool = true
+}

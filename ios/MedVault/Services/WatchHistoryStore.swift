@@ -43,6 +43,26 @@ final class WatchHistoryStore: ObservableObject {
         save()
     }
 
+    func markCompleted(fileId: String, name: String, completed: Bool) {
+        let existing = records[fileId]
+        let dur = max(existing?.durationMs ?? 1, 1)
+        let pos = completed ? dur : (existing?.positionMs ?? 0)
+        records[fileId] = WatchRecord(
+            fileId: fileId,
+            name: name,
+            positionMs: pos,
+            durationMs: dur,
+            updatedAt: Int64(Date().timeIntervalSince1970 * 1000),
+            completed: completed
+        )
+        save()
+    }
+
+    func replaceAll(_ newRecords: [String: WatchRecord]) {
+        records = newRecords
+        save()
+    }
+
     private func load() {
         guard let data = try? Data(contentsOf: fileURL),
               let decoded = try? JSONDecoder().decode([String: WatchRecord].self, from: data) else {

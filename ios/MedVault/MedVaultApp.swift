@@ -11,12 +11,15 @@ struct MedVaultApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootTabView()
-                .environmentObject(authManager)
-                .preferredColorScheme(.dark)
-                .onAppear {
-                    authManager.startIfNeeded()
-                }
+            LaunchFlowView {
+                RootTabView()
+            }
+            .environmentObject(authManager)
+            .preferredColorScheme(.dark)
+            .task {
+                authManager.startIfNeeded()
+                await ContentFeedService.shared.syncIfNeeded(force: false)
+            }
         }
     }
 
@@ -26,7 +29,7 @@ struct MedVaultApp: App {
             try session.setCategory(.playback, mode: .moviePlayback, options: [])
             try session.setActive(true)
         } catch {
-            // Non-fatal in Run 1 scaffold; background audio will be wired with player in Run 2.
+            // Audio session will be re-activated when playback starts.
         }
     }
 }

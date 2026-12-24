@@ -22,6 +22,8 @@ final class TelegramLibraryRepository: ObservableObject {
     @Published private(set) var lecturesByTopic: [String: [TelegramLecture]] = [:]
     @Published private(set) var documentsByTopic: [String: [TelegramStudyDocument]] = [:]
     @Published private(set) var isLoadingSources = false
+    @Published private(set) var thumbnailPaths: [Int: String] = [:]
+    @Published private(set) var floodWaitUntilMs: Int64 = 0
     @Published var lastError: String?
 
     private let authManager = TelegramAuthManager.shared
@@ -362,6 +364,32 @@ final class TelegramLibraryRepository: ObservableObject {
             .last?
             .lowercased() ?? ""
         return ["mp4", "m4v", "mov", "mkv", "webm", "avi", "mpeg", "mpg", "3gp"].contains(ext)
+    }
+
+    func cachedLecturesSnapshot() -> [TelegramLecture] {
+        lecturesByTopic.values.flatMap { $0 }
+    }
+
+    func cachedDocumentsSnapshot() -> [TelegramStudyDocument] {
+        documentsByTopic.values.flatMap { $0 }
+    }
+
+    func fetchThumbnailIfNeeded(fileId: Int?) async {
+        guard let fileId, fileId > 0, thumbnailPaths[fileId] == nil else { return }
+        if let resp = try? await sendTDLib([
+            "@type": "downloadFile",
+            "file_id": fileId,
+            "priority": 1,
+            "offset": 0,
+            "limit": 0,
+            "synchronous": true
+        ]),
+           let local = resp["local"] as? [String: Any],
+           let path = local["path"] as? String,
+           !path.isEmpty,
+           FileManager.default.fileExists(atPath: path) {
+            thumbnailPaths[fileId] = path
+        }
     }
 
     // MARK: - Async TDLib Bridge

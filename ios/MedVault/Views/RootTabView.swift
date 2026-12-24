@@ -1,37 +1,138 @@
 import SwiftUI
 
 struct RootTabView: View {
-    @State private var selectedTab: MedVaultTab = .feed
+    @State private var selectedTab: MedVaultTab = .home
     @EnvironmentObject private var authManager: TelegramAuthManager
+    @ObservedObject private var pm = PlayerManager.shared
 
     var body: some View {
-        TabView(selection: $selectedTab) {
-            FeedHomeView(selectedTab: $selectedTab)
-                .tabItem {
-                    Label(MedVaultTab.feed.title, systemImage: MedVaultTab.feed.systemImage)
-                }
-                .tag(MedVaultTab.feed)
+        ZStack(alignment: .bottom) {
+            TabView(selection: $selectedTab) {
+                FeedHomeView(selectedTab: $selectedTab)
+                    .tabItem {
+                        Label(MedVaultTab.home.title, systemImage: MedVaultTab.home.systemImage)
+                    }
+                    .tag(MedVaultTab.home)
 
-            LibraryView()
-                .tabItem {
-                    Label(MedVaultTab.library.title, systemImage: MedVaultTab.library.systemImage)
+                NavigationStack {
+                    LibraryView()
                 }
-                .tag(MedVaultTab.library)
+                .tabItem {
+                    Label(MedVaultTab.videos.title, systemImage: MedVaultTab.videos.systemImage)
+                }
+                .tag(MedVaultTab.videos)
 
-            PlannerView()
-                .tabItem {
-                    Label(MedVaultTab.planner.title, systemImage: MedVaultTab.planner.systemImage)
+                NavigationStack {
+                    DocumentLibraryView(mode: .qbank)
                 }
-                .tag(MedVaultTab.planner)
+                .tabItem {
+                    Label(MedVaultTab.qbank.title, systemImage: MedVaultTab.qbank.systemImage)
+                }
+                .tag(MedVaultTab.qbank)
 
-            DownloadsView()
-                .tabItem {
-                    Label(MedVaultTab.downloads.title, systemImage: MedVaultTab.downloads.systemImage)
-                }
-                .tag(MedVaultTab.downloads)
+                DownloadsView()
+                    .tabItem {
+                        Label(MedVaultTab.offline.title, systemImage: MedVaultTab.offline.systemImage)
+                    }
+                    .tag(MedVaultTab.offline)
+            }
+            .tint(MedVaultTheme.accentPrimary)
+
+            if pm.isMiniPlayerVisible {
+                MiniPlayerOverlay()
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 56)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
-        .tint(MedVaultTheme.accentPrimary)
         .background(MedVaultTheme.bgCanvas.ignoresSafeArea())
+        .fullScreenCover(isPresented: $pm.isPresentedFullscreen) {
+            TelegramVideoPlayerView()
+        }
+    }
+}
+
+// MARK: - Mini Player Overlay
+
+private struct MiniPlayerOverlay: View {
+    @ObservedObject private var pm = PlayerManager.shared
+    @State private var dragOffsetX: CGFloat = 0
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Image(systemName: "play.rectangle.fill")
+                    .font(.title2)
+                    .foregroundStyle(MedVaultTheme.accentPrimary)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(pm.currentTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(MedVaultTheme.textPrimary)
+                        .lineLimit(1)
+                    if !pm.currentSubject.isEmpty {
+                        Text(pm.currentSubject)
+                            .font(.caption2)
+                            .foregroundStyle(MedVaultTheme.textSecondary)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer()
+
+                Button {
+                    pm.seek(by: -10)
+                } label: {
+                    Image(systemName: "gobackward.10")
+                        .font(.body)
+                }
+
+                Button {
+                    pm.togglePlayPause()
+                } label: {
+                    Image(systemName: pm.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.title3)
+                }
+
+                Button {
+                    pm.closeCompletely()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.bold())
+                        .foregroundStyle(MedVaultTheme.textSecondary)
+                }
+            }
+            .foregroundStyle(MedVaultTheme.textPrimary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+
+            if pm.durationSeconds > 0 {
+                ProgressView(value: min(max(pm.currentSeconds / pm.durationSeconds, 0), 1))
+                    .tint(MedVaultTheme.accentPrimary)
+            }
+        }
+        .background(.ultraThinMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(MedVaultTheme.borderHairline, lineWidth: 1)
+        )
+        .offset(x: dragOffsetX)
+        .onTapGesture {
+            pm.expandFromMiniPlayer()
+        }
+        .gesture(
+            DragGesture()
+                .onChanged { value in
+                    dragOffsetX = value.translation.width
+                }
+                .onEnded { value in
+                    if abs(value.translation.width) > 110 {
+                        pm.closeCompletely()
+                    }
+                    withAnimation { dragOffsetX = 0 }
+                }
+        )
     }
 }
 
@@ -39,20 +140,27 @@ struct RootTabView: View {
 
 private struct FeedHomeView: View {
     @Binding var selectedTab: MedVaultTab
+
     @EnvironmentObject private var authManager: TelegramAuthManager
     @StateObject private var planner = PlannerDatabase.shared
     @StateObject private var watchHistory = WatchHistoryStore.shared
-    @StateObject private var downloads = DownloadStore.shared
+    @StateObject private var settings = AppSettingsStore.shared
+    @StateObject private var qbank = QBankStore.shared
+    @StateObject private var repository = TelegramLibraryRepository.shared
+
+    @State private var showingSpotlight = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    statusBanner
-
                     if let exam = planner.nextUpcomingExam {
-                        nextExamBanner(exam)
+                        examBanner(exam)
+                    } else if let session = planner.nextPlannedSession {
+                        sessionBanner(session)
                     }
+
+                    continueWatchingCard
 
                     VStack(alignment: .leading, spacing: 10) {
                         Text("QUICK ACCESS")
@@ -60,90 +168,224 @@ private struct FeedHomeView: View {
                             .foregroundStyle(MedVaultTheme.textSecondary)
 
                         HStack(spacing: 12) {
-                            quickActionCard(
-                                title: "Telegram Library",
-                                subtitle: authManager.state.isReady ? "Browse topics" : "Sign in",
-                                icon: "books.vertical.fill",
-                                tint: MedVaultTheme.accentPrimary
-                            ) {
-                                selectedTab = .library
+                            NavigationLink {
+                                DocumentLibraryView(mode: .notes)
+                            } label: {
+                                quickTile(title: "Notes Vault", subtitle: "PDFs & Slides", icon: "doc.text.fill", tint: MedVaultTheme.accentGreen)
                             }
+                            .buttonStyle(.plain)
 
-                            quickActionCard(
-                                title: "Study Planner",
-                                subtitle: "\(planner.tasks.filter { !$0.isCompleted }.count) pending",
-                                icon: "calendar",
-                                tint: MedVaultTheme.accentAmber
-                            ) {
-                                selectedTab = .planner
+                            NavigationLink {
+                                PlannerView()
+                            } label: {
+                                quickTile(title: "Study Planner", subtitle: "\(planner.tasks.filter { $0.status != .completed }.count) pending", icon: "calendar", tint: MedVaultTheme.accentAmber)
                             }
+                            .buttonStyle(.plain)
                         }
 
-                        quickActionCard(
-                            title: "Offline Downloads",
-                            subtitle: "\(downloads.downloadedLectures.count) lectures · \(downloads.downloadedPDFs.count) PDFs",
-                            icon: "arrow.down.circle.fill",
-                            tint: MedVaultTheme.accentGreen
-                        ) {
-                            selectedTab = .downloads
+                        HStack(spacing: 12) {
+                            NavigationLink {
+                                BookmarksView()
+                            } label: {
+                                quickTile(title: "Bookmarks", subtitle: "\(BookmarksStore.shared.bookmarks.count) saved", icon: "bookmark.fill", tint: MedVaultTheme.accentPrimary)
+                            }
+                            .buttonStyle(.plain)
+
+                            NavigationLink {
+                                LibraryView(fixedEdition: .revision)
+                            } label: {
+                                quickTile(title: "Rapid Revision", subtitle: "High-yield videos", icon: "bolt.fill", tint: MedVaultTheme.accentRed)
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        HStack(spacing: 12) {
+                            NavigationLink {
+                                QBankPracticeView(dailyMode: true)
+                            } label: {
+                                quickTile(
+                                    title: "Daily Dose",
+                                    subtitle: qbank.dailyCompletedToday ? "✓ Done · \(qbank.streak)d" : "Streak \(qbank.streak)d",
+                                    icon: "flame.fill",
+                                    tint: MedVaultTheme.accentAmber
+                                )
+                            }
+                            .buttonStyle(.plain)
+
+                            NavigationLink {
+                                MedicalUpdatesView()
+                            } label: {
+                                quickTile(title: "Medical Updates", subtitle: "Exam radar & news", icon: "newspaper.fill", tint: MedVaultTheme.accentPrimary)
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
 
                     let recent = watchHistory.recentRecords(limit: 5)
                     if !recent.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("CONTINUE WATCHING")
+                            Text("RECENTLY ACCESSED")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(MedVaultTheme.textSecondary)
 
                             ForEach(recent) { record in
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(record.name)
-                                            .font(.subheadline.weight(.medium))
-                                            .foregroundStyle(MedVaultTheme.textPrimary)
-                                            .lineLimit(1)
-                                        let pct = record.durationMs > 0
-                                            ? Int((Double(record.positionMs) / Double(record.durationMs)) * 100)
-                                            : 0
-                                        Text(record.completed ? "Completed" : "\(min(max(pct, 0), 100))% watched")
-                                            .font(.caption)
-                                            .foregroundStyle(MedVaultTheme.textSecondary)
+                                Button {
+                                    openWatchRecord(record)
+                                } label: {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(record.name)
+                                                .font(.subheadline.weight(.medium))
+                                                .foregroundStyle(MedVaultTheme.textPrimary)
+                                                .lineLimit(1)
+                                            let pct = record.durationMs > 0
+                                                ? Int((Double(record.positionMs) / Double(record.durationMs)) * 100)
+                                                : 0
+                                            Text(record.completed ? "Completed" : "\(min(max(pct, 0), 100))% watched")
+                                                .font(.caption)
+                                                .foregroundStyle(record.completed ? MedVaultTheme.accentGreen : MedVaultTheme.textSecondary)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "play.circle.fill")
+                                            .foregroundStyle(MedVaultTheme.accentPrimary)
                                     }
-                                    Spacer()
+                                    .padding(12)
+                                    .background(MedVaultTheme.bgSurfacePrimary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 }
-                                .padding(12)
-                                .background(MedVaultTheme.bgSurfacePrimary)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .buttonStyle(.plain)
                             }
                         }
                     }
                 }
                 .padding(16)
+                .padding(.bottom, 72)
             }
             .background(MedVaultTheme.bgCanvas.ignoresSafeArea())
             .navigationTitle("MedVault")
+            .toolbar {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button {
+                        showingSpotlight = true
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                    }
+
+                    Menu {
+                        ForEach(MedVaultEdition.primaryEditions, id: \.self) { edition in
+                            Button {
+                                settings.activeEdition = edition
+                            } label: {
+                                HStack {
+                                    Text(edition.displayName)
+                                    if settings.activeEdition == edition {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        Text(settings.activeEdition.rawValue)
+                            .font(.caption.bold())
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(MedVaultTheme.bgSurfaceSecondary)
+                            .clipShape(Capsule())
+                    }
+
+                    NavigationLink {
+                        SettingsView()
+                    } label: {
+                        Image(systemName: "gearshape.fill")
+                    }
+                }
+            }
+            .sheet(isPresented: $showingSpotlight) {
+                SpotlightSearchView()
+            }
         }
     }
 
-    private func nextExamBanner(_ exam: ExamItem) -> some View {
-        let days = Calendar.current.dateComponents(
-            [.day],
-            from: Calendar.current.startOfDay(for: Date()),
-            to: Calendar.current.startOfDay(for: exam.examDate)
-        ).day ?? 0
+    @ViewBuilder
+    private var continueWatchingCard: some View {
+        let incomplete = watchHistory.recentRecords(limit: 10).first { !$0.completed && $0.durationMs > 0 }
+        let target = incomplete ?? watchHistory.recentRecords(limit: 1).first
 
-        return Button {
-            selectedTab = .planner
+        if let record = target {
+            Button {
+                openWatchRecord(record)
+            } label: {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("LECTURE · RESUME")
+                            .font(.caption2.bold())
+                            .foregroundStyle(MedVaultTheme.accentPrimary)
+                        Spacer()
+                        Image(systemName: "play.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(MedVaultTheme.accentPrimary)
+                    }
+                    Text(record.name)
+                        .font(.headline)
+                        .foregroundStyle(MedVaultTheme.textPrimary)
+                        .lineLimit(2)
+                    Text("Continue from \(formatMs(record.positionMs))")
+                        .font(.caption)
+                        .foregroundStyle(MedVaultTheme.textSecondary)
+                    if record.durationMs > 0 {
+                        ProgressView(value: min(max(Double(record.positionMs) / Double(record.durationMs), 0), 1))
+                            .tint(MedVaultTheme.accentPrimary)
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(MedVaultTheme.bgSurfacePrimary)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(MedVaultTheme.borderHairline, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+        } else {
+            Button {
+                selectedTab = .videos
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "play.rectangle.fill")
+                        .font(.title)
+                        .foregroundStyle(MedVaultTheme.accentPrimary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(authManager.state.isReady ? "Start Watching Lectures" : "Connect Telegram")
+                            .font(.headline)
+                            .foregroundStyle(MedVaultTheme.textPrimary)
+                        Text(authManager.state.isReady ? "Browse your configured edition in Lectures" : "Sign in to stream and download lectures")
+                            .font(.caption)
+                            .foregroundStyle(MedVaultTheme.textSecondary)
+                    }
+                    Spacer()
+                }
+                .padding(16)
+                .background(MedVaultTheme.bgSurfacePrimary)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func examBanner(_ exam: PlannerExam) -> some View {
+        let days = PlannerDatabase.daysBetweenToday(and: exam.examDate) ?? 0
+        return NavigationLink {
+            PlannerView()
         } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(exam.title)
+                    Text(days == 0 ? "EXAM TODAY" : "EXAM IN \(days) DAYS")
+                        .font(.caption2.bold())
+                        .foregroundStyle(MedVaultTheme.accentAmber)
+                    Text(exam.name)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(MedVaultTheme.textPrimary)
-                    Text("\(exam.category) · Tap to open Planner")
-                        .font(.caption)
-                        .foregroundStyle(MedVaultTheme.textSecondary)
                 }
                 Spacer()
                 Text("\(max(days, 0))d")
@@ -153,29 +395,52 @@ private struct FeedHomeView: View {
             .padding(14)
             .background(MedVaultTheme.bgSurfacePrimary)
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(MedVaultTheme.borderHairline, lineWidth: 1)
-            )
         }
         .buttonStyle(.plain)
     }
 
-    private var statusBanner: some View {
-        HStack(spacing: 12) {
-            Circle()
-                .fill(statusColor)
-                .frame(width: 10, height: 10)
+    private func sessionBanner(_ session: PlannerSession) -> some View {
+        let start = Date(timeIntervalSince1970: Double(session.startAt) / 1000.0)
+        return NavigationLink {
+            PlannerView()
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("TODAY'S NEXT BLOCK")
+                        .font(.caption2.bold())
+                        .foregroundStyle(MedVaultTheme.accentPrimary)
+                    Text(session.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(MedVaultTheme.textPrimary)
+                }
+                Spacer()
+                Text(start.formatted(date: .omitted, time: .shortened))
+                    .font(.caption.bold())
+                    .foregroundStyle(MedVaultTheme.accentPrimary)
+            }
+            .padding(14)
+            .background(MedVaultTheme.bgSurfacePrimary)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func quickTile(title: String, subtitle: String, icon: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Image(systemName: icon)
+                .font(.title3)
+                .foregroundStyle(tint)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Telegram TDLib")
+                Text(title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(MedVaultTheme.textPrimary)
-                Text(statusText)
+                Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(MedVaultTheme.textSecondary)
+                    .lineLimit(1)
             }
-            Spacer()
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
         .background(MedVaultTheme.bgSurfacePrimary)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -185,57 +450,21 @@ private struct FeedHomeView: View {
         )
     }
 
-    private var statusColor: Color {
-        switch authManager.state {
-        case .ready: return MedVaultTheme.accentGreen
-        case .failed: return MedVaultTheme.accentRed
-        case .waitingForPhone, .waitingForCode, .waitingForPassword: return MedVaultTheme.accentAmber
-        case .starting, .closed: return MedVaultTheme.textSecondary
+    private func openWatchRecord(_ record: WatchRecord) {
+        if let lecture = repository.cachedLecturesSnapshot().first(where: { $0.stableId == record.fileId }) {
+            PlayerManager.shared.open(lecture: lecture)
+        } else if let offline = DownloadStore.shared.downloadedLectures.first(where: { $0.fileId == record.fileId }) {
+            PlayerManager.shared.open(downloaded: offline)
+        } else {
+            selectedTab = .videos
         }
     }
 
-    private var statusText: String {
-        switch authManager.state {
-        case .starting: return "Initializing TDLib..."
-        case .waitingForPhone: return "Waiting for phone number"
-        case .waitingForCode: return "Waiting for login code"
-        case .waitingForPassword: return "Waiting for 2FA password"
-        case .ready(let userId): return "Connected (User ID: \(userId))"
-        case .failed(let message): return message
-        case .closed: return "Disconnected"
-        }
-    }
-
-    private func quickActionCard(
-        title: String,
-        subtitle: String,
-        icon: String,
-        tint: Color,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 10) {
-                Image(systemName: icon)
-                    .font(.title2)
-                    .foregroundStyle(tint)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(MedVaultTheme.textPrimary)
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(MedVaultTheme.textSecondary)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
-            .background(MedVaultTheme.bgSurfacePrimary)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(MedVaultTheme.borderHairline, lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
+    private func formatMs(_ ms: Int64) -> String {
+        let total = max(0, Int(ms / 1000))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        return String(format: "%02d:%02d:%02d", h, m, s)
     }
 }

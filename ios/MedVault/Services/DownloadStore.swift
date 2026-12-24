@@ -11,6 +11,12 @@ struct DownloadedPDF: Identifiable, Codable, Hashable {
 }
 
 struct ActiveDownloadItem: Identifiable, Equatable {
+    enum Status: String {
+        case downloading
+        case paused
+        case failed
+    }
+
     var id: String { stableId }
     let stableId: String
     let fileId: Int
@@ -19,6 +25,8 @@ struct ActiveDownloadItem: Identifiable, Equatable {
     var progress: Double
     var downloadedBytes: Int64
     var totalBytes: Int64
+    var status: Status = .downloading
+    var errorMessage: String?
 }
 
 @MainActor
@@ -50,6 +58,20 @@ final class DownloadStore: ObservableObject {
         startObservingTDLibUpdates()
     }
 
+    func totalVideoBytes() -> Int64 {
+        downloadedLectures.reduce(0) { sum, item in
+            let size = (try? FileManager.default.attributesOfItem(atPath: item.localPath)[.size] as? NSNumber)?.int64Value ?? 0
+            return sum + size
+        }
+    }
+
+    func totalPDFBytes() -> Int64 {
+        downloadedPDFs.reduce(0) { sum, item in
+            let size = (try? FileManager.default.attributesOfItem(atPath: item.localPath)[.size] as? NSNumber)?.int64Value ?? 0
+            return sum + size
+        }
+    }
+
     func localLecturePath(for stableId: String) -> String? {
         guard let item = downloadedLectures.first(where: { $0.fileId == stableId }),
               FileManager.default.fileExists(atPath: item.localPath) else {
@@ -66,7 +88,7 @@ final class DownloadStore: ObservableObject {
         return item.localPath
     }
 
-    // MARK: - Start / Cancel Downloads
+    // MARK: - Start / Pause / Resume / Cancel / Import
 
     func downloadLecture(_ lecture: TelegramLecture) {
         guard localLecturePath(for: lecture.stableId) == nil,
@@ -75,7 +97,7 @@ final class DownloadStore: ObservableObject {
         activeDownloads[lecture.stableId] = ActiveDownloadItem(
             stableId: lecture.stableId,
             fileId: lecture.fileId,
-            title: lecture.title,
+            title: lecture.displayTitle,
             isPDF: false,
             progress: 0,
             downloadedBytes: 0,
@@ -83,7 +105,7 @@ final class DownloadStore: ObservableObject {
         )
 
         pendingLectureMeta[lecture.fileId] = lecture
-        requestTDLibDownload(fileId: lecture.fileId)
+        requestTDLibDownload(fileId: lecture.fileId, priority: 12)
     }
 
     func downloadPDF(_ doc: TelegramStudyDocument) {
@@ -101,7 +123,26 @@ final class DownloadStore: ObservableObject {
         )
 
         pendingPDFMeta[doc.fileId] = doc
-        requestTDLibDownload(fileId: doc.fileId)
+        requestTDLibDownload(fileId: doc.fileId, priority: 22)
+    }
+
+    func pauseDownload(stableId: String) {
+        guard var item = activeDownloads[stableId] else { return }
+        item.status = .paused
+        activeDownloads[stableId] = item
+        TelegramAuthManager.shared.sendRequest([
+            "@type": "cancelDownloadFile",
+            "file_id": item.fileId,
+            "only_if_pending": false
+        ]) { _ in }
+    }
+
+    func resumeDownload(stableId: String) {
+        guard var item = activeDownloads[stableId] else { return }
+        item.status = .downloading
+        item.errorMessage = nil
+        activeDownloads[stableId] = item
+        requestTDLibDownload(fileId: item.fileId, priority: item.isPDF ? 22 : 12)
     }
 
     func cancelDownload(stableId: String) {
@@ -114,6 +155,59 @@ final class DownloadStore: ObservableObject {
             "file_id": item.fileId,
             "only_if_pending": false
         ]) { _ in }
+    }
+
+    func importLocalFile(from url: URL) {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { url.stopAccessingSecurityScopedResource() }
+        }
+        let ext = url.pathExtension.lowercased()
+        let fileName = url.lastPathComponent
+        let title = (fileName as NSString).deletingPathExtension
+        let stableId = "local:\(UUID().uuidString)"
+        let destURL = offlineDir.appendingPathComponent("local_\(UUID().uuidString.prefix(8))_\(fileName)")
+
+        do {
+            try FileManager.default.copyItem(at: url, to: destURL)
+        } catch {
+            return
+        }
+
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if ext == "pdf" {
+            let record = DownloadedPDF(
+                stableId: stableId,
+                title: title,
+                fileName: fileName,
+                localPath: destURL.path,
+                downloadedAt: nowMs,
+                subjectName: "Imported"
+            )
+            downloadedPDFs.insert(record, at: 0)
+        } else {
+            let record = DownloadedLecture(
+                fileId: stableId,
+                name: title,
+                localPath: destURL.path,
+                downloadId: nowMs,
+                downloadedAt: nowMs,
+                source: "local",
+                mimeType: "video/\(ext.isEmpty ? "mp4" : ext)"
+            )
+            downloadedLectures.insert(record, at: 0)
+        }
+        save()
+    }
+
+    func clearWatchedLectures(completedIds: Set<String>) -> Int {
+        let toDelete = downloadedLectures.filter { completedIds.contains($0.fileId) }
+        for item in toDelete {
+            try? FileManager.default.removeItem(atPath: item.localPath)
+        }
+        downloadedLectures.removeAll { completedIds.contains($0.fileId) }
+        save()
+        return toDelete.count
     }
 
     func deleteLecture(_ lecture: DownloadedLecture) {
@@ -133,11 +227,11 @@ final class DownloadStore: ObservableObject {
     private var pendingLectureMeta: [Int: TelegramLecture] = [:]
     private var pendingPDFMeta: [Int: TelegramStudyDocument] = [:]
 
-    private func requestTDLibDownload(fileId: Int) {
+    private func requestTDLibDownload(fileId: Int, priority: Int) {
         TelegramAuthManager.shared.sendRequest([
             "@type": "downloadFile",
             "file_id": fileId,
-            "priority": 16,
+            "priority": priority,
             "offset": 0,
             "limit": 0,
             "synchronous": false
