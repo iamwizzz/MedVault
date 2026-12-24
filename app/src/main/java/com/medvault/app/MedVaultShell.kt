@@ -1103,6 +1103,10 @@ fun MedVaultOfflineScreen(
 
     var selectionMode by remember { mutableStateOf(false) }
     var selectedItems by remember { mutableStateOf<Set<String>>(emptySet()) }
+    androidx.activity.compose.BackHandler(enabled = selectionMode) {
+        selectionMode = false
+        selectedItems = emptySet()
+    }
     val allKeys = remember(downloadedLectures, pdfs) {
         downloadedLectures.map { "v:${it.fileId}:${it.accountId}" } + pdfs.map { "p:${it.absolutePath}" }
     }
@@ -1297,15 +1301,16 @@ fun MedVaultOfflineScreen(
                 item { Spacer(Modifier.height(8.dp)); Text("DOWNLOADED PDFs", color = ShellMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
             }
             items(pdfs, key = { it.absolutePath }) { file ->
+                val pdfTitle = remember(file.absolutePath) { TelegramPdfStore.displayTitle(context, file) }
                 Card(Modifier.fillMaxWidth().liquidGlassCard(16.dp), colors = CardDefaults.cardColors(containerColor = Color.Transparent)) {
                     val key = "p:${file.absolutePath}"
                     Row(Modifier.fillMaxWidth().padding(start = 13.dp, end = 5.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.PictureAsPdf, null, tint = Color(0xFFE45E5E))
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f).medVaultClickable {
-                            if (selectionMode) toggleSelection(key) else onOpenPdf(file, file.nameWithoutExtension)
+                            if (selectionMode) toggleSelection(key) else onOpenPdf(file, pdfTitle)
                         }.padding(vertical = 7.dp)) {
-                            Text(file.nameWithoutExtension, color = ShellInk, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(pdfTitle, color = ShellInk, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("${sizeLabel(file.length())} · Available offline", color = Color(0xFF62D7C8), fontSize = 11.sp)
                         }
                         if (selectionMode) {

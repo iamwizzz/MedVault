@@ -294,9 +294,7 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
                         Text(destination.label, color = PlannerInk, fontSize = 27.sp, fontWeight = FontWeight.Bold)
                     }
                     IconButton(onClick = { showReminderSettings = true }) { Icon(Icons.Default.NotificationsActive, "Reminder settings", tint = PlannerAccent) }
-                    if (!isTablet) {
-                        IconButton(onClick = onBack) { Icon(Icons.Default.Close, "Close planner", tint = PlannerMuted) }
-                    }
+                    IconButton(onClick = onBack) { Icon(Icons.Default.Close, "Close planner", tint = PlannerMuted) }
                 }
 
                 if (migrationError != null) {
