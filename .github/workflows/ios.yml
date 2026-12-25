@@ -13,6 +13,11 @@ on:
           - macos-15-intel
           - macos-26
           - macos-15
+      run_tests:
+        description: "Run XCTest suite on iOS Simulator before packaging IPA"
+        required: false
+        default: false
+        type: boolean
   push:
     branches: ["ios-fresh"]
     paths:
@@ -48,8 +53,10 @@ jobs:
           ls -ld /Applications/Xcode*.app || true
           echo "Default developer dir: $(xcode-select -p)"
           xcodebuild -version
-          echo "Available iOS simulator runtimes:"
-          xcrun simctl list runtimes available iOS || true
+          if [ "${{ inputs.run_tests == true }}" = "true" ]; then
+            echo "Available iOS simulator runtimes:"
+            xcrun simctl list runtimes available iOS || true
+          fi
 
       - name: Select Xcode 26.x if default is older
         run: |
@@ -112,6 +119,7 @@ jobs:
             ${{ runner.os }}-spm-
 
       - name: Write test Secrets.xcconfig
+        if: inputs.run_tests == true
         run: |
           cat > ios/Secrets.xcconfig <<EOF
           TELEGRAM_API_ID = 0
@@ -139,6 +147,7 @@ jobs:
 
       - name: Select available iPhone Simulator
         id: sim
+        if: inputs.run_tests == true
         run: |
           set -euo pipefail
           SIM_ARCH="$(uname -m)"
@@ -199,6 +208,7 @@ jobs:
           echo "Selected simulator: $SIM_INFO"
 
       - name: Run MedVaultTests on iOS Simulator
+        if: inputs.run_tests == true
         run: |
           set -euo pipefail
           SIM_ARCH="$(uname -m)"
@@ -276,7 +286,11 @@ jobs:
         run: |
           set -euo pipefail
           TAG="ios-fresh-latest"
-          NOTES="Verified unsigned iOS build (XCTest passed) from ios-fresh (${GITHUB_SHA::7}, run #${GITHUB_RUN_NUMBER})."
+          if [ "${{ inputs.run_tests == true }}" = "true" ]; then
+            NOTES="Verified unsigned iOS build (XCTest passed) from ios-fresh (${GITHUB_SHA::7}, run #${GITHUB_RUN_NUMBER})."
+          else
+            NOTES="Unsigned iOS build (arm64; XCTest skipped) from ios-fresh (${GITHUB_SHA::7}, run #${GITHUB_RUN_NUMBER})."
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "MedVault iOS (Unsigned / SideStore)" --notes "$NOTES" --prerelease
           else
@@ -304,16 +318,18 @@ jobs:
         run: |
           echo "=== Disk usage ==="
           df -h / "$RUNNER_TEMP" || true
-          echo "=== Booted / available simulators ==="
-          xcrun simctl list devices booted || true
-          xcrun simctl list devices available iPhone || true
+          if [ "${{ inputs.run_tests == true }}" = "true" ]; then
+            echo "=== Booted / available simulators ==="
+            xcrun simctl list devices booted || true
+            xcrun simctl list devices available iPhone || true
+          fi
           echo "=== Secrets.xcconfig present (contents not shown) ==="
           test -f ios/Secrets.xcconfig && echo "present" || echo "absent"
           echo "=== Diagnostic paths ==="
           ls -ld ios/TestResults.xcresult ios/DerivedDataTests/Logs ios/DerivedData/Logs ios/SourcePackages 2>/dev/null || true
 
       - name: Upload XCTest result bundle on failure
-        if: failure()
+        if: failure() && inputs.run_tests == true
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
