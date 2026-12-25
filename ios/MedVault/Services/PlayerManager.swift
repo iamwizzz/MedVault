@@ -355,7 +355,7 @@ final class PlayerManager: ObservableObject {
         currentSeconds = clamped
 
         // Use a small tolerance on remote streams to avoid fetching redundant GOP keyframes across TDLib.
-        let tolerance = isPlayingOffline ? CMTime.zero : CMTime(seconds: 0.5, preferredTimescale: 600)
+        let tolerance = (resourceLoader == nil) ? CMTime.zero : CMTime(seconds: 0.5, preferredTimescale: 600)
         item.cancelPendingSeeks()
         player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self, weak item, weak player] finished in
             Task { @MainActor [weak self, weak item, weak player] in
