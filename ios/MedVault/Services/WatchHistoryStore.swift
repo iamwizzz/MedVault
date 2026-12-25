@@ -10,6 +10,7 @@ final class WatchHistoryStore: ObservableObject {
     @Published private(set) var lastPersistenceError: String?
 
     private let fileURL: URL
+    private var loadFailed = false
 
     private init() {
         let baseURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -41,7 +42,8 @@ final class WatchHistoryStore: ObservableObject {
             positionMs: positionMs,
             durationMs: durationMs,
             updatedAt: nowMs,
-            completed: completed
+            completed: completed,
+            accountId: records[fileId]?.accountId ?? "telegram-local"
         )
         save()
     }
@@ -56,13 +58,15 @@ final class WatchHistoryStore: ObservableObject {
             positionMs: pos,
             durationMs: dur,
             updatedAt: Int64(Date().timeIntervalSince1970 * 1000),
-            completed: completed
+            completed: completed,
+            accountId: existing?.accountId ?? "telegram-local"
         )
         save()
     }
 
     func replaceAll(_ newRecords: [String: WatchRecord]) {
         records = newRecords
+        loadFailed = false
         save()
     }
 
@@ -71,8 +75,10 @@ final class WatchHistoryStore: ObservableObject {
         do {
             let data = try Data(contentsOf: fileURL)
             records = try JSONDecoder().decode([String: WatchRecord].self, from: data)
+            loadFailed = false
             lastPersistenceError = nil
         } catch {
+            loadFailed = true
             preserveCorruptCopy(of: fileURL)
             lastPersistenceError = "Failed to load watch history: \(error.localizedDescription)"
             Self.logger.error("Watch history load failed: \(error.localizedDescription, privacy: .public)")
@@ -80,6 +86,10 @@ final class WatchHistoryStore: ObservableObject {
     }
 
     private func save() {
+        guard !loadFailed else {
+            Self.logger.warning("Skipping watch history write after corrupt load to preserve backup")
+            return
+        }
         do {
             let data = try JSONEncoder().encode(records)
             try data.write(to: fileURL, options: .atomic)

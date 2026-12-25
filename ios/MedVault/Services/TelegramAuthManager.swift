@@ -533,9 +533,7 @@ final class TelegramAuthManager: ObservableObject, TDLibClientProtocol {
                 if (response["@type"] as? String) == "error" {
                     let code = (response["code"] as? NSNumber)?.intValue ?? -1
                     let rawMsg = response["message"] as? String ?? "Account request failed."
-                    if code == 429 || rawMsg.uppercased().contains("FLOOD_WAIT") {
-                        let digits = rawMsg.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
-                        let secs = max(Int(digits) ?? 5, 1)
+                    if let secs = TelegramTdLibGuard.parseFloodWaitSeconds(code: code, message: rawMsg) {
                         self?.publishError("Too many attempts. Please wait \(secs)s and try again.")
                     } else {
                         self?.publishError(rawMsg)

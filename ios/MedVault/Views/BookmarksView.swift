@@ -1,9 +1,9 @@
 import SwiftUI
 
 struct BookmarksView: View {
-    @StateObject private var bookmarks = BookmarksStore.shared
-    @StateObject private var settings = AppSettingsStore.shared
-    @StateObject private var repository = TelegramLibraryRepository.shared
+    @ObservedObject private var bookmarks = BookmarksStore.shared
+    @ObservedObject private var settings = AppSettingsStore.shared
+    @ObservedObject private var repository = TelegramLibraryRepository.shared
     @State private var tab = 0
     @State private var selectedStudyDocument: TelegramStudyDocument?
     @State private var selectedOfflinePDF: DownloadedPDF?

@@ -202,7 +202,7 @@ final class BookmarksStore: ObservableObject {
         bookmarks = loadJSON([MedVaultBookmark].self, from: bookmarksURL, label: "bookmarks") ?? bookmarks
         timestampsByLecture = loadJSON([String: [LectureTimestamp]].self, from: timestampsURL, label: "timestamps") ?? timestampsByLecture
         if let decodedNotes = loadJSON([LectureImageNote].self, from: imageNotesURL, label: "image notes") {
-            imageNotes = decodedNotes.filter { FileManager.default.fileExists(atPath: $0.imagePath) }
+            imageNotes = decodedNotes
         }
     }
 

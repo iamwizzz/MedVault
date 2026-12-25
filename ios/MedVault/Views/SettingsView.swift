@@ -3,7 +3,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject private var authManager: TelegramAuthManager
-    @StateObject private var settings = AppSettingsStore.shared
+    @ObservedObject private var settings = AppSettingsStore.shared
 
     var body: some View {
         List {
@@ -172,7 +172,7 @@ struct LibraryAccessLockView: View {
 }
 
 struct StudySourcesSettingsView: View {
-    @StateObject private var repository = TelegramLibraryRepository.shared
+    @ObservedObject private var repository = TelegramLibraryRepository.shared
     @State private var pickingRole: MedVaultEdition?
 
     var body: some View {

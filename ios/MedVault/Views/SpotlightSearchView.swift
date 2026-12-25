@@ -11,6 +11,10 @@ struct SpotlightSearchView: View {
     }
 
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var repository = TelegramLibraryRepository.shared
+    @ObservedObject private var downloads = DownloadStore.shared
+    @ObservedObject private var bookmarks = BookmarksStore.shared
+    @ObservedObject private var planner = PlannerDatabase.shared
     @State private var query = ""
     @State private var selectedPDF: DownloadedPDF?
     @State private var showPlanner = false
@@ -21,7 +25,7 @@ struct SpotlightSearchView: View {
 
         var list: [SearchResult] = []
 
-        for lecture in TelegramLibraryRepository.shared.cachedLecturesSnapshot() where lecture.displayTitle.localizedCaseInsensitiveContains(q) {
+        for lecture in repository.cachedLecturesSnapshot() where lecture.displayTitle.localizedCaseInsensitiveContains(q) {
             list.append(SearchResult(
                 id: "lec:\(lecture.stableId)",
                 kind: "Lecture",

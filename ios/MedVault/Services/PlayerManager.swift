@@ -144,9 +144,8 @@ final class PlayerManager: ObservableObject {
         isLandscapeFullscreen = enabled
         updateIdleTimer()
         if #available(iOS 16.0, *) {
-            guard let scene = UIApplication.shared.connectedScenes
-                .compactMap({ $0 as? UIWindowScene })
-                .first else { return }
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first else { return }
             let mask: UIInterfaceOrientationMask = enabled ? .landscape : .portrait
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
         }
@@ -298,7 +297,7 @@ final class PlayerManager: ObservableObject {
     func togglePlayPause() {
         guard let player else { return }
         cancelAutoPlayNext()
-        if player.timeControlStatus == .playing || (!userInitiatedPause && player.rate > 0) {
+        if player.timeControlStatus == .playing || player.timeControlStatus == .waitingToPlayAtSpecifiedRate || (!userInitiatedPause && player.rate > 0) {
             pause()
         } else {
             play()
@@ -313,8 +312,14 @@ final class PlayerManager: ObservableObject {
             seek(toSeconds: 0)
         }
         configureAudioSession()
-        player.play()
-        player.rate = isTempBoostActive ? 2.0 : playbackRate
+        let desired = isTempBoostActive ? 2.0 : playbackRate
+        if #available(iOS 16.0, *) {
+            player.defaultRate = desired
+            player.play()
+        } else {
+            player.play()
+            player.rate = desired
+        }
         updateNowPlayingInfo(force: true)
         updateIdleTimer()
     }
@@ -349,9 +354,10 @@ final class PlayerManager: ObservableObject {
         pendingSeekTarget = clamped
         currentSeconds = clamped
 
-        // Cancel stale pending seeks so rapid scrubbing lands on the latest requested position.
+        // Use a small tolerance on remote streams to avoid fetching redundant GOP keyframes across TDLib.
+        let tolerance = isPlayingOffline ? CMTime.zero : CMTime(seconds: 0.5, preferredTimescale: 600)
         item.cancelPendingSeeks()
-        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak item, weak player] finished in
+        player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self, weak item, weak player] finished in
             Task { @MainActor [weak self, weak item, weak player] in
                 guard let self, let player, let item,
                       self.playbackGeneration == expectedGen,
@@ -365,17 +371,22 @@ final class PlayerManager: ObservableObject {
                 self.currentSeconds = actualSeconds.isFinite && actualSeconds >= 0 ? actualSeconds : clamped
 
                 if finished && wasPlaying && !self.userInitiatedPause {
+                    if #available(iOS 16.0, *) {
+                        player.defaultRate = targetRate
+                    }
                     if player.timeControlStatus != .playing {
                         player.play()
+                    } else {
+                        player.rate = targetRate
                     }
-                    player.rate = targetRate
                 }
                 self.updateNowPlayingInfo(force: true)
-                self.saveProgressNow()
+                if finished {
+                    self.saveProgressNow()
+                }
             }
         }
         updateNowPlayingInfo(force: true)
-        saveProgressNow()
     }
 
     func setSpeed(_ speed: Float) {
@@ -696,8 +707,13 @@ final class PlayerManager: ObservableObject {
         }
 
         // Request playback; actual .playing state is only set once AVPlayer confirms via timeControlStatus.
-        avPlayer.play()
-        avPlayer.rate = playbackRate
+        if #available(iOS 16.0, *) {
+            avPlayer.defaultRate = playbackRate
+            avPlayer.play()
+        } else {
+            avPlayer.play()
+            avPlayer.rate = playbackRate
+        }
         updateNowPlayingInfo(force: true)
         updateIdleTimer()
     }
@@ -720,10 +736,6 @@ final class PlayerManager: ObservableObject {
         case .playing:
             isPlaying = true
             playbackState = .playing
-            let desired = isTempBoostActive ? 2.0 : playbackRate
-            if abs(observedPlayer.rate - desired) > 0.01 {
-                observedPlayer.rate = desired
-            }
         case .waitingToPlayAtSpecifiedRate:
             isPlaying = false
             if case .failed = playbackState { break }

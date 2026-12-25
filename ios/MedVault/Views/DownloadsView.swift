@@ -2,8 +2,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct DownloadsView: View {
-    @StateObject private var store = DownloadStore.shared
-    @StateObject private var watchHistory = WatchHistoryStore.shared
+    @ObservedObject private var store = DownloadStore.shared
+    @ObservedObject private var watchHistory = WatchHistoryStore.shared
     @State private var showingImporter = false
     @State private var selectionMode = false
     @State private var selectedIds: Set<String> = []

@@ -604,9 +604,6 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
                         }
                     }
                 }
-                isFirstWindow = false
-                lastRequestedWindowStart = alignedStart
-                lastPrefixCheckAt = .distantPast
             }
 
             // Reset prefix throttle whenever an updateFile push woke us up.

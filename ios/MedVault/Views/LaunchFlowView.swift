@@ -9,7 +9,7 @@ struct LaunchFlowView<Content: View>: View {
         case home
     }
 
-    @StateObject private var settings = AppSettingsStore.shared
+    @ObservedObject private var settings = AppSettingsStore.shared
     @State private var phase: Phase = .splash
     @State private var greetingIndex = 0
     @State private var nameInput = ""
@@ -193,8 +193,13 @@ struct LaunchFlowView<Content: View>: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(MedVaultTheme.bgCanvas.ignoresSafeArea())
         .task {
-            while phase == .welcome {
-                try? await Task.sleep(nanoseconds: 620_000_000)
+            while phase == .welcome && !Task.isCancelled {
+                do {
+                    try await Task.sleep(nanoseconds: 620_000_000)
+                } catch {
+                    break
+                }
+                guard !Task.isCancelled else { break }
                 withAnimation {
                     greetingIndex += 1
                 }

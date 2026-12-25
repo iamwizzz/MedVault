@@ -483,15 +483,26 @@ final class PlannerDatabase: ObservableObject {
 
     private func rescheduleAllNotifications() {
         let center = UNUserNotificationCenter.current()
-        center.removeAllPendingNotificationRequests()
-        for session in sessions where session.status == .planned {
-            scheduleSessionNotificationIfNeeded(session)
-        }
-        for task in tasks {
-            scheduleTaskNotificationIfNeeded(task)
-        }
-        for exam in exams {
-            scheduleExamNotificationsIfNeeded(exam)
+        let plannerPrefixes = ["session_", "task_", "task_adv_", "exam_"]
+        center.getPendingNotificationRequests { [weak self] pending in
+            let ids = pending.map(\.identifier).filter { id in
+                plannerPrefixes.contains { id.hasPrefix($0) }
+            }
+            if !ids.isEmpty {
+                center.removePendingNotificationRequests(withIdentifiers: ids)
+            }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                for session in self.sessions where session.status == .planned {
+                    self.scheduleSessionNotificationIfNeeded(session)
+                }
+                for task in self.tasks {
+                    self.scheduleTaskNotificationIfNeeded(task)
+                }
+                for exam in self.exams {
+                    self.scheduleExamNotificationsIfNeeded(exam)
+                }
+            }
         }
     }
 

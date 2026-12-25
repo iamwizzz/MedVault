@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct LectureImageNotesGalleryView: View {
-    @StateObject private var bookmarks = BookmarksStore.shared
+    @ObservedObject private var bookmarks = BookmarksStore.shared
     @State private var selectedNote: LectureImageNote?
 
     var body: some View {
@@ -76,7 +76,7 @@ struct LectureImageNoteDetailSheet: View {
     let onJumpToTimestamp: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var bookmarks = BookmarksStore.shared
+    @ObservedObject private var bookmarks = BookmarksStore.shared
     @State private var caption: String
 
     init(note: LectureImageNote, onJumpToTimestamp: (() -> Void)?) {

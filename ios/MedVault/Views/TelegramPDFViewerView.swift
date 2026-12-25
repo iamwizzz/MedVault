@@ -268,8 +268,8 @@ struct TelegramPDFViewerView: View {
     var messageId: Int64 = 0
     var initialPageIndex: Int? = nil
 
-    @StateObject private var settings = AppSettingsStore.shared
-    @StateObject private var bookmarks = BookmarksStore.shared
+    @ObservedObject private var settings = AppSettingsStore.shared
+    @ObservedObject private var bookmarks = BookmarksStore.shared
     @StateObject private var transfer = PDFTransferController()
 
     @State private var currentPageIndex: Int = 0

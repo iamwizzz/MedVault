@@ -144,10 +144,11 @@ private struct FeedHomeView: View {
     @Binding var selectedTab: MedVaultTab
 
     @EnvironmentObject private var authManager: TelegramAuthManager
-    @StateObject private var planner = PlannerDatabase.shared
-    @StateObject private var watchHistory = WatchHistoryStore.shared
-    @StateObject private var settings = AppSettingsStore.shared
-    @StateObject private var repository = TelegramLibraryRepository.shared
+    @ObservedObject private var planner = PlannerDatabase.shared
+    @ObservedObject private var watchHistory = WatchHistoryStore.shared
+    @ObservedObject private var settings = AppSettingsStore.shared
+    @ObservedObject private var repository = TelegramLibraryRepository.shared
+    @ObservedObject private var bookmarks = BookmarksStore.shared
 
     var body: some View {
         NavigationStack {
@@ -186,7 +187,7 @@ private struct FeedHomeView: View {
                             NavigationLink {
                                 BookmarksView()
                             } label: {
-                                quickTile(title: "Bookmarks", subtitle: "\(BookmarksStore.shared.bookmarks.count) saved", icon: "bookmark.fill", tint: MedVaultTheme.accentPrimary)
+                                quickTile(title: "Bookmarks", subtitle: "\(bookmarks.bookmarks.count) saved", icon: "bookmark.fill", tint: MedVaultTheme.accentPrimary)
                             }
                             .buttonStyle(.plain)
 

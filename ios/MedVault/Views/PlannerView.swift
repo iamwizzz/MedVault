@@ -13,7 +13,7 @@ struct PlannerView: View {
         var id: String { rawValue }
     }
 
-    @StateObject private var db = PlannerDatabase.shared
+    @ObservedObject private var db = PlannerDatabase.shared
     @State private var destination: Destination = .overview
     @State private var showingReminders = false
     @State private var showingNewTask = false
@@ -90,7 +90,7 @@ struct PlannerView: View {
 
 private struct PlannerOverviewTab: View {
     @Binding var destination: PlannerView.Destination
-    @StateObject private var db = PlannerDatabase.shared
+    @ObservedObject private var db = PlannerDatabase.shared
 
     var body: some View {
         List {
@@ -172,7 +172,7 @@ private struct PlannerOverviewTab: View {
 // MARK: - My Day + Pomodoro
 
 private struct PlannerMyDayTab: View {
-    @StateObject private var db = PlannerDatabase.shared
+    @ObservedObject private var db = PlannerDatabase.shared
     @State private var presetMinutes = 25
     @State private var remainingSeconds = 25 * 60
     @State private var isRunning = false
@@ -319,7 +319,7 @@ private struct PlannerMyDayTab: View {
 // MARK: - Calendar
 
 private struct PlannerCalendarTab: View {
-    @StateObject private var db = PlannerDatabase.shared
+    @ObservedObject private var db = PlannerDatabase.shared
     @State private var selectedDate = Date()
 
     var body: some View {
@@ -383,7 +383,7 @@ private struct PlannerCalendarTab: View {
 private struct PlannerTasksTab: View {
     let revisionOnly: Bool
 
-    @StateObject private var db = PlannerDatabase.shared
+    @ObservedObject private var db = PlannerDatabase.shared
     @State private var quickTitle = ""
     @State private var statusFilter: PlannerTaskStatus? = nil
     @State private var editingTask: PlannerTaskItem?
@@ -491,7 +491,7 @@ private struct PlannerTasksTab: View {
 // MARK: - Subjects & Topics
 
 private struct PlannerSubjectsTab: View {
-    @StateObject private var db = PlannerDatabase.shared
+    @ObservedObject private var db = PlannerDatabase.shared
 
     var body: some View {
         let active = db.activeSubjects()
@@ -528,7 +528,7 @@ private struct PlannerSubjectsTab: View {
 
 private struct SubjectTopicsDetailView: View {
     let subject: PlannerSubject
-    @StateObject private var db = PlannerDatabase.shared
+    @ObservedObject private var db = PlannerDatabase.shared
     @State private var newTopicName = ""
 
     var body: some View {
@@ -565,7 +565,7 @@ private struct SubjectTopicsDetailView: View {
 // MARK: - Exams
 
 private struct PlannerExamsTab: View {
-    @StateObject private var db = PlannerDatabase.shared
+    @ObservedObject private var db = PlannerDatabase.shared
 
     var body: some View {
         List {
@@ -603,7 +603,7 @@ private struct PlannerExamsTab: View {
 // MARK: - Insights
 
 private struct PlannerInsightsTab: View {
-    @StateObject private var db = PlannerDatabase.shared
+    @ObservedObject private var db = PlannerDatabase.shared
 
     var body: some View {
         let total = db.tasks.count
@@ -648,7 +648,7 @@ private struct PlannerInsightsTab: View {
 private struct PlannerTaskEditorSheet: View {
     let task: PlannerTaskItem?
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var db = PlannerDatabase.shared
+    @ObservedObject private var db = PlannerDatabase.shared
 
     @State private var title: String
     @State private var subjectName: String
@@ -751,7 +751,7 @@ private struct PlannerNewSubjectSheet: View {
 
 private struct PlannerSessionEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var db = PlannerDatabase.shared
+    @ObservedObject private var db = PlannerDatabase.shared
     @State private var title = ""
     @State private var startDate = Date()
     @State private var durationMinutes = 60
@@ -806,7 +806,7 @@ private struct PlannerSessionEditorSheet: View {
 
 private struct PlannerExamEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var db = PlannerDatabase.shared
+    @ObservedObject private var db = PlannerDatabase.shared
     @State private var name = ""
     @State private var type = "University"
     @State private var examDate = Date().addingTimeInterval(30 * 86400)
@@ -867,7 +867,7 @@ private struct PlannerExamEditorSheet: View {
 
 private struct PlannerReminderSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var db = PlannerDatabase.shared
+    @ObservedObject private var db = PlannerDatabase.shared
 
     var body: some View {
         NavigationStack {

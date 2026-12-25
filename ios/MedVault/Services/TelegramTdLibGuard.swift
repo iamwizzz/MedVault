@@ -182,11 +182,10 @@ final class TelegramTdLibGuard: ObservableObject {
         guard let baseSeconds = Self.parseFloodWaitSeconds(code: code, message: message) else {
             return nil
         }
-        let waitSeconds: Int
+        // TDLib provides the exact server FLOOD_WAIT duration; clamp safely without overflow or inflation.
+        let waitSeconds = min(max(baseSeconds, 1), 300)
         lock.lock()
         consecutiveFloodHits = min(consecutiveFloodHits + 1, 5)
-        let multiplied = baseSeconds * (1 << (consecutiveFloodHits - 1))
-        waitSeconds = min(max(multiplied, baseSeconds), 300)
         let deadline = nowProviderMs() + Int64(waitSeconds) * 1000
         if deadline > floodWaitUntilMs {
             floodWaitUntilMs = deadline
@@ -229,6 +228,8 @@ final class TelegramTdLibGuard: ObservableObject {
         if seconds <= 0 {
             floodWaitUntilMs = 0
             consecutiveFloodHits = 0
+            schedulerWakeWorkItem?.cancel()
+            schedulerWakeWorkItem = nil
         } else {
             floodWaitUntilMs = nowProviderMs() + Int64(ceil(seconds * 1000))
         }
@@ -633,10 +634,13 @@ final class TelegramTdLibGuard: ObservableObject {
                     operation: operation
                 )
             )
-            // Keep queue bounded so repeated rapid browsing cannot grow memory unboundedly.
+            // Keep queue bounded and release the evicted consumer cleanly so it never leaks.
             if scheduledOperations.count > 128 {
                 if let dropIdx = scheduledOperations.firstIndex(where: { $0.ticket.role == .thumbnail }) {
-                    scheduledOperations.remove(at: dropIdx)
+                    let evicted = scheduledOperations.remove(at: dropIdx)
+                    lock.unlock()
+                    _ = releaseConsumer(evicted.ticket, cancelIfUnused: false, client: evicted.client)
+                    return
                 }
             }
         }
@@ -780,8 +784,9 @@ final class TelegramTdLibGuard: ObservableObject {
         }
     }
 
-    func recordTransferFailure(fileId: Int, generation: UInt64, code: Int, message: String) {
-        _ = recordErrorIfFloodWait(code: code, message: message)
+    @discardableResult
+    func recordTransferFailure(fileId: Int, generation: UInt64, code: Int, message: String) -> Int? {
+        let waitSeconds = recordErrorIfFloodWait(code: code, message: message)
 
         var shouldPump = false
         lock.lock()
@@ -798,6 +803,7 @@ final class TelegramTdLibGuard: ObservableObject {
         if shouldPump {
             pumpScheduledOperations()
         }
+        return waitSeconds
     }
 
     // MARK: - Legacy Facade Methods (Backward Compatible)

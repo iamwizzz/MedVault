@@ -22,10 +22,10 @@ struct TelegramVideoPlayerView: View {
 
     @ObservedObject private var pm = PlayerManager.shared
     @ObservedObject private var guardMgr = TelegramTdLibGuard.shared
-    @StateObject private var bookmarks = BookmarksStore.shared
-    @StateObject private var downloads = DownloadStore.shared
-    @StateObject private var watchHistory = WatchHistoryStore.shared
-    @StateObject private var settings = AppSettingsStore.shared
+    @ObservedObject private var bookmarks = BookmarksStore.shared
+    @ObservedObject private var downloads = DownloadStore.shared
+    @ObservedObject private var watchHistory = WatchHistoryStore.shared
+    @ObservedObject private var settings = AppSettingsStore.shared
 
     @State private var workspaceTab = 0 // 0: Up Next, 1: Timestamps, 2: Notes
     @State private var showingTimestampSheet = false
@@ -348,7 +348,7 @@ struct TelegramVideoPlayerView: View {
         LongPressGesture(minimumDuration: 0.45)
             .sequenced(before: DragGesture(minimumDistance: 0))
             .onChanged { value in
-                guard !touchLocked, !isScrubbing else { return }
+                guard !touchLocked, !isScrubbing, dragKind == nil else { return }
                 if case .second(true, _) = value, !isBoosting2x {
                     isBoosting2x = true
                     triggerHaptic(.light)
@@ -1628,7 +1628,10 @@ private struct MedVaultPlayerLayerView: UIViewRepresentable {
         }
         let targetGravity: AVLayerVideoGravity = isFillMode ? .resizeAspectFill : .resizeAspect
         if uiView.playerLayer.videoGravity != targetGravity {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             uiView.playerLayer.videoGravity = targetGravity
+            CATransaction.commit()
         }
     }
 
@@ -1666,6 +1669,12 @@ private struct MedVaultPlayerLayerView: UIViewRepresentable {
         func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
             Task { @MainActor in
                 PlayerManager.shared.isPictureInPictureActive = true
+            }
+        }
+
+        func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
+            Task { @MainActor in
+                PlayerManager.shared.isPictureInPictureActive = false
             }
         }
 

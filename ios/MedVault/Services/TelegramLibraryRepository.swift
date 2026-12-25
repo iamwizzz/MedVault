@@ -354,9 +354,6 @@ final class TelegramLibraryRepository: ObservableObject {
             sources = candidates.sorted {
                 $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
             }
-            if listWarnings.isEmpty && inspectionFailureCount == 0 {
-                pruneInvalidSelections(validSourceIDs: Set(sources.map { $0.chatId }))
-            }
             if !sources.isEmpty || (listWarnings.isEmpty && inspectionFailureCount == 0) {
                 persistDiscoveredSources(sources)
             }
@@ -572,18 +569,18 @@ final class TelegramLibraryRepository: ObservableObject {
                     reachedTopicLimit = true
                     break
                 }
-                if let last = rawTopics.last,
-                   let lastInfo = last["info"] as? [String: Any],
-                   let lastTopicId = (lastInfo["forum_topic_id"] as? NSNumber)?.intValue
-                    ?? (lastInfo["message_thread_id"] as? NSNumber)?.intValue,
-                   let lastMsg = last["last_message"] as? [String: Any] {
-                    offsetDate = (lastMsg["date"] as? NSNumber)?.intValue ?? 0
-                    offsetMessageId = (lastMsg["id"] as? NSNumber)?.int64Value ?? 0
-                    offsetForumTopicId = lastTopicId
-                    try await Task.sleep(nanoseconds: Self.pagePacingNs)
-                } else {
+                let nextDate = (response["next_offset_date"] as? NSNumber)?.intValue ?? 0
+                let nextMsgId = (response["next_offset_message_id"] as? NSNumber)?.int64Value ?? 0
+                let nextTopicId = (response["next_offset_forum_topic_id"] as? NSNumber)?.intValue ?? 0
+                if nextDate == 0 && nextMsgId == 0 && nextTopicId == 0 {
                     break
                 }
+                if nextDate == offsetDate && nextMsgId == offsetMessageId && nextTopicId == offsetForumTopicId {
+                    break
+                }
+                offsetDate = nextDate
+                offsetMessageId = nextMsgId
+                offsetForumTopicId = nextTopicId
             }
 
             let sorted = collected.values.sorted {

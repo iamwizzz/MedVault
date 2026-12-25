@@ -317,7 +317,10 @@ final class DownloadStore: ObservableObject {
         guard activeCount < maxConcurrentDownloads else { return }
 
         let slots = maxConcurrentDownloads - activeCount
-        let candidates = queue.values.filter { $0.status == .queued }.prefix(slots)
+        let candidates = queue.values
+            .filter { $0.status == .queued }
+            .sorted { $0.stableId < $1.stableId }
+            .prefix(slots)
 
         for var entry in candidates {
             entry.status = .downloading
@@ -398,6 +401,18 @@ final class DownloadStore: ObservableObject {
             limit: 0,
             priority: priority
         ) else {
+            // If flood-wait began between scheduling and dispatch, re-queue so the single slot never deadlocks.
+            if coordinator.isFloodWaiting(), var current = queue[entry.stableId], current.status == .downloading {
+                current.status = .queued
+                queue[entry.stableId] = current
+                syncActiveItem(from: current)
+                if let active = activeTickets.removeValue(forKey: entry.stableId) {
+                    _ = coordinator.releaseConsumer(active, cancelIfUnused: false, client: client)
+                }
+                transferGenerations.removeValue(forKey: entry.stableId)
+                saveQueue()
+                pumpQueue()
+            }
             return
         }
 
@@ -443,23 +458,53 @@ final class DownloadStore: ObservableObject {
               entry.status == .downloading else {
             return
         }
-        if code == 499 { return }
 
         if let ticket = activeTickets.removeValue(forKey: stableId) {
-            coordinator.recordTransferFailure(fileId: ticket.fileId, generation: ticket.generation, code: code, message: message)
+            if code == 499 {
+                // Client-side cancel: release ticket and re-queue cleanly so the single-slot queue never deadlocks.
+                _ = coordinator.releaseConsumer(ticket, cancelIfUnused: false, client: client)
+                transferGenerations.removeValue(forKey: stableId)
+                entry.status = .queued
+                queue[stableId] = entry
+                syncActiveItem(from: entry)
+                saveQueue()
+                pumpQueue()
+                return
+            }
+            let waitSec = coordinator.recordTransferFailure(fileId: ticket.fileId, generation: ticket.generation, code: code, message: message)
             _ = coordinator.releaseConsumer(ticket, cancelIfUnused: false, client: client)
-        }
-        transferGenerations.removeValue(forKey: stableId)
+            transferGenerations.removeValue(forKey: stableId)
 
-        if let waitSec = coordinator.recordErrorIfFloodWait(code: code, message: message) {
-            floodWaitUntilMs = Int64(Date().timeIntervalSince1970 * 1000) + Int64(waitSec) * 1000
-            entry.status = .queued
-            entry.errorMessage = "Rate limited (\(waitSec)s)"
-            queue[stableId] = entry
-            syncActiveItem(from: entry)
-            saveQueue()
-            pumpQueue()
-            return
+            if let waitSec {
+                floodWaitUntilMs = Int64(Date().timeIntervalSince1970 * 1000) + Int64(waitSec) * 1000
+                entry.status = .queued
+                entry.errorMessage = "Rate limited (\(waitSec)s)"
+                queue[stableId] = entry
+                syncActiveItem(from: entry)
+                saveQueue()
+                pumpQueue()
+                return
+            }
+        } else {
+            transferGenerations.removeValue(forKey: stableId)
+            if code == 499 {
+                entry.status = .queued
+                queue[stableId] = entry
+                syncActiveItem(from: entry)
+                saveQueue()
+                pumpQueue()
+                return
+            }
+            if let waitSec = coordinator.recordErrorIfFloodWait(code: code, message: message) {
+                floodWaitUntilMs = Int64(Date().timeIntervalSince1970 * 1000) + Int64(waitSec) * 1000
+                entry.status = .queued
+                entry.errorMessage = "Rate limited (\(waitSec)s)"
+                queue[stableId] = entry
+                syncActiveItem(from: entry)
+                saveQueue()
+                pumpQueue()
+                return
+            }
         }
 
         if entry.retryCount < maxRetries {

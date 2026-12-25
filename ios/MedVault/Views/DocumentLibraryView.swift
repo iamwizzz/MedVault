@@ -9,8 +9,8 @@ struct DocumentLibraryView: View {
     let mode: Mode
 
     @EnvironmentObject private var authManager: TelegramAuthManager
-    @StateObject private var repository = TelegramLibraryRepository.shared
-    @StateObject private var settings = AppSettingsStore.shared
+    @ObservedObject private var repository = TelegramLibraryRepository.shared
+    @ObservedObject private var settings = AppSettingsStore.shared
     @State private var searchText = ""
 
     private var targetEdition: MedVaultEdition {
@@ -49,6 +49,11 @@ struct DocumentLibraryView: View {
                 searchText.isEmpty || $0.name.localizedCaseInsensitiveContains(searchText)
             }
             List {
+                if !topics.isEmpty, let error = repository.lastError {
+                    Section {
+                        Text(error).font(.caption).foregroundStyle(MedVaultTheme.accentAmber)
+                    }
+                }
                 Section("Subjects (\(topics.count))") {
                     if topics.isEmpty {
                         if let error = repository.lastError {
@@ -74,9 +79,6 @@ struct DocumentLibraryView: View {
                             }
                         }
                     } else {
-                        if let error = repository.lastError {
-                            Section { Text(error).font(.caption).foregroundStyle(MedVaultTheme.accentAmber) }
-                        }
                         ForEach(topics) { topic in
                             NavigationLink {
                                 TopicDocumentsView(chatId: bound.chatId, topic: topic, edition: targetEdition)
@@ -129,9 +131,9 @@ private struct TopicDocumentsView: View {
     let topic: TelegramForumTopic
     let edition: MedVaultEdition
 
-    @StateObject private var repository = TelegramLibraryRepository.shared
-    @StateObject private var downloads = DownloadStore.shared
-    @StateObject private var bookmarks = BookmarksStore.shared
+    @ObservedObject private var repository = TelegramLibraryRepository.shared
+    @ObservedObject private var downloads = DownloadStore.shared
+    @ObservedObject private var bookmarks = BookmarksStore.shared
     @State private var isLoading = false
 
     private var topicKey: String { "\(chatId):\(topic.topicId)" }

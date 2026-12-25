@@ -4,8 +4,8 @@ struct LibraryView: View {
     var fixedEdition: MedVaultEdition? = nil
 
     @EnvironmentObject private var authManager: TelegramAuthManager
-    @StateObject private var repository = TelegramLibraryRepository.shared
-    @StateObject private var settings = AppSettingsStore.shared
+    @ObservedObject private var repository = TelegramLibraryRepository.shared
+    @ObservedObject private var settings = AppSettingsStore.shared
     @State private var searchText = ""
 
     private var activeEdition: MedVaultEdition {
@@ -186,10 +186,10 @@ private struct TopicLecturesView: View {
     let topic: TelegramForumTopic
     let edition: MedVaultEdition
 
-    @StateObject private var repository = TelegramLibraryRepository.shared
-    @StateObject private var downloads = DownloadStore.shared
-    @StateObject private var watchHistory = WatchHistoryStore.shared
-    @StateObject private var bookmarks = BookmarksStore.shared
+    @ObservedObject private var repository = TelegramLibraryRepository.shared
+    @ObservedObject private var downloads = DownloadStore.shared
+    @ObservedObject private var watchHistory = WatchHistoryStore.shared
+    @ObservedObject private var bookmarks = BookmarksStore.shared
 
     @State private var filter: LectureFilter = .all
     @State private var searchText = ""
