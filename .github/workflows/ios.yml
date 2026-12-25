@@ -79,8 +79,25 @@ jobs:
 
       - name: Install XcodeGen
         run: |
+          set -euo pipefail
           if ! command -v xcodegen >/dev/null 2>&1; then
-            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+            XCODEGEN_VERSION="2.49.1"
+            XCODEGEN_SHA256="85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b"
+            ARCHIVE="$RUNNER_TEMP/xcodegen.zip"
+            EXTRACT_DIR="$RUNNER_TEMP/xcodegen-extract"
+            PREFIX="$RUNNER_TEMP/xcodegen"
+            curl -fsSL --retry 3 --retry-delay 2 \
+              "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip" \
+              -o "$ARCHIVE"
+            echo "${XCODEGEN_SHA256}  ${ARCHIVE}" | shasum -a 256 -c -
+            rm -rf "$EXTRACT_DIR" "$PREFIX"
+            mkdir -p "$EXTRACT_DIR" "$PREFIX"
+            unzip -q "$ARCHIVE" -d "$EXTRACT_DIR"
+            PREFIX="$PREFIX" bash "$EXTRACT_DIR/xcodegen/install.sh"
+            chmod +x "$PREFIX/bin/xcodegen"
+            echo "$PREFIX/bin" >> "$GITHUB_PATH"
+            export PATH="$PREFIX/bin:$PATH"
+            rm -rf "$ARCHIVE" "$EXTRACT_DIR"
           fi
           xcodegen --version
 
