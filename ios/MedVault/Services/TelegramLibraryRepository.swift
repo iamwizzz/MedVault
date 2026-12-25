@@ -19,7 +19,7 @@ final class TelegramLibraryRepository: ObservableObject {
     private static let topicsTTLSeconds: TimeInterval = 6 * 60 * 60
     private static let pagePacingNs: UInt64 = 220_000_000
     private static let maxHistoryPages = 25
-    private static let discoveryBatchSize = 2
+    private static let discoveryBatchSize = 8
 
     @Published private(set) var sources: [TelegramSourceCandidate] = []
     @Published private(set) var folders: [TelegramChatFolderInfo] = []
@@ -36,9 +36,12 @@ final class TelegramLibraryRepository: ObservableObject {
 
     private let metaDir: URL
     private let persistenceURL: URL
+    private let discoveredSourcesURL: URL
     private let client: TDLibClientProtocol
     private let coordinator: TelegramTdLibGuard
     private let foldersProvider: () -> [TelegramChatFolderInfo]
+    private let cachedChatProvider: (Int64) -> [String: Any]?
+    private let cachedSupergroupProvider: (Int64) -> [String: Any]?
     private var supergroupCache: [Int64: (isForum: Bool, username: String?)] = [:]
 
     convenience init() {
@@ -49,7 +52,9 @@ final class TelegramLibraryRepository: ObservableObject {
             baseDirectory: dir,
             client: TelegramAuthManager.shared,
             coordinator: .shared,
-            foldersProvider: { TelegramAuthManager.shared.currentChatFolders() }
+            foldersProvider: { TelegramAuthManager.shared.currentChatFolders() },
+            cachedChatProvider: { TelegramAuthManager.shared.cachedChat(id: $0) },
+            cachedSupergroupProvider: { TelegramAuthManager.shared.cachedSupergroup(id: $0) }
         )
     }
 
@@ -57,14 +62,19 @@ final class TelegramLibraryRepository: ObservableObject {
         baseDirectory: URL,
         client: TDLibClientProtocol,
         coordinator: TelegramTdLibGuard,
-        foldersProvider: @escaping () -> [TelegramChatFolderInfo] = { [] }
+        foldersProvider: @escaping () -> [TelegramChatFolderInfo] = { [] },
+        cachedChatProvider: @escaping (Int64) -> [String: Any]? = { _ in nil },
+        cachedSupergroupProvider: @escaping (Int64) -> [String: Any]? = { _ in nil }
     ) {
         self.client = client
         self.coordinator = coordinator
         self.foldersProvider = foldersProvider
+        self.cachedChatProvider = cachedChatProvider
+        self.cachedSupergroupProvider = cachedSupergroupProvider
         self.metaDir = baseDirectory.appendingPathComponent("library_meta", isDirectory: true)
         try? FileManager.default.createDirectory(at: metaDir, withIntermediateDirectories: true)
         self.persistenceURL = baseDirectory.appendingPathComponent("selected_sources.json")
+        self.discoveredSourcesURL = metaDir.appendingPathComponent("discovered_sources.json")
         loadPersistedSelections()
         warmDiskCache()
     }
@@ -188,8 +198,8 @@ final class TelegramLibraryRepository: ObservableObject {
                 }
             }
 
-            // 1. Main chat list (with one cold-start loadChats warmup only if empty)
-            let mainResp = try await sendTDLibWithFloodGuard([
+            // 1. Main chat list — getChats reads TDLib's local DB/RAM cache (no network RPC).
+            let mainResp = try await sendTDLibLocal([
                 "@type": "getChats",
                 "chat_list": ["@type": "chatListMain"],
                 "limit": 100
@@ -208,7 +218,7 @@ final class TelegramLibraryRepository: ObservableObject {
                 } catch {
                     // TDLib returns 404 when all chats are already loaded.
                 }
-                let retryResp = try await sendTDLibWithFloodGuard([
+                let retryResp = try await sendTDLibLocal([
                     "@type": "getChats",
                     "chat_list": ["@type": "chatListMain"],
                     "limit": 100
@@ -217,10 +227,10 @@ final class TelegramLibraryRepository: ObservableObject {
             }
             appendUnique(mainIds, archive: false)
 
-            // 2. Archived list (single lightweight getChats, never a loadChats loop)
+            // 2. Archived list (single local getChats, never a loadChats loop)
             if !coordinator.isFloodWaiting() {
                 do {
-                    let archResp = try await sendTDLibWithFloodGuard([
+                    let archResp = try await sendTDLibLocal([
                         "@type": "getChats",
                         "chat_list": ["@type": "chatListArchive"],
                         "limit": 100
@@ -235,11 +245,11 @@ final class TelegramLibraryRepository: ObservableObject {
                 }
             }
 
-            // 3. Supergroups inside already-pushed folders (zero getChatFolders RPC, no loadChats loop)
+            // 3. Supergroups inside already-pushed folders (local getChats, zero getChatFolders RPC)
             for folder in foldersProvider() {
                 if coordinator.isFloodWaiting() { break }
                 do {
-                    let folderResp = try await sendTDLibWithFloodGuard([
+                    let folderResp = try await sendTDLibLocal([
                         "@type": "getChats",
                         "chat_list": ["@type": "chatListFolder", "chat_folder_id": folder.id],
                         "limit": 100
@@ -263,11 +273,13 @@ final class TelegramLibraryRepository: ObservableObject {
                 sources = []
                 if listWarnings.isEmpty {
                     pruneInvalidSelections(validSourceIDs: [])
+                    persistDiscoveredSources([])
                 }
                 return
             }
 
-            // 4. Strictly throttled inspection (max 2 in flight, paced through TDLib guard).
+            // 4. Inspect candidates using in-memory updateNewChat/updateSupergroup cache first,
+            //    falling back to unthrottled local TDLib DB reads (max 8 concurrent).
             //    Only non-channel supergroups are returned.
             var candidates: [TelegramSourceCandidate] = []
             var hitFloodWait: String?
@@ -345,6 +357,9 @@ final class TelegramLibraryRepository: ObservableObject {
             if listWarnings.isEmpty && inspectionFailureCount == 0 {
                 pruneInvalidSelections(validSourceIDs: Set(sources.map { $0.chatId }))
             }
+            if !sources.isEmpty || (listWarnings.isEmpty && inspectionFailureCount == 0) {
+                persistDiscoveredSources(sources)
+            }
             if inspectionFailureCount > 0 {
                 lastError = "Skipped \(inspectionFailureCount) inaccessible Telegram chat(s)."
             } else {
@@ -406,15 +421,19 @@ final class TelegramLibraryRepository: ObservableObject {
         folderNames: [String]
     ) async throws -> TelegramSourceCandidate? {
         let chat: [String: Any]
-        do {
-            chat = try await sendTDLibWithFloodGuard(["@type": "getChat", "chat_id": chatId])
-        } catch let TelegramLibraryError.tdlibError(code, msg) where code == 429 || msg.uppercased().contains("FLOOD_WAIT") {
-            throw TelegramLibraryError.tdlibError(code: code, message: msg)
-        } catch let TelegramLibraryError.tdlibError(code, _) where code == 400 || code == 404 {
-            // Inaccessible or deleted chat — skip gracefully without aborting discovery.
-            return nil
-        } catch {
-            throw error
+        if let cached = cachedChatProvider(chatId) {
+            chat = cached
+        } else {
+            do {
+                chat = try await sendTDLibLocal(["@type": "getChat", "chat_id": chatId])
+            } catch let TelegramLibraryError.tdlibError(code, msg) where code == 429 || msg.uppercased().contains("FLOOD_WAIT") {
+                throw TelegramLibraryError.tdlibError(code: code, message: msg)
+            } catch let TelegramLibraryError.tdlibError(code, _) where code == 400 || code == 404 {
+                // Inaccessible or deleted chat — skip gracefully without aborting discovery.
+                return nil
+            } catch {
+                throw error
+            }
         }
 
         let title = chat["title"] as? String ?? "Untitled"
@@ -433,10 +452,17 @@ final class TelegramLibraryRepository: ObservableObject {
             let cachedMeta: (isForum: Bool, username: String?)
             if let existing = supergroupCache[supergroupId] {
                 cachedMeta = existing
+            } else if let sg = cachedSupergroupProvider(supergroupId) {
+                let isForum = sg["is_forum"] as? Bool ?? false
+                let usernames = sg["usernames"] as? [String: Any]
+                let username = (usernames?["editable_username"] as? String) ?? (sg["username"] as? String)
+                let meta = (isForum: isForum, username: username)
+                supergroupCache[supergroupId] = meta
+                cachedMeta = meta
             } else {
                 let sg: [String: Any]
                 do {
-                    sg = try await sendTDLibWithFloodGuard(["@type": "getSupergroup", "supergroup_id": supergroupId])
+                    sg = try await sendTDLibLocal(["@type": "getSupergroup", "supergroup_id": supergroupId])
                 } catch let TelegramLibraryError.tdlibError(code, msg) where code == 429 || msg.uppercased().contains("FLOOD_WAIT") {
                     throw TelegramLibraryError.tdlibError(code: code, message: msg)
                 } catch let TelegramLibraryError.tdlibError(code, _) where code == 400 || code == 404 {
@@ -918,7 +944,18 @@ final class TelegramLibraryRepository: ObservableObject {
         }
     }
 
+    private func persistDiscoveredSources(_ items: [TelegramSourceCandidate]) {
+        if let data = try? JSONEncoder().encode(items) {
+            try? data.write(to: discoveredSourcesURL, options: .atomic)
+        }
+    }
+
     private func warmDiskCache() {
+        if let data = try? Data(contentsOf: discoveredSourcesURL),
+           let cached = try? JSONDecoder().decode([TelegramSourceCandidate].self, from: data),
+           !cached.isEmpty {
+            sources = cached.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        }
         guard let files = try? FileManager.default.contentsOfDirectory(at: metaDir, includingPropertiesForKeys: nil) else {
             return
         }
@@ -951,6 +988,25 @@ final class TelegramLibraryRepository: ObservableObject {
     }
 
     // MARK: - Flood Guard & Async TDLib Bridge
+
+    /// Executes local TDLib DB/RAM queries (`getChats`, `getChat`, `getSupergroup`)
+    /// without network pacing sleep, while still respecting and recording any 429 flood-wait.
+    private func sendTDLibLocal(_ request: [String: Any]) async throws -> [String: Any] {
+        let guardMgr = coordinator
+        if guardMgr.isFloodWaiting() {
+            let waitSec = guardMgr.remainingWaitSeconds()
+            floodWaitUntilMs = Int64(Date().timeIntervalSince1970 * 1000) + Int64(waitSec) * 1000
+            throw TelegramLibraryError.tdlibError(code: 429, message: "Server cooling down. Please wait \(waitSec)s and retry.")
+        }
+
+        do {
+            return try await sendTDLib(request)
+        } catch let TelegramLibraryError.tdlibError(code, message) where code == 429 || message.uppercased().contains("FLOOD_WAIT") {
+            let waitSeconds = guardMgr.recordErrorIfFloodWait(code: code, message: message) ?? 15
+            floodWaitUntilMs = Int64(Date().timeIntervalSince1970 * 1000) + Int64(waitSeconds) * 1000
+            throw TelegramLibraryError.tdlibError(code: 429, message: "Server cooling down. Please retry in \(waitSeconds)s.")
+        }
+    }
 
     private func sendTDLibWithFloodGuard(_ request: [String: Any]) async throws -> [String: Any] {
         let guardMgr = coordinator

@@ -76,6 +76,9 @@ final class TelegramAuthManager: ObservableObject, TDLibClientProtocol {
     private var internalState: AuthState = .closed
     private var internalChatFolders: [TelegramChatFolderInfo] = []
     private let foldersLock = NSLock()
+    private var internalChatsById: [Int64: [String: Any]] = [:]
+    private var internalSupergroupsById: [Int64: [String: Any]] = [:]
+    private let metadataCacheLock = NSLock()
     private var clientId: Int32?
     private var isReceiveLoopActive = false
 
@@ -83,6 +86,18 @@ final class TelegramAuthManager: ObservableObject, TDLibClientProtocol {
         foldersLock.lock()
         defer { foldersLock.unlock() }
         return internalChatFolders
+    }
+
+    func cachedChat(id: Int64) -> [String: Any]? {
+        metadataCacheLock.lock()
+        defer { metadataCacheLock.unlock() }
+        return internalChatsById[id]
+    }
+
+    func cachedSupergroup(id: Int64) -> [String: Any]? {
+        metadataCacheLock.lock()
+        defer { metadataCacheLock.unlock() }
+        return internalSupergroupsById[id]
     }
 
     private struct InflightEntry {
@@ -322,19 +337,48 @@ final class TelegramAuthManager: ObservableObject, TDLibClientProtocol {
             entry.completion(object)
         }
 
-        if (object["@type"] as? String) == "updateFile",
-           let file = object["file"] as? [String: Any] {
-            TelegramTdLibGuard.shared.recordTransferUpdate(file)
-        }
-
-        if (object["@type"] as? String) == "updateChatFolders",
-           let rawFolders = object["chat_folders"] as? [[String: Any]] {
-            let parsed = rawFolders.compactMap { TelegramLibraryRepository.parseChatFolderInfo($0) }
-            foldersLock.lock()
-            internalChatFolders = parsed
-            foldersLock.unlock()
-            DispatchQueue.main.async {
-                self.chatFolders = parsed
+        if let typeName = object["@type"] as? String {
+            switch typeName {
+            case "updateNewChat":
+                if let chat = object["chat"] as? [String: Any],
+                   let chatId = (chat["id"] as? NSNumber)?.int64Value {
+                    metadataCacheLock.lock()
+                    internalChatsById[chatId] = chat
+                    metadataCacheLock.unlock()
+                }
+            case "updateChatTitle":
+                if let chatId = (object["chat_id"] as? NSNumber)?.int64Value,
+                   let title = object["title"] as? String {
+                    metadataCacheLock.lock()
+                    if var existing = internalChatsById[chatId] {
+                        existing["title"] = title
+                        internalChatsById[chatId] = existing
+                    }
+                    metadataCacheLock.unlock()
+                }
+            case "updateSupergroup":
+                if let sg = object["supergroup"] as? [String: Any],
+                   let sgId = (sg["id"] as? NSNumber)?.int64Value {
+                    metadataCacheLock.lock()
+                    internalSupergroupsById[sgId] = sg
+                    metadataCacheLock.unlock()
+                }
+            case "updateFile":
+                if let file = object["file"] as? [String: Any] {
+                    TelegramTdLibGuard.shared.recordTransferUpdate(file)
+                }
+            case "updateChatFolders":
+                if let rawFolders = object["chat_folders"] as? [[String: Any]] {
+                    let parsed = rawFolders.compactMap { TelegramLibraryRepository.parseChatFolderInfo($0) }
+                    foldersLock.lock()
+                    internalChatFolders = parsed
+                    foldersLock.unlock()
+                    DispatchQueue.main.async {
+                        self.chatFolders = parsed
+                    }
+                }
+            default:
+                break
             }
         }
 
@@ -368,6 +412,10 @@ final class TelegramAuthManager: ObservableObject, TDLibClientProtocol {
             foldersLock.lock()
             internalChatFolders = []
             foldersLock.unlock()
+            metadataCacheLock.lock()
+            internalChatsById.removeAll()
+            internalSupergroupsById.removeAll()
+            metadataCacheLock.unlock()
             DispatchQueue.main.async {
                 self.chatFolders = []
             }

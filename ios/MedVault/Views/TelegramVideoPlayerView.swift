@@ -93,6 +93,9 @@ struct TelegramVideoPlayerView: View {
                 }
 
                 if !isHiddenForMini {
+                    // Never apply .ignoresSafeArea() to interactive controls —
+                    // Apple HIG / SwiftUI safe-area layout keeps buttons out of the
+                    // Dynamic Island, notch, and Home Indicator gesture zones.
                     VStack(spacing: 0) {
                         videoSurfaceControls(
                             height: videoHeight,
@@ -103,12 +106,13 @@ struct TelegramVideoPlayerView: View {
                             workspaceSection
                         }
                     }
-                    .ignoresSafeArea(edges: pm.isLandscapeFullscreen ? .all : [])
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
             }
         }
         .preferredColorScheme(.dark)
         .statusBarHidden(pm.isLandscapeFullscreen && !showControlsOverlay)
+        .persistentSystemOverlays(pm.isLandscapeFullscreen ? .hidden : .automatic)
         .sheet(isPresented: $showingTimestampSheet) {
             timestampSheet
         }
@@ -434,9 +438,10 @@ struct TelegramVideoPlayerView: View {
     // MARK: - 3-Zone Native iOS Controls Overlay
 
     private func controlsOverlay(safeInsets: EdgeInsets, isFullscreen: Bool, width: CGFloat) -> some View {
-        let hPad = max(isFullscreen ? max(safeInsets.leading, safeInsets.trailing) : 0, isFullscreen ? 18 : 12)
-        let topPad = max(isFullscreen ? safeInsets.top : 0, isFullscreen ? 10 : 8)
-        let bottomPad = max(isFullscreen ? safeInsets.bottom : 0, isFullscreen ? 10 : 8)
+        // Parent VStack already respects SwiftUI safe area, so do not double-add safeInsets.
+        let hPad: CGFloat = isFullscreen ? 14 : 12
+        let topPad: CGFloat = isFullscreen ? 10 : 8
+        let bottomPad: CGFloat = isFullscreen ? 10 : 8
         let isCompactWidth = width < 390
 
         return ZStack {
@@ -460,17 +465,10 @@ struct TelegramVideoPlayerView: View {
             }
             .allowsHitTesting(false)
 
-            // Tap empty overlay space to hide controls (buttons/menus/scrubber sit above this).
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    if !isScrubbing { toggleControls() }
-                }
-
             VStack(spacing: 0) {
                 // TOP BAR: Minimal left + single frosted right utility capsule (zero overlap)
                 HStack(alignment: .center, spacing: 10) {
-                    glassCircleButton(icon: "chevron.down", size: isFullscreen ? 38 : 34, iconSize: 14, label: "Minimize") {
+                    glassCircleButton(icon: "chevron.down", size: isFullscreen ? 42 : 40, iconSize: 15, label: "Minimize") {
                         triggerHaptic(.light)
                         pm.minimizeToMiniPlayer()
                     }
@@ -522,13 +520,14 @@ struct TelegramVideoPlayerView: View {
                     .background(.ultraThinMaterial, in: Capsule())
                     .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.5))
 
-                    glassCircleButton(icon: "xmark", size: isFullscreen ? 38 : 34, iconSize: 13, label: "Close") {
+                    glassCircleButton(icon: "xmark", size: isFullscreen ? 42 : 40, iconSize: 14, label: "Close") {
                         triggerHaptic(.light)
                         pm.closeCompletely()
                     }
                 }
                 .padding(.horizontal, hPad)
                 .padding(.top, topPad)
+                .allowsHitTesting(true)
 
                 Spacer(minLength: 4)
                     .contentShape(Rectangle())
@@ -547,9 +546,10 @@ struct TelegramVideoPlayerView: View {
                             Image(systemName: "backward.end.fill")
                                 .font(.system(size: isFullscreen ? 18 : 15, weight: .semibold))
                                 .foregroundStyle(.white.opacity(0.92))
-                                .frame(width: isFullscreen ? 42 : 36, height: isFullscreen ? 42 : 36)
+                                .frame(width: isFullscreen ? 44 : 40, height: isFullscreen ? 44 : 40)
                                 .background(.ultraThinMaterial, in: Circle())
                                 .overlay(Circle().strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
+                                .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Previous lecture")
@@ -563,9 +563,10 @@ struct TelegramVideoPlayerView: View {
                         Image(systemName: "gobackward.10")
                             .font(.system(size: isFullscreen ? 24 : 20, weight: .semibold))
                             .foregroundStyle(.white)
-                            .frame(width: isFullscreen ? 52 : 46, height: isFullscreen ? 52 : 46)
+                            .frame(width: isFullscreen ? 54 : 48, height: isFullscreen ? 54 : 48)
                             .background(.ultraThinMaterial, in: Circle())
                             .overlay(Circle().strokeBorder(.white.opacity(0.16), lineWidth: 0.5))
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Back 10 seconds")
@@ -578,7 +579,7 @@ struct TelegramVideoPlayerView: View {
                         ZStack {
                             Circle()
                                 .fill(.ultraThinMaterial)
-                                .frame(width: isFullscreen ? 68 : 58, height: isFullscreen ? 68 : 58)
+                                .frame(width: isFullscreen ? 68 : 60, height: isFullscreen ? 68 : 60)
                                 .overlay(Circle().strokeBorder(.white.opacity(0.24), lineWidth: 0.75))
                                 .shadow(color: .black.opacity(0.35), radius: 8, y: 2)
                             if pm.playbackState == .buffering || pm.playbackState == .preparing {
@@ -592,6 +593,7 @@ struct TelegramVideoPlayerView: View {
                                     .offset(x: pm.isPlaying ? 0 : 1.5)
                             }
                         }
+                        .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(pm.isPlaying ? "Pause" : "Play")
@@ -604,9 +606,10 @@ struct TelegramVideoPlayerView: View {
                         Image(systemName: "goforward.10")
                             .font(.system(size: isFullscreen ? 24 : 20, weight: .semibold))
                             .foregroundStyle(.white)
-                            .frame(width: isFullscreen ? 52 : 46, height: isFullscreen ? 52 : 46)
+                            .frame(width: isFullscreen ? 54 : 48, height: isFullscreen ? 54 : 48)
                             .background(.ultraThinMaterial, in: Circle())
                             .overlay(Circle().strokeBorder(.white.opacity(0.16), lineWidth: 0.5))
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Forward 10 seconds")
@@ -620,14 +623,16 @@ struct TelegramVideoPlayerView: View {
                             Image(systemName: "forward.end.fill")
                                 .font(.system(size: isFullscreen ? 18 : 15, weight: .semibold))
                                 .foregroundStyle(.white.opacity(0.92))
-                                .frame(width: isFullscreen ? 42 : 36, height: isFullscreen ? 42 : 36)
+                                .frame(width: isFullscreen ? 44 : 40, height: isFullscreen ? 44 : 40)
                                 .background(.ultraThinMaterial, in: Circle())
                                 .overlay(Circle().strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
+                                .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Next lecture")
                     }
                 }
+                .allowsHitTesting(true)
 
                 Spacer(minLength: 4)
                     .contentShape(Rectangle())
@@ -663,7 +668,7 @@ struct TelegramVideoPlayerView: View {
                             .font(.caption2.monospacedDigit().weight(.semibold))
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
-                            .frame(minHeight: 32)
+                            .frame(minHeight: 40)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -682,9 +687,11 @@ struct TelegramVideoPlayerView: View {
                                 Text(label)
                                     .font(.caption2.weight(.bold).monospacedDigit())
                                     .foregroundStyle(.white)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 5)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
                                     .background(MedVaultTheme.accentPrimary.opacity(0.85), in: Capsule())
+                                    .frame(minHeight: 40)
+                                    .contentShape(Capsule())
                             }
                             .buttonStyle(.plain)
                         }
@@ -694,17 +701,18 @@ struct TelegramVideoPlayerView: View {
                             Text(formatSpeed(Double(pm.playbackRate)))
                                 .font(.caption2.weight(.bold).monospacedDigit())
                                 .foregroundStyle(.white)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 6)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
                                 .background(.ultraThinMaterial, in: Capsule())
                                 .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
-                                .frame(minHeight: 32)
+                                .frame(minWidth: 40, minHeight: 40)
                                 .contentShape(Capsule())
                         }
 
                         // Native AirPlay Route Picker
                         NativeAirPlayButton()
-                            .frame(width: 32, height: 32)
+                            .frame(width: 40, height: 40)
+                            .contentShape(Circle())
 
                         // Overflow Menu (A–B Loop, Aspect Fit/Fill, Bookmark, Timestamp, Capture)
                         Menu {
@@ -755,9 +763,9 @@ struct TelegramVideoPlayerView: View {
                             }
                         } label: {
                             Image(systemName: "ellipsis")
-                                .font(.system(size: 13, weight: .bold))
+                                .font(.system(size: 14, weight: .bold))
                                 .foregroundStyle(.white)
-                                .frame(width: 32, height: 32)
+                                .frame(width: 40, height: 40)
                                 .background(.ultraThinMaterial, in: Circle())
                                 .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
                                 .contentShape(Circle())
@@ -771,9 +779,9 @@ struct TelegramVideoPlayerView: View {
                             scheduleAutoHide()
                         } label: {
                             Image(systemName: isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                                .font(.system(size: 12, weight: .bold))
+                                .font(.system(size: 13, weight: .bold))
                                 .foregroundStyle(.white)
-                                .frame(width: 32, height: 32)
+                                .frame(width: 40, height: 40)
                                 .background(.ultraThinMaterial, in: Circle())
                                 .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
                                 .contentShape(Circle())
@@ -784,6 +792,7 @@ struct TelegramVideoPlayerView: View {
                 }
                 .padding(.horizontal, hPad)
                 .padding(.bottom, bottomPad)
+                .allowsHitTesting(true)
             }
         }
     }
@@ -961,9 +970,9 @@ struct TelegramVideoPlayerView: View {
     private func pillIconButton(icon: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: 34, height: 30)
+                .frame(width: 40, height: 38)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
