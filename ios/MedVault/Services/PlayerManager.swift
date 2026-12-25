@@ -29,11 +29,13 @@ final class PlayerManager: ObservableObject {
     @Published var isPictureInPictureActive = false
     @Published var isPictureInPicturePossible = false
     @Published var isLandscapeFullscreen = false
+    @Published var isFillMode = false
 
     @Published var player: AVPlayer?
     @Published var playbackState: PlaybackState = .idle
     @Published var isPlaying = false
     @Published var currentSeconds: Double = 0
+    @Published var bufferedSeconds: Double = 0
     @Published var durationSeconds: Double = 0
     @Published var playbackRate: Float = AppSettingsStore.shared.playbackSpeed
     @Published var loopStartSeconds: Double?
@@ -77,6 +79,15 @@ final class PlayerManager: ObservableObject {
 
     var currentSubject: String {
         activeLecture?.subjectName ?? ""
+    }
+
+    var previousLectureInPlaylist: TelegramLecture? {
+        guard let currentId = activeLecture?.stableId,
+              let idx = playlist.firstIndex(where: { $0.stableId == currentId }),
+              idx - 1 >= 0 else {
+            return nil
+        }
+        return playlist[idx - 1]
     }
 
     var nextLectureInPlaylist: TelegramLecture? {
@@ -315,8 +326,9 @@ final class PlayerManager: ObservableObject {
 
     func seek(toSeconds seconds: Double) {
         guard let player, let item = activePlayerItem else { return }
-        let maxSeek = durationSeconds > 1 ? max(0, durationSeconds - 0.5) : max(0, seconds)
-        let clamped = max(0, durationSeconds > 0 ? min(seconds, maxSeek) : seconds)
+        let knownDuration = durationSeconds > 0 ? durationSeconds : Double(activeLecture?.durationSeconds ?? 0)
+        let maxSeek = knownDuration > 1 ? max(0, knownDuration - 0.5) : max(0, seconds)
+        let clamped = max(0, knownDuration > 0 ? min(seconds, maxSeek) : seconds)
         let target = CMTime(seconds: clamped, preferredTimescale: 600)
         let wasPlaying = !userInitiatedPause && (player.timeControlStatus == .playing || playbackState == .playing || playbackState == .buffering || playbackState == .preparing)
         let targetRate = isTempBoostActive ? 2.0 : playbackRate
@@ -357,10 +369,11 @@ final class PlayerManager: ObservableObject {
     }
 
     func setSpeed(_ speed: Float) {
-        playbackRate = speed
-        AppSettingsStore.shared.playbackSpeed = speed
+        let clamped = min(max(speed, 0.5), 3.0)
+        playbackRate = clamped
+        AppSettingsStore.shared.playbackSpeed = clamped
         if !isTempBoostActive && !userInitiatedPause && (player?.timeControlStatus == .playing) {
-            player?.rate = speed
+            player?.rate = clamped
         }
         updateNowPlayingInfo(force: true)
     }
@@ -371,10 +384,44 @@ final class PlayerManager: ObservableObject {
         player.rate = active ? 2.0 : playbackRate
     }
 
+    /// Cycles A–B loop state identically to Android: Set A -> Set B -> Clear.
+    func cycleABLoop() {
+        let cur = max(0, currentSeconds)
+        if loopStartSeconds == nil {
+            loopStartSeconds = cur
+            loopEndSeconds = nil
+        } else if loopEndSeconds == nil {
+            if let start = loopStartSeconds, cur > start + 0.5 {
+                loopEndSeconds = cur
+            } else {
+                clearABLoop()
+            }
+        } else {
+            clearABLoop()
+        }
+    }
+
+    func clearABLoop() {
+        loopStartSeconds = nil
+        loopEndSeconds = nil
+    }
+
     func cancelAutoPlayNext() {
         autoPlayTask?.cancel()
         autoPlayTask = nil
         autoPlayCountdown = nil
+    }
+
+    func playPreviousNow() {
+        if currentSeconds > 5.0 {
+            seek(toSeconds: 0)
+            return
+        }
+        guard let prev = previousLectureInPlaylist else {
+            seek(toSeconds: 0)
+            return
+        }
+        open(lecture: prev, playlist: playlist)
     }
 
     func playNextNow() {
@@ -543,6 +590,16 @@ final class PlayerManager: ObservableObject {
                 }
                 if let dur = avPlayer.currentItem?.duration, dur.isNumeric, dur.seconds > 0 {
                     self.durationSeconds = dur.seconds
+                }
+                if let ranges = avPlayer.currentItem?.loadedTimeRanges, !ranges.isEmpty {
+                    let current = sec
+                    let end = ranges
+                        .map { $0.timeRangeValue }
+                        .first(where: { current >= $0.start.seconds - 0.5 && current <= ($0.start.seconds + $0.duration.seconds) })
+                        .map { $0.start.seconds + $0.duration.seconds }
+                        ?? ranges.map { $0.timeRangeValue.start.seconds + $0.timeRangeValue.duration.seconds }.max()
+                        ?? 0
+                    self.bufferedSeconds = end.isFinite ? max(0, end) : 0
                 }
 
                 if let a = self.loopStartSeconds, let b = self.loopEndSeconds, b > a, sec >= b {
@@ -770,6 +827,7 @@ final class PlayerManager: ObservableObject {
         isPlaying = false
         playbackState = .idle
         currentSeconds = 0
+        bufferedSeconds = 0
         durationSeconds = 0
         loopStartSeconds = nil
         loopEndSeconds = nil
