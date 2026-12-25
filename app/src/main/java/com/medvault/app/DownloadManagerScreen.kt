@@ -84,7 +84,7 @@ fun DownloadManagerScreen(
         }
     }
     val deviceStorage by produceState(
-        initialValue = android.os.StatFs(context.filesDir.path).let { it.totalBytes to it.availableBytes },
+        initialValue = 1L to 0L,
         context.filesDir, downloadedLectures, storageUsed
     ) {
         value = withContext(Dispatchers.IO) {

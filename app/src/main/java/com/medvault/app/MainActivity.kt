@@ -2119,6 +2119,9 @@ class MainActivity : ComponentActivity() {
             )
             builder.setActions(actions)
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(isPlayingNow)
+        }
         return builder.build()
     }
 
@@ -2294,7 +2297,7 @@ private fun MedVaultRoot(
             }
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 Box(Modifier.fillMaxSize()) {
-    Column(Modifier.fillMaxSize().ambientObsidianCanvas()) {
+    Column(Modifier.fillMaxSize()) {
         AnimatedContent(
             targetState = screen,
             modifier = Modifier.weight(1f).fillMaxWidth().padding(bottom = if (miniPlayerVisible && screen != "player") 68.dp else 0.dp).nestedScroll(dockScrollConnection),
@@ -2577,7 +2580,15 @@ private fun MiniPlayerOverlay(file: DriveItem, lecture: TelegramLecture?, player
         }
         player.addListener(listener); onDispose { player.removeListener(listener) }
     }
-    LaunchedEffect(player) { while (true) { playing = player.isPlaying; position = player.currentPosition.coerceAtLeast(0L); duration = player.duration.takeIf { it > 0L } ?: 0L; kotlinx.coroutines.delay(350) } }
+    LaunchedEffect(player, playing) {
+        position = player.currentPosition.coerceAtLeast(0L)
+        duration = player.duration.takeIf { it > 0L } ?: 0L
+        while (playing) {
+            kotlinx.coroutines.delay(350)
+            position = player.currentPosition.coerceAtLeast(0L)
+            duration = player.duration.takeIf { it > 0L } ?: 0L
+        }
+    }
     val shape = RoundedCornerShape(16.dp)
     val fraction = if (duration > 0L) (position.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
     val dismissAlpha = (1f - kotlin.math.abs(swipeOffsetX.value) / 380f).coerceIn(0.2f, 1f)
@@ -3195,7 +3206,6 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                 scaleY = 1f - 0.035f * progress
                 alpha = 1f - 0.08f * progress
             }
-            .ambientObsidianCanvas()
             .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -4864,9 +4874,14 @@ private fun VideoScreen(
         onDispose { player.removeListener(listener) }
     }
 
-    LaunchedEffect(player) {
-        var lastSaved = 0L
-        while (true) {
+    LaunchedEffect(player, playing, loopStartMs, loopEndMs) {
+        var lastSaved = System.currentTimeMillis()
+        if (!isSeeking) position = player.currentPosition.coerceAtLeast(0L)
+        duration = player.duration.takeIf { it > 0L } ?: 0L
+        val loopActive = loopStartMs != null && loopEndMs != null && loopEndMs!! > loopStartMs!!
+        val intervalMs = if (loopActive) 120L else 350L
+        while (playing) {
+            kotlinx.coroutines.delay(intervalMs)
             if (!isSeeking) position = player.currentPosition.coerceAtLeast(0L)
             duration = player.duration.takeIf { it > 0L } ?: 0L
             if (!isSeeking && duration > 0L && position > 0L &&
@@ -4874,7 +4889,6 @@ private fun VideoScreen(
                 onProgress(position, duration)
                 lastSaved = System.currentTimeMillis()
             }
-            kotlinx.coroutines.delay(350)
         }
     }
 

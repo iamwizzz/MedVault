@@ -123,7 +123,6 @@ fun MedVaultBookmarksScreen(
     Column(
         Modifier
             .fillMaxSize()
-            .ambientObsidianCanvas()
             .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
             .padding(horizontal = 18.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)

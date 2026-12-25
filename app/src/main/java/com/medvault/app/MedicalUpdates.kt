@@ -63,7 +63,6 @@ fun MedicalUpdatesScreen(onBack: () -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
-            .ambientObsidianCanvas()
             .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
     ) {
         Row(

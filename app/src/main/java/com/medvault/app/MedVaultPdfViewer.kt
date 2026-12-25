@@ -391,7 +391,6 @@ fun MedVaultPdfViewerScreen(
     Column(
         Modifier
             .fillMaxSize()
-            .ambientObsidianCanvas()
             .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
             .navigationBarsPadding()
     ) {

@@ -222,7 +222,7 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
             }
         }
     ) {
-        Row(Modifier.fillMaxSize().ambientObsidianCanvas()) {
+        Row(Modifier.fillMaxSize()) {
             if (isTablet) {
                 Box(
                     Modifier

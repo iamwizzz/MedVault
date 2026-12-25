@@ -8,14 +8,12 @@ import androidx.compose.ui.graphics.Path
 import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapShader
 import android.graphics.Paint as AndroidPaint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.os.Handler
 import android.os.Looper
-import android.view.PixelCopy
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.nativeCanvas
@@ -32,12 +30,6 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.foundation.gestures.awaitFirstDown
 
 import androidx.compose.foundation.gestures.awaitEachGesture
-
-import androidx.compose.ui.graphics.asComposeRenderEffect
-
-import android.graphics.RuntimeShader
-
-import android.graphics.RenderEffect as AndroidRenderEffect
 
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
@@ -249,7 +241,7 @@ fun MedVaultHomeScreen(
     val homeListState = rememberLazyListState()
     val tabletLayout = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
     var editionMenuExpanded by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxSize().ambientObsidianCanvas()) {
+    Box(Modifier.fillMaxSize()) {
         LazyColumn(
             state = homeListState,
             modifier = Modifier
@@ -1049,48 +1041,66 @@ fun MedVaultOfflineScreen(
     onLocalImportChanged: () -> Unit = {}
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
     val toast = LocalLiquidToast.current
     val haptics = rememberMedVaultHaptics()
     var pendingDelete by remember { mutableStateOf(false) }
     var pendingClearWatched by remember { mutableStateOf(false) }
     var pdfs by remember { mutableStateOf(TelegramPdfStore.downloaded(context)) }
-    LaunchedEffect(activeDownloads) { pdfs = TelegramPdfStore.downloaded(context) }
+    LaunchedEffect(activeDownloads) {
+        pdfs = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            TelegramPdfStore.downloaded(context)
+        }
+    }
 
     val localImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            runCatching {
-                val resolver = context.contentResolver
-                val mime = resolver.getType(uri).orEmpty()
-                val rawName = uri.lastPathSegment?.substringAfterLast('/')?.replace(Regex("[\\\\/:*?\"<>|]"), "_") ?: "local_file"
-                val isPdf = mime.contains("pdf", true) || rawName.endsWith(".pdf", true)
-                if (isPdf) {
-                    val dir = File(context.filesDir, "study-pdfs/local").apply { mkdirs() }
-                    val fileName = if (rawName.endsWith(".pdf", true)) rawName else "$rawName.pdf"
-                    val target = File(dir, "${System.currentTimeMillis()}_$fileName")
-                    resolver.openInputStream(uri)?.use { input -> target.outputStream().use { output -> input.copyTo(output) } }
-                    pdfs = TelegramPdfStore.downloaded(context)
-                    toast.show("Imported PDF to Offline Vault", LiquidToastKind.SUCCESS)
-                } else {
-                    val dir = File(context.filesDir, "downloads").apply { mkdirs() }
-                    val target = File(dir, "local_${System.currentTimeMillis()}_$rawName")
-                    resolver.openInputStream(uri)?.use { input -> target.outputStream().use { output -> input.copyTo(output) } }
-                    val rec = DownloadedLecture(
-                        fileId = "local:${target.name}",
-                        name = rawName.substringBeforeLast('.').ifBlank { "Local video" },
-                        localPath = target.absolutePath,
-                        downloadId = 0L,
-                        downloadedAt = System.currentTimeMillis(),
-                        accountId = "local",
-                        source = "local",
-                        mimeType = mime.ifBlank { "video/mp4" }
-                    )
-                    DownloadStore.save(context, rec)
-                    onLocalImportChanged()
-                    toast.show("Imported video to Offline Vault", LiquidToastKind.SUCCESS)
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val result = runCatching {
+                    val resolver = context.contentResolver
+                    val mime = resolver.getType(uri).orEmpty()
+                    val rawName = uri.lastPathSegment?.substringAfterLast('/')?.replace(Regex("[\\\\/:*?\"<>|]"), "_") ?: "local_file"
+                    val isPdf = mime.contains("pdf", true) || rawName.endsWith(".pdf", true)
+                    if (isPdf) {
+                        val dir = File(context.filesDir, "study-pdfs/local").apply { mkdirs() }
+                        val fileName = if (rawName.endsWith(".pdf", true)) rawName else "$rawName.pdf"
+                        val target = File(dir, "${System.currentTimeMillis()}_$fileName")
+                        resolver.openInputStream(uri)?.use { input -> target.outputStream().use { output -> input.copyTo(output) } }
+                            ?: throw IllegalStateException("Unable to read selected file.")
+                        true to TelegramPdfStore.downloaded(context)
+                    } else {
+                        val dir = File(context.filesDir, "downloads").apply { mkdirs() }
+                        val target = File(dir, "local_${System.currentTimeMillis()}_$rawName")
+                        resolver.openInputStream(uri)?.use { input -> target.outputStream().use { output -> input.copyTo(output) } }
+                            ?: throw IllegalStateException("Unable to read selected file.")
+                        val rec = DownloadedLecture(
+                            fileId = "local:${target.name}",
+                            name = rawName.substringBeforeLast('.').ifBlank { "Local video" },
+                            localPath = target.absolutePath,
+                            downloadId = 0L,
+                            downloadedAt = System.currentTimeMillis(),
+                            accountId = "local",
+                            source = "local",
+                            mimeType = mime.ifBlank { "video/mp4" }
+                        )
+                        DownloadStore.save(context, rec)
+                        false to null
+                    }
                 }
-                haptics(MedVaultHaptics.Kind.SUCCESS)
-            }.onFailure {
-                toast.show("Import failed: ${it.message}", LiquidToastKind.WARNING)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    result.onSuccess { (isPdf, updatedPdfs) ->
+                        if (isPdf && updatedPdfs != null) {
+                            pdfs = updatedPdfs
+                            toast.show("Imported PDF to Offline Vault", LiquidToastKind.SUCCESS)
+                        } else {
+                            onLocalImportChanged()
+                            toast.show("Imported video to Offline Vault", LiquidToastKind.SUCCESS)
+                        }
+                        haptics(MedVaultHaptics.Kind.SUCCESS)
+                    }.onFailure {
+                        toast.show("Import failed: ${it.message}", LiquidToastKind.WARNING)
+                    }
+                }
             }
         }
     }
@@ -1112,9 +1122,18 @@ fun MedVaultOfflineScreen(
         downloadedLectures.map { "v:${it.fileId}:${it.accountId}" } + pdfs.map { "p:${it.absolutePath}" }
     }
     val selectedCount = selectedItems.size
-    val stat = remember(context) { android.os.StatFs(context.filesDir.path) }
-    val totalDeviceBytes = stat.totalBytes.coerceAtLeast(1L)
-    val availableDeviceBytes = stat.availableBytes.coerceAtLeast(0L)
+    val storageStats by produceState(initialValue = Triple(1L, 0L, 0L to 0L), context, downloadedLectures, pdfs) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val stat = android.os.StatFs(context.filesDir.path)
+            val totalDev = stat.totalBytes.coerceAtLeast(1L)
+            val availDev = stat.availableBytes.coerceAtLeast(0L)
+            val vBytes = downloadedLectures.sumOf { File(it.localPath).length() }
+            val pBytes = pdfs.sumOf { it.length() }
+            Triple(totalDev, availDev, vBytes to pBytes)
+        }
+    }
+    val totalDeviceBytes = storageStats.first
+    val availableDeviceBytes = storageStats.second
     val usedDeviceFraction = ((totalDeviceBytes - availableDeviceBytes).toFloat() / totalDeviceBytes.toFloat()).coerceIn(0f, 1f)
     fun sizeLabel(bytes: Long): String = when {
         bytes >= 1024L * 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f GB", bytes / (1024.0 * 1024.0 * 1024.0))
@@ -1124,8 +1143,8 @@ fun MedVaultOfflineScreen(
     fun toggleSelection(key: String) {
         selectedItems = if (key in selectedItems) selectedItems - key else selectedItems + key
     }
-    val videoBytes = downloadedLectures.sumOf { File(it.localPath).length() }
-    val pdfBytes = pdfs.sumOf { it.length() }
+    val videoBytes = storageStats.third.first
+    val pdfBytes = storageStats.third.second
     val totalBytes = videoBytes + pdfBytes
     val storageFraction = (totalBytes.toFloat() / totalDeviceBytes.toFloat()).coerceIn(0f, 1f)
     val offlineListState = rememberLazyListState()
@@ -1133,7 +1152,7 @@ fun MedVaultOfflineScreen(
     val offlineCollapsed by remember {
         derivedStateOf { offlineListState.firstVisibleItemIndex > 0 || offlineListState.firstVisibleItemScrollOffset > offlineThreshold }
     }
-    Column(Modifier.fillMaxSize().ambientObsidianCanvas().windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))) {
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))) {
         IosLargeTitleHeader(
             title = if (selectionMode) "$selectedCount selected" else "Downloads",
             collapsed = offlineCollapsed,
@@ -1433,7 +1452,7 @@ fun MedVaultSettingsScreen(onBack: () -> Unit, onStudySources: () -> Unit, onCon
     var editing by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     var showAbout by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
 
-    Column(Modifier.fillMaxSize().ambientObsidianCanvas().windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout)).verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 16.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout)).verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 16.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = ShellInk) }
             Column {
@@ -1660,7 +1679,7 @@ fun MedVaultQuestionScreen(onBack: () -> Unit, dailyMode: Boolean) {
         }
     }
 
-    Column(Modifier.fillMaxSize().ambientObsidianCanvas().windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))) {
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = ShellInk) }
             Column(Modifier.weight(1f)) {
@@ -1875,7 +1894,7 @@ fun MedVaultLibraryAccessLockScreen(onBack: () -> Unit, onUnlock: () -> Unit) {
 
     Column(
         Modifier.fillMaxSize()
-            .ambientObsidianCanvas()
+            
             .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
             .padding(horizontal = 24.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
