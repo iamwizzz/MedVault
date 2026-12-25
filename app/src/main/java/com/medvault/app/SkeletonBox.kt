@@ -24,11 +24,11 @@ internal fun SkeletonBox(
     cornerRadius: Dp = 18.dp
 ) {
     val reducedMotion = rememberReducedMotion()
-    val progress = if (reducedMotion) {
+    val progressState = if (reducedMotion) {
         null
     } else {
         val transition = rememberInfiniteTransition(label = "skeleton_shimmer")
-        val value by transition.animateFloat(
+        transition.animateFloat(
             initialValue = -1f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -37,7 +37,6 @@ internal fun SkeletonBox(
             ),
             label = "skeleton_shimmer_progress"
         )
-        value
     }
     Canvas(modifier) {
         val radius = cornerRadius.toPx()
@@ -45,6 +44,7 @@ internal fun SkeletonBox(
             color = Color(0xFF1C1C1E),
             cornerRadius = CornerRadius(radius, radius)
         )
+        val progress = progressState?.value
         if (progress != null) {
             val start = size.width * progress
             val shimmer = Brush.linearGradient(

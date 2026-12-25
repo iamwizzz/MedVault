@@ -1,6 +1,8 @@
 package com.medvault.app
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -69,8 +71,8 @@ internal object MedVaultIOS {
     val headerGlass = Color(0xF2121214) // stable Android fallback where backdrop blur is unavailable
     val borderHairline = Color.White.copy(alpha = 0.08f)
     val textPrimary = Color(0xFFFFFFFF)
-    val textSecondary = Color(0xFF8E8E93)
-    val textTertiary = Color(0xFF636366)
+    val textSecondary = Color(0xFFA1A1A6)
+    val textTertiary = Color(0xFF828287)
     val accentPrimary = Color(0xFF0A84FF)
 
     val largeTitle = TextStyle(
@@ -101,11 +103,11 @@ internal object MedVaultIOS {
 /** Non-interactive Apple TV-style ambient lighting with subtle drifting depth. */
 internal fun Modifier.ambientObsidianCanvas(): Modifier = composed {
     val reducedMotion = rememberReducedMotion()
-    val phase = if (reducedMotion) {
-        0f
+    val phaseState = if (reducedMotion) {
+        null
     } else {
         val transition = rememberInfiniteTransition(label = "ambient_obsidian_drift")
-        val value by transition.animateFloat(
+        transition.animateFloat(
             initialValue = 0f,
             targetValue = (Math.PI * 2.0).toFloat(),
             animationSpec = infiniteRepeatable(
@@ -114,11 +116,11 @@ internal fun Modifier.ambientObsidianCanvas(): Modifier = composed {
             ),
             label = "ambient_obsidian_phase"
         )
-        value
     }
     this
         .background(MedVaultIOS.bgCanvas)
         .drawBehind {
+            val phase = phaseState?.value ?: 0f
             val w = size.width
             val h = size.height
             val dx = sin(phase) * w * 0.045f
@@ -224,41 +226,46 @@ internal fun IosLargeTitleHeader(
     leading: (@Composable () -> Unit)? = null,
     trailing: @Composable RowScope.() -> Unit = {}
 ) {
-    AnimatedVisibility(
-        visible = showExpanded && !collapsed,
-        enter = fadeIn(tween(160)),
-        exit = fadeOut(tween(120))
-    ) {
-        Row(
-            Modifier.fillMaxWidth().padding(bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (leading != null) leading()
-            Text(title, modifier = Modifier.weight(1f), style = MedVaultIOS.largeTitle, maxLines = 1)
-            trailing()
-        }
+    val headerMode = when {
+        collapsed -> 2
+        showExpanded -> 1
+        else -> 0
     }
-    AnimatedVisibility(
-        visible = collapsed,
-        enter = fadeIn(tween(160)),
-        exit = fadeOut(tween(120))
-    ) {
-        androidx.compose.foundation.layout.Column(
-            Modifier
-                .fillMaxWidth()
-                .background(Color(0xD10E0E14))
-                .windowInsetsPadding(WindowInsets.statusBars)
-        ) {
-            Row(
-                Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+    AnimatedContent(
+        targetState = headerMode,
+        transitionSpec = {
+            fadeIn(tween(180, easing = MedVaultMotion.EmphasizedDecelerate)) togetherWith
+                fadeOut(tween(110, easing = MedVaultMotion.EmphasizedAccelerate))
+        },
+        label = "ios_large_title_header"
+    ) { mode ->
+        when (mode) {
+            1 -> Row(
+                Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (leading != null) leading()
-                Text(title, modifier = Modifier.weight(1f), style = MedVaultIOS.navTitle, maxLines = 1)
+                Text(title, modifier = Modifier.weight(1f), style = MedVaultIOS.largeTitle, maxLines = 1)
                 trailing()
             }
-            HorizontalDivider(color = Color.White.copy(alpha = 0.10f), thickness = 0.5.dp)
+            2 -> androidx.compose.foundation.layout.Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xD10E0E14))
+                    .windowInsetsPadding(WindowInsets.statusBars)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (leading != null) leading()
+                    Text(title, modifier = Modifier.weight(1f), style = MedVaultIOS.navTitle, maxLines = 1)
+                    trailing()
+                }
+                HorizontalDivider(color = Color.White.copy(alpha = 0.10f), thickness = 0.5.dp)
+            }
+            else -> Box(Modifier.fillMaxWidth())
         }
     }
 }

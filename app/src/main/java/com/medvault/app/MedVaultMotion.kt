@@ -5,6 +5,7 @@ import android.os.Build
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -66,6 +67,10 @@ internal object MedVaultMotion {
     val GentleSpring = spring<Float>(dampingRatio = 0.90f, stiffness = 240f)
     val BouncySpring = spring<Float>(dampingRatio = 0.58f, stiffness = 460f)
     val IntOffsetSpring = spring<IntOffset>(dampingRatio = 0.86f, stiffness = 380f)
+
+    // Official Material 3 emphasized easing curves.
+    val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+    val EmphasizedAccelerate = CubicBezierEasing(0.3f, 0.0f, 0.8f, 0.15f)
 
     fun isReducedMotion(context: Context): Boolean = runCatching {
         Settings.Global.getFloat(
@@ -149,17 +154,18 @@ internal fun Modifier.iosPressable(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val reducedMotion = rememberReducedMotion()
-    val scale by animateFloatAsState(
+    // Defer state reads to graphicsLayer / drawWithContent so presses never recompose the host.
+    val scaleState = animateFloatAsState(
         targetValue = if (pressed && !reducedMotion) scaleDown else 1f,
         animationSpec = MedVaultMotion.specOrSnap(reducedMotion, MedVaultMotion.SnappySpring),
         label = "medvault_press_scale"
     )
-    val alpha by animateFloatAsState(
+    val alphaState = animateFloatAsState(
         targetValue = if (pressed) 0.92f else 1f,
         animationSpec = MedVaultMotion.specOrSnap(reducedMotion, MedVaultMotion.SnappySpring),
         label = "medvault_press_alpha"
     )
-    val glare by animateFloatAsState(
+    val glareState = animateFloatAsState(
         targetValue = if (pressed && glareEnabled) 0.10f else 0f,
         animationSpec = MedVaultMotion.tweenOrSnap(reducedMotion, if (pressed) 90 else 180),
         label = "medvault_press_glare"
@@ -167,16 +173,18 @@ internal fun Modifier.iosPressable(
     val haptics = rememberMedVaultSemanticHaptics()
     return this
         .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-            this.alpha = alpha
+            val s = scaleState.value
+            scaleX = s
+            scaleY = s
+            alpha = alphaState.value
         }
         .drawWithContent {
             drawContent()
-            if (glare > 0.002f) {
+            val g = glareState.value
+            if (g > 0.002f) {
                 drawRect(
                     brush = Brush.radialGradient(
-                        colors = listOf(Color.White.copy(alpha = glare), Color.Transparent),
+                        colors = listOf(Color.White.copy(alpha = g), Color.Transparent),
                         center = Offset(size.width * 0.35f, size.height * 0.18f),
                         radius = size.maxDimension * 0.85f
                     )

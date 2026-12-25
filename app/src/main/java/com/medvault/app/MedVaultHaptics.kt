@@ -70,7 +70,7 @@ object MedVaultHaptics {
 @Composable
 fun rememberMedVaultHaptics(): (MedVaultHaptics.Kind) -> Unit {
     val view = LocalView.current
-    return { kind -> MedVaultHaptics.perform(view, kind) }
+    return remember(view) { { kind -> MedVaultHaptics.perform(view, kind) } }
 }
 
 /** Click surface with one centralised, system-respecting haptic. */

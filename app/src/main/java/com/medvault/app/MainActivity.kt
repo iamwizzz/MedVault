@@ -2305,14 +2305,17 @@ private fun MedVaultRoot(
                 if (reducedMotion || initialState == "player" || targetState == "player" || initialState == "pdf_viewer" || targetState == "pdf_viewer") {
                     EnterTransition.None togetherWith ExitTransition.None
                 } else if (initialState in mainTabs && targetState in mainTabs) {
-                    (fadeIn(animationSpec = tween(180)) +
+                    (fadeIn(animationSpec = tween(220, easing = MedVaultMotion.EmphasizedDecelerate)) +
                         scaleIn(initialScale = 0.985f, animationSpec = MedVaultMotion.SnappySpring)) togetherWith
-                        fadeOut(animationSpec = tween(140))
+                        fadeOut(animationSpec = tween(120, easing = MedVaultMotion.EmphasizedAccelerate))
                 } else {
-                    (slideInHorizontally(initialOffsetX = { it }, animationSpec = LiquidMotion.NavigationOffset) +
-                        fadeIn(animationSpec = tween(180))) togetherWith
-                        (slideOutHorizontally(targetOffsetX = { -it / 4 }, animationSpec = LiquidMotion.NavigationOffset) +
-                            fadeOut(animationSpec = tween(200)))
+                    val isBack = targetState == "home" || (targetState == "videos" && initialState != "home")
+                    val enterX: (Int) -> Int = { full -> if (isBack) -full / 4 else full }
+                    val exitX: (Int) -> Int = { full -> if (isBack) full else -full / 4 }
+                    (slideInHorizontally(initialOffsetX = enterX, animationSpec = LiquidMotion.NavigationOffset) +
+                        fadeIn(animationSpec = tween(200, easing = MedVaultMotion.EmphasizedDecelerate))) togetherWith
+                        (slideOutHorizontally(targetOffsetX = exitX, animationSpec = LiquidMotion.NavigationOffset) +
+                            fadeOut(animationSpec = tween(160, easing = MedVaultMotion.EmphasizedAccelerate)))
                 }
             },
             label = "medvault_navigation"
