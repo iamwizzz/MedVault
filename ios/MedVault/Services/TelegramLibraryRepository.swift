@@ -453,17 +453,6 @@ final class TelegramLibraryRepository: ObservableObject {
                 inArchive: inArchive
             )
 
-        case "chatTypeBasicGroup":
-            return TelegramSourceCandidate(
-                chatId: chatId,
-                title: title,
-                username: nil,
-                isForum: false,
-                folderIds: folderIds,
-                folderNames: folderNames,
-                inArchive: inArchive
-            )
-
         default:
             return nil
         }
