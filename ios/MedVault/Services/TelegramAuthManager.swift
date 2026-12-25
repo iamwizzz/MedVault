@@ -365,6 +365,12 @@ final class TelegramAuthManager: ObservableObject, TDLibClientProtocol {
         case "authorizationStateClosed":
             clientId = nil
             isReceiveLoopActive = false
+            foldersLock.lock()
+            internalChatFolders = []
+            foldersLock.unlock()
+            DispatchQueue.main.async {
+                self.chatFolders = []
+            }
             failPendingAndCallbacksOnSyncQueue(code: 503, message: "Library connection is closed.")
             transitionState(.closed)
         default:

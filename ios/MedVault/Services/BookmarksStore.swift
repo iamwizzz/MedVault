@@ -1,13 +1,16 @@
 import Foundation
+import OSLog
 import UIKit
 
 @MainActor
 final class BookmarksStore: ObservableObject {
     static let shared = BookmarksStore()
+    private static let logger = Logger(subsystem: "com.medvault.app", category: "bookmarks")
 
     @Published private(set) var bookmarks: [MedVaultBookmark] = []
     @Published private(set) var timestampsByLecture: [String: [LectureTimestamp]] = [:]
     @Published private(set) var imageNotes: [LectureImageNote] = []
+    @Published private(set) var lastPersistenceError: String?
 
     private let bookmarksURL: URL
     private let timestampsURL: URL
@@ -185,35 +188,49 @@ final class BookmarksStore: ObservableObject {
     // MARK: - Persistence
 
     private func loadAll() {
-        if let data = try? Data(contentsOf: bookmarksURL),
-           let decoded = try? JSONDecoder().decode([MedVaultBookmark].self, from: data) {
-            bookmarks = decoded
-        }
-        if let data = try? Data(contentsOf: timestampsURL),
-           let decoded = try? JSONDecoder().decode([String: [LectureTimestamp]].self, from: data) {
-            timestampsByLecture = decoded
-        }
-        if let data = try? Data(contentsOf: imageNotesURL),
-           let decoded = try? JSONDecoder().decode([LectureImageNote].self, from: data) {
-            imageNotes = decoded.filter { FileManager.default.fileExists(atPath: $0.imagePath) }
+        bookmarks = loadJSON([MedVaultBookmark].self, from: bookmarksURL, label: "bookmarks") ?? bookmarks
+        timestampsByLecture = loadJSON([String: [LectureTimestamp]].self, from: timestampsURL, label: "timestamps") ?? timestampsByLecture
+        if let decodedNotes = loadJSON([LectureImageNote].self, from: imageNotesURL, label: "image notes") {
+            imageNotes = decodedNotes.filter { FileManager.default.fileExists(atPath: $0.imagePath) }
         }
     }
 
     private func saveBookmarks() {
-        if let data = try? JSONEncoder().encode(bookmarks) {
-            try? data.write(to: bookmarksURL, options: .atomic)
-        }
+        saveJSON(bookmarks, to: bookmarksURL, label: "bookmarks")
     }
 
     private func saveTimestamps() {
-        if let data = try? JSONEncoder().encode(timestampsByLecture) {
-            try? data.write(to: timestampsURL, options: .atomic)
-        }
+        saveJSON(timestampsByLecture, to: timestampsURL, label: "timestamps")
     }
 
     private func saveImageNotes() {
-        if let data = try? JSONEncoder().encode(imageNotes) {
-            try? data.write(to: imageNotesURL, options: .atomic)
+        saveJSON(imageNotes, to: imageNotesURL, label: "image notes")
+    }
+
+    private func loadJSON<T: Decodable>(_ type: T.Type, from url: URL, label: String) -> T? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        do {
+            let data = try Data(contentsOf: url)
+            return try JSONDecoder().decode(type, from: data)
+        } catch {
+            let stamp = Int64(Date().timeIntervalSince1970)
+            let backupURL = url.deletingLastPathComponent()
+                .appendingPathComponent("\(url.lastPathComponent).corrupt-\(stamp)")
+            try? FileManager.default.copyItem(at: url, to: backupURL)
+            lastPersistenceError = "Failed to load \(label): \(error.localizedDescription)"
+            Self.logger.error("BookmarksStore load failed (\(label, privacy: .public)): \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
+    private func saveJSON<T: Encodable>(_ value: T, to url: URL, label: String) {
+        do {
+            let data = try JSONEncoder().encode(value)
+            try data.write(to: url, options: .atomic)
+            lastPersistenceError = nil
+        } catch {
+            lastPersistenceError = "Failed to save \(label): \(error.localizedDescription)"
+            Self.logger.error("BookmarksStore save failed (\(label, privacy: .public)): \(error.localizedDescription, privacy: .public)")
         }
     }
 

@@ -1673,6 +1673,149 @@ final class MedVaultRegressionTests: XCTestCase {
         XCTAssertNil(TelegramLibraryRepository.parseChatFolderInfo(["title": "No ID"]))
     }
 
+    @MainActor
+    func testPDFStaleFileIdRefreshesViaGetMessage() async throws {
+        let pdfURL = FileManager.default.temporaryDirectory.appendingPathComponent("pdf_stale_\(UUID().uuidString).pdf")
+        defer { try? FileManager.default.removeItem(at: pdfURL) }
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 100, height: 100))
+        let pdfData = renderer.pdfData { ctx in
+            ctx.beginPage()
+        }
+        try pdfData.write(to: pdfURL)
+
+        let mock = MockTDLibClient()
+        mock.handler = { req in
+            let type = req["@type"] as? String ?? ""
+            switch type {
+            case "downloadFile":
+                let fid = (req["file_id"] as? NSNumber)?.intValue ?? 0
+                if fid == 9500 {
+                    return ["@type": "error", "code": 404, "message": "FILE_REFERENCE_EXPIRED"]
+                }
+                return [
+                    "@type": "file",
+                    "id": 9501,
+                    "size": pdfData.count,
+                    "local": ["path": pdfURL.path, "downloaded_size": pdfData.count, "is_downloading_completed": true]
+                ]
+            case "getMessage":
+                return [
+                    "@type": "message",
+                    "content": [
+                        "@type": "messageDocument",
+                        "document": [
+                            "document": ["id": 9501]
+                        ]
+                    ]
+                ]
+            default:
+                return ["@type": "ok"]
+            }
+        }
+
+        let coordinator = TelegramTdLibGuard(client: mock)
+        let pdf = PDFTransferController(client: mock, coordinator: coordinator)
+        pdf.load(fileId: 9500, chatId: -10055, messageId: 123)
+
+        try await waitFor(timeout: 2.0) { pdf.document != nil }
+        XCTAssertEqual(mock.countRequests(ofType: "getMessage"), 1)
+        XCTAssertEqual(pdf.totalPages, 1)
+        XCTAssertNil(pdf.errorMessage)
+        pdf.cancel()
+    }
+
+    @MainActor
+    func testPDFFloodWaitTriggersGlobalCooldown() async throws {
+        let mock = MockTDLibClient()
+        mock.handler = { req in
+            if (req["@type"] as? String) == "downloadFile" {
+                return ["@type": "error", "code": 429, "message": "Too Many Requests: retry after 12"]
+            }
+            return ["@type": "ok"]
+        }
+
+        let coordinator = TelegramTdLibGuard(client: mock)
+        let pdf = PDFTransferController(client: mock, coordinator: coordinator)
+        pdf.load(fileId: 9550)
+
+        try await waitFor(timeout: 2.0) { pdf.errorMessage != nil }
+        XCTAssertTrue(coordinator.isFloodWaiting())
+        XCTAssertTrue(pdf.errorMessage?.contains("12") == true)
+        coordinator.setFloodWait(seconds: 0)
+        pdf.cancel()
+    }
+
+    @MainActor
+    func testTopicsNonForum400FallsBackToGeneralTopic() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("topic_fb_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let mock = MockTDLibClient()
+        mock.handler = { req in
+            if (req["@type"] as? String) == "getForumTopics" {
+                return ["@type": "error", "code": 400, "message": "Chat is not a forum"]
+            }
+            return ["@type": "ok"]
+        }
+
+        let coordinator = TelegramTdLibGuard(client: mock, minMetadataSpacingMs: 0)
+        let repo = TelegramLibraryRepository(baseDirectory: tempDir, client: mock, coordinator: coordinator)
+        await repo.loadTopics(for: -10077, isForum: true, forceRefresh: true)
+
+        XCTAssertNil(repo.lastError)
+        XCTAssertEqual(repo.topicsByChat[-10077]?.count, 1)
+        XCTAssertEqual(repo.topicsByChat[-10077]?.first?.topicId, 0)
+        XCTAssertEqual(repo.topicsByChat[-10077]?.first?.name, "General")
+    }
+
+    @MainActor
+    func testTopicContentDeduplicatesMessagesByMessageId() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("topic_dedup_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        func makeVideoMessage(id: Int64, fileId: Int) -> [String: Any] {
+            [
+                "id": id,
+                "date": Int(id),
+                "content": [
+                    "@type": "messageVideo",
+                    "caption": ["text": "Lecture \(id)"],
+                    "video": [
+                        "file_name": "lec_\(id).mp4",
+                        "mime_type": "video/mp4",
+                        "duration": 60,
+                        "video": ["id": fileId, "size": 1024]
+                    ]
+                ]
+            ]
+        }
+
+        let mock = MockTDLibClient()
+        mock.handler = { req in
+            if (req["@type"] as? String) == "getForumTopicHistory" {
+                let fromId = (req["from_message_id"] as? NSNumber)?.int64Value ?? 0
+                switch fromId {
+                case 0:
+                    return ["@type": "messages", "messages": [makeVideoMessage(id: 200, fileId: 1200), makeVideoMessage(id: 199, fileId: 1199)]]
+                case 199:
+                    return ["@type": "messages", "messages": [makeVideoMessage(id: 199, fileId: 1199), makeVideoMessage(id: 198, fileId: 1198)]]
+                default:
+                    return ["@type": "messages", "messages": []]
+                }
+            }
+            return ["@type": "ok"]
+        }
+
+        let coordinator = TelegramTdLibGuard(client: mock, minMetadataSpacingMs: 0)
+        let repo = TelegramLibraryRepository(baseDirectory: tempDir, client: mock, coordinator: coordinator)
+        await repo.loadTopicContent(chatId: -10088, topicId: 5, subjectName: "Pathology", forceRefresh: true)
+
+        XCTAssertNil(repo.lastError)
+        XCTAssertEqual(repo.lecturesByTopic["-10088:5"]?.map(\.messageId), [198, 199, 200])
+    }
+
     // MARK: - Private Test Helpers
 
     private static func chatListKey(_ list: [String: Any]?) -> String {

@@ -75,6 +75,7 @@ final class DownloadStore: ObservableObject {
     private var inflightHandles: [String: TDLibRequestHandle] = [:]
     private var authCancellable: AnyCancellable?
     private var floodWaitUntilMs: Int64 = 0
+    private var floodWaitWakeTask: Task<Void, Never>?
 
     convenience init() {
         let baseURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -299,22 +300,18 @@ final class DownloadStore: ObservableObject {
 
         if coordinator.isFloodWaiting() {
             let delaySec = Double(max(coordinator.remainingWaitSeconds(), 1)) + 0.2
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(min(delaySec, 30.0) * 1_000_000_000))
-                self?.pumpQueue()
-            }
+            scheduleFloodWaitWake(delaySeconds: min(delaySec, 30.0))
             return
         }
 
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         if floodWaitUntilMs > nowMs {
             let delaySec = min(Double(floodWaitUntilMs - nowMs) / 1000.0 + 0.2, 30.0)
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(delaySec * 1_000_000_000))
-                self?.pumpQueue()
-            }
+            scheduleFloodWaitWake(delaySeconds: delaySec)
             return
         }
+        floodWaitWakeTask?.cancel()
+        floodWaitWakeTask = nil
 
         let activeCount = queue.values.filter { $0.status == .downloading }.count
         guard activeCount < maxConcurrentDownloads else { return }
@@ -328,6 +325,20 @@ final class DownloadStore: ObservableObject {
             syncActiveItem(from: entry)
             saveQueue()
             requestTDLibDownload(for: entry)
+        }
+    }
+
+    private func scheduleFloodWaitWake(delaySeconds: TimeInterval) {
+        floodWaitWakeTask?.cancel()
+        floodWaitWakeTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: UInt64(max(delaySeconds, 0.2) * 1_000_000_000))
+            } catch {
+                return
+            }
+            guard let self else { return }
+            self.floodWaitWakeTask = nil
+            self.pumpQueue()
         }
     }
 
@@ -547,15 +558,7 @@ final class DownloadStore: ObservableObject {
         let destURL = offlineDir.appendingPathComponent("lecture_\(lecture.chatId)_\(lecture.topicId)_\(lecture.messageId).\(safeExt)")
 
         do {
-            try FileManager.default.removeItemIfExists(at: destURL)
-            try FileManager.default.copyItem(at: URL(fileURLWithPath: sourcePath), to: destURL)
-            let srcSize = fileSize(at: sourcePath)
-            let dstSize = fileSize(at: destURL.path)
-            guard dstSize > 0, (srcSize == 0 || dstSize == srcSize) else {
-                try? FileManager.default.removeItem(at: destURL)
-                markFailed(stableId: lecture.stableId, expectedGeneration: expectedGeneration, message: "File copy verification failed.")
-                return
-            }
+            try atomicCopyVerified(from: sourcePath, to: destURL)
         } catch {
             markFailed(stableId: lecture.stableId, expectedGeneration: expectedGeneration, message: error.localizedDescription)
             return
@@ -610,15 +613,7 @@ final class DownloadStore: ObservableObject {
         let destURL = offlineDir.appendingPathComponent("notes_\(pdf.chatId)_\(pdf.topicId)_\(pdf.messageId).pdf")
 
         do {
-            try FileManager.default.removeItemIfExists(at: destURL)
-            try FileManager.default.copyItem(at: URL(fileURLWithPath: sourcePath), to: destURL)
-            let srcSize = fileSize(at: sourcePath)
-            let dstSize = fileSize(at: destURL.path)
-            guard dstSize > 0, (srcSize == 0 || dstSize == srcSize) else {
-                try? FileManager.default.removeItem(at: destURL)
-                markFailed(stableId: pdf.stableId, expectedGeneration: expectedGeneration, message: "PDF copy verification failed.")
-                return
-            }
+            try atomicCopyVerified(from: sourcePath, to: destURL)
         } catch {
             markFailed(stableId: pdf.stableId, expectedGeneration: expectedGeneration, message: error.localizedDescription)
             return
@@ -650,6 +645,32 @@ final class DownloadStore: ObservableObject {
         activeDownloads.removeValue(forKey: pdf.stableId)
         saveQueue()
         pumpQueue()
+    }
+
+    private func atomicCopyVerified(from sourcePath: String, to destURL: URL) throws {
+        let fm = FileManager.default
+        let tempURL = destURL.deletingLastPathComponent()
+            .appendingPathComponent(".\(destURL.lastPathComponent).tmp-\(UUID().uuidString)")
+        defer {
+            if fm.fileExists(atPath: tempURL.path) {
+                try? fm.removeItem(at: tempURL)
+            }
+        }
+        try fm.copyItem(at: URL(fileURLWithPath: sourcePath), to: tempURL)
+        let srcSize = fileSize(at: sourcePath)
+        let tmpSize = fileSize(at: tempURL.path)
+        guard tmpSize > 0, (srcSize == 0 || tmpSize == srcSize) else {
+            throw NSError(
+                domain: "MedVaultDownload",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey: "File copy verification failed."]
+            )
+        }
+        if fm.fileExists(atPath: destURL.path) {
+            _ = try fm.replaceItemAt(destURL, withItemAt: tempURL)
+        } else {
+            try fm.moveItem(at: tempURL, to: destURL)
+        }
     }
 
     private func verifySourceFile(at path: String, expectedSize: Int64) -> Bool {

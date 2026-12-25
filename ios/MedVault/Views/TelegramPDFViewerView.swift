@@ -18,6 +18,9 @@ final class PDFTransferController: ObservableObject {
     private var activeTicket: TDLibConsumerTicket?
     private var activeRequestHandle: TDLibRequestHandle?
     private var activeFileId: Int = 0
+    private var activeChatId: Int64 = 0
+    private var activeMessageId: Int64 = 0
+    private var didRefreshFileId = false
 
     nonisolated init(
         client: TDLibClientProtocol = TelegramAuthManager.shared,
@@ -27,7 +30,7 @@ final class PDFTransferController: ObservableObject {
         self.coordinator = coordinator
     }
 
-    func load(fileId: Int, localFilePath: String? = nil) {
+    func load(fileId: Int, localFilePath: String? = nil, chatId: Int64 = 0, messageId: Int64 = 0) {
         cancel()
         self.document = nil
         self.resolvedPath = ""
@@ -56,6 +59,13 @@ final class PDFTransferController: ObservableObject {
             return
         }
 
+        self.activeChatId = chatId
+        self.activeMessageId = messageId
+        self.didRefreshFileId = false
+        startRemoteSession(fileId: fileId)
+    }
+
+    private func startRemoteSession(fileId: Int) {
         let sessionId = UUID()
         self.activeSessionId = sessionId
         self.activeFileId = fileId
@@ -128,6 +138,21 @@ final class PDFTransferController: ObservableObject {
                     let code = (response["code"] as? NSNumber)?.intValue ?? -1
                     if code == 499 { return }
                     let msg = response["message"] as? String ?? "Failed to download PDF."
+                    if let waitSec = self.coordinator.recordErrorIfFloodWait(code: code, message: msg) {
+                        self.coordinator.recordTransferFailure(fileId: ticket.fileId, generation: ticket.generation, code: code, message: msg)
+                        self.errorMessage = "Server cooling down. Please wait \(waitSec)s and retry."
+                        _ = self.coordinator.releaseConsumer(ticket, cancelIfUnused: false, client: self.client)
+                        if self.activeTicket == ticket { self.activeTicket = nil }
+                        return
+                    }
+                    if (code == 400 || code == 404 || msg.uppercased().contains("FILE_REFERENCE")),
+                       !self.didRefreshFileId,
+                       self.activeChatId != 0,
+                       self.activeMessageId != 0 {
+                        self.didRefreshFileId = true
+                        self.refreshPDFFileIdAndRetry(failedTicket: ticket, sessionId: sessionId, fallbackError: msg)
+                        return
+                    }
                     self.coordinator.recordTransferFailure(fileId: ticket.fileId, generation: ticket.generation, code: code, message: msg)
                     self.errorMessage = msg
                     _ = self.coordinator.releaseConsumer(ticket, cancelIfUnused: false, client: self.client)
@@ -142,6 +167,40 @@ final class PDFTransferController: ObservableObject {
             if activeSessionId == sessionId {
                 activeRequestHandle = handle
                 coordinator.attachTransferHandle(fileId: ticket.fileId, generation: ticket.generation, consumerToken: ticket.token, handle: handle)
+            } else {
+                handle.cancel()
+            }
+        }
+    }
+
+    private func refreshPDFFileIdAndRetry(failedTicket: TDLibConsumerTicket, sessionId: UUID, fallbackError: String) {
+        let chatId = activeChatId
+        let messageId = activeMessageId
+        let handle = client.sendRequest([
+            "@type": "getMessage",
+            "chat_id": chatId,
+            "message_id": messageId
+        ], timeoutSeconds: 15) { [weak self] response in
+            Task { @MainActor [weak self] in
+                guard let self, self.activeSessionId == sessionId else { return }
+                self.activeRequestHandle = nil
+                guard let content = response["content"] as? [String: Any],
+                      let doc = content["document"] as? [String: Any],
+                      let fileObj = doc["document"] as? [String: Any],
+                      let freshId = (fileObj["id"] as? NSNumber)?.intValue,
+                      freshId > 0 else {
+                    self.coordinator.recordTransferFailure(fileId: failedTicket.fileId, generation: failedTicket.generation, code: 404, message: fallbackError)
+                    self.errorMessage = fallbackError
+                    self.releaseActiveTicket(cancelIfUnused: false)
+                    return
+                }
+                self.releaseActiveTicket(cancelIfUnused: false)
+                self.startRemoteSession(fileId: freshId)
+            }
+        }
+        if let handle {
+            if activeSessionId == sessionId {
+                activeRequestHandle = handle
             } else {
                 handle.cancel()
             }
@@ -183,6 +242,9 @@ final class PDFTransferController: ObservableObject {
     func cancel() {
         activeSessionId = nil
         activeFileId = 0
+        activeChatId = 0
+        activeMessageId = 0
+        didRefreshFileId = false
         let handle = activeRequestHandle
         activeRequestHandle = nil
         handle?.cancel()
@@ -256,7 +318,7 @@ struct TelegramPDFViewerView: View {
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 24)
                     Button("Retry") {
-                        transfer.load(fileId: telegramFileId, localFilePath: localFilePath)
+                        transfer.load(fileId: telegramFileId, localFilePath: localFilePath, chatId: chatId, messageId: messageId)
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
@@ -379,7 +441,7 @@ struct TelegramPDFViewerView: View {
         }
         .onAppear {
             currentPageIndex = settings.lastPdfPage(for: stableId)
-            transfer.load(fileId: telegramFileId, localFilePath: localFilePath)
+            transfer.load(fileId: telegramFileId, localFilePath: localFilePath, chatId: chatId, messageId: messageId)
         }
         .onDisappear {
             transfer.cancel()

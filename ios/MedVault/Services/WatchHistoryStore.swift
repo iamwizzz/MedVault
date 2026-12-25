@@ -1,10 +1,13 @@
 import Foundation
+import OSLog
 
 @MainActor
 final class WatchHistoryStore: ObservableObject {
     static let shared = WatchHistoryStore()
+    private static let logger = Logger(subsystem: "com.medvault.app", category: "watch-history")
 
     @Published private(set) var records: [String: WatchRecord] = [:]
+    @Published private(set) var lastPersistenceError: String?
 
     private let fileURL: URL
 
@@ -64,16 +67,33 @@ final class WatchHistoryStore: ObservableObject {
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: fileURL),
-              let decoded = try? JSONDecoder().decode([String: WatchRecord].self, from: data) else {
-            return
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+        do {
+            let data = try Data(contentsOf: fileURL)
+            records = try JSONDecoder().decode([String: WatchRecord].self, from: data)
+            lastPersistenceError = nil
+        } catch {
+            preserveCorruptCopy(of: fileURL)
+            lastPersistenceError = "Failed to load watch history: \(error.localizedDescription)"
+            Self.logger.error("Watch history load failed: \(error.localizedDescription, privacy: .public)")
         }
-        records = decoded
     }
 
     private func save() {
-        if let data = try? JSONEncoder().encode(records) {
-            try? data.write(to: fileURL, options: .atomic)
+        do {
+            let data = try JSONEncoder().encode(records)
+            try data.write(to: fileURL, options: .atomic)
+            lastPersistenceError = nil
+        } catch {
+            lastPersistenceError = "Failed to save watch history: \(error.localizedDescription)"
+            Self.logger.error("Watch history save failed: \(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    private func preserveCorruptCopy(of url: URL) {
+        let stamp = Int64(Date().timeIntervalSince1970)
+        let backupURL = url.deletingLastPathComponent()
+            .appendingPathComponent("\(url.lastPathComponent).corrupt-\(stamp)")
+        try? FileManager.default.copyItem(at: url, to: backupURL)
     }
 }

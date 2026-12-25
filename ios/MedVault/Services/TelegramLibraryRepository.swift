@@ -496,6 +496,11 @@ final class TelegramLibraryRepository: ObservableObject {
             }
             topicsByChat[chatId] = sorted
             persistTopics(chatId: chatId, topics: sorted)
+        } catch let TelegramLibraryError.tdlibError(code, msg) where code == 400 && collected.isEmpty && (msg.uppercased().contains("FORUM") || msg.uppercased().contains("TOPIC")) {
+            // Supergroup is not (or no longer) a forum — fall back cleanly to General topic.
+            let general = [TelegramForumTopic(chatId: chatId, topicId: 0, name: "General", isGeneral: true, isClosed: false)]
+            topicsByChat[chatId] = general
+            persistTopics(chatId: chatId, topics: general)
         } catch {
             lastError = error.localizedDescription
         }
@@ -508,16 +513,19 @@ final class TelegramLibraryRepository: ObservableObject {
         let key = "\(chatId):\(topicId)"
 
         if !forceRefresh,
-           let cachedLecs = lecturesByTopic[key], !cachedLecs.isEmpty {
+           (!(lecturesByTopic[key] ?? []).isEmpty || !(documentsByTopic[key] ?? []).isEmpty) {
             return
         }
 
         var collectedLectures: [TelegramLecture] = []
         var collectedDocs: [TelegramStudyDocument] = []
+        var seenLectureIds: Set<Int64> = []
+        var seenDocIds: Set<Int64> = []
         var fromMessageId: Int64 = 0
 
         do {
             for page in 0..<15 {
+                try Task.checkCancellation()
                 let request: [String: Any]
                 if topicId == 0 {
                     request = [
@@ -545,9 +553,13 @@ final class TelegramLibraryRepository: ObservableObject {
 
                 for msg in messages {
                     if let lecture = parseLecture(chatId: chatId, topicId: topicId, message: msg, subjectName: subjectName) {
-                        collectedLectures.append(lecture)
+                        if seenLectureIds.insert(lecture.messageId).inserted {
+                            collectedLectures.append(lecture)
+                        }
                     } else if let doc = parseStudyDocument(chatId: chatId, topicId: topicId, message: msg, subjectName: subjectName) {
-                        collectedDocs.append(doc)
+                        if seenDocIds.insert(doc.messageId).inserted {
+                            collectedDocs.append(doc)
+                        }
                     }
                 }
 
@@ -558,7 +570,7 @@ final class TelegramLibraryRepository: ObservableObject {
                 }
 
                 if page > 0 {
-                    try? await Task.sleep(nanoseconds: 180_000_000)
+                    try await Task.sleep(nanoseconds: 180_000_000)
                 }
             }
 
@@ -567,6 +579,8 @@ final class TelegramLibraryRepository: ObservableObject {
             lecturesByTopic[key] = finalLectures
             documentsByTopic[key] = finalDocs
             persistTopicContent(chatId: chatId, topicId: topicId, lectures: finalLectures, docs: finalDocs)
+        } catch is CancellationError {
+            return
         } catch {
             lastError = error.localizedDescription
         }
@@ -737,7 +751,7 @@ final class TelegramLibraryRepository: ObservableObject {
 
     func fetchThumbnailIfNeeded(fileId: Int?) async {
         guard let fileId, fileId > 0, thumbnailPaths[fileId] == nil else { return }
-        TelegramTdLibGuard.shared.requestThumbnail(fileId: fileId) { [weak self] path in
+        coordinator.requestThumbnail(fileId: fileId) { [weak self] path in
             Task { @MainActor [weak self] in
                 self?.thumbnailPaths[fileId] = path
             }

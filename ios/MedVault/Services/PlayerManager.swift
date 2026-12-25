@@ -454,6 +454,7 @@ final class PlayerManager: ObservableObject {
             self.activeStreamFileId = fileId
             self.resourceLoader = loader
             item = AVPlayerItem(asset: asset)
+            item.preferredForwardBufferDuration = 4.0
         }
 
         let videoOutput = AVPlayerItemVideoOutput(pixelBufferAttributes: [
@@ -640,6 +641,7 @@ final class PlayerManager: ObservableObject {
         case .paused:
             isPlaying = false
             if playbackState == .ended || playbackState == .idle { break }
+            if !userInitiatedPause && playbackState == .preparing { break }
             if case .failed = playbackState { break }
             playbackState = .paused
         @unknown default:

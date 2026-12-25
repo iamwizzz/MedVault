@@ -1,17 +1,22 @@
 import Foundation
+import OSLog
 import UserNotifications
 
 @MainActor
 final class PlannerDatabase: ObservableObject {
     static let shared = PlannerDatabase()
+    private static let logger = Logger(subsystem: "com.medvault.app", category: "planner-db")
 
     @Published private(set) var subjects: [PlannerSubject] = []
     @Published private(set) var topics: [PlannerTopic] = []
     @Published private(set) var tasks: [PlannerTaskItem] = []
     @Published private(set) var sessions: [PlannerSession] = []
     @Published private(set) var exams: [PlannerExam] = []
+    @Published private(set) var lastPersistenceError: String?
     @Published var reminderSettings: PlannerReminderSettings = PlannerReminderSettings() {
-        didSet { save() }
+        didSet {
+            if !isLoading { save() }
+        }
     }
 
     private struct Snapshot: Codable {
@@ -24,6 +29,7 @@ final class PlannerDatabase: ObservableObject {
         var reminderSettings: PlannerReminderSettings?
     }
 
+    private var isLoading = false
     private var nextId: Int64 = 1
     private let fileURL: URL
 
@@ -459,18 +465,29 @@ final class PlannerDatabase: ObservableObject {
     // MARK: - Persistence
 
     private func load() {
-        guard let data = try? Data(contentsOf: fileURL),
-              let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data) else {
-            return
-        }
-        nextId = max(snapshot.nextId, 1)
-        subjects = snapshot.subjects
-        topics = snapshot.topics
-        tasks = snapshot.tasks
-        sessions = snapshot.sessions
-        exams = snapshot.exams
-        if let settings = snapshot.reminderSettings {
-            reminderSettings = settings
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let data = try Data(contentsOf: fileURL)
+            let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
+            nextId = max(snapshot.nextId, 1)
+            subjects = snapshot.subjects
+            topics = snapshot.topics
+            tasks = snapshot.tasks
+            sessions = snapshot.sessions
+            exams = snapshot.exams
+            if let settings = snapshot.reminderSettings {
+                reminderSettings = settings
+            }
+            lastPersistenceError = nil
+        } catch {
+            let stamp = Int64(Date().timeIntervalSince1970)
+            let backupURL = fileURL.deletingLastPathComponent()
+                .appendingPathComponent("\(fileURL.lastPathComponent).corrupt-\(stamp)")
+            try? FileManager.default.copyItem(at: fileURL, to: backupURL)
+            lastPersistenceError = "Failed to load planner database: \(error.localizedDescription)"
+            Self.logger.error("PlannerDatabase load failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -484,8 +501,13 @@ final class PlannerDatabase: ObservableObject {
             exams: exams,
             reminderSettings: reminderSettings
         )
-        if let data = try? JSONEncoder().encode(snapshot) {
-            try? data.write(to: fileURL, options: .atomic)
+        do {
+            let data = try JSONEncoder().encode(snapshot)
+            try data.write(to: fileURL, options: .atomic)
+            lastPersistenceError = nil
+        } catch {
+            lastPersistenceError = "Failed to save planner database: \(error.localizedDescription)"
+            Self.logger.error("PlannerDatabase save failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 }
