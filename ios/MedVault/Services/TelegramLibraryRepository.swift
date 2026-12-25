@@ -243,7 +243,7 @@ final class TelegramLibraryRepository: ObservableObject {
                 $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
             }
             folders = []
-            pruneInvalidSelections(validSourceIDs: Set(sources.map(\\.chatId)))
+            pruneInvalidSelections(validSourceIDs: Set(sources.map { $0.chatId }))
             lastError = nil
         } catch {
             sources = previousSources
