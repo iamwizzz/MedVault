@@ -16,6 +16,11 @@ enum TelegramLibraryError: LocalizedError {
 final class TelegramLibraryRepository: ObservableObject {
     static let shared = TelegramLibraryRepository()
 
+    private static let topicsTTLSeconds: TimeInterval = 6 * 60 * 60
+    private static let pagePacingNs: UInt64 = 220_000_000
+    private static let maxHistoryPages = 25
+    private static let discoveryBatchSize = 2
+
     @Published private(set) var sources: [TelegramSourceCandidate] = []
     @Published private(set) var folders: [TelegramChatFolderInfo] = []
     @Published private(set) var selectedSourcesByEdition: [MedVaultEdition: TelegramSourceCandidate] = [:]
@@ -24,6 +29,7 @@ final class TelegramLibraryRepository: ObservableObject {
     @Published private(set) var documentsByTopic: [String: [TelegramStudyDocument]] = [:]
     @Published private(set) var isLoadingSources = false
     @Published private(set) var loadingTopics: Set<Int64> = []
+    @Published private(set) var loadingTopicKeys: Set<String> = []
     @Published private(set) var thumbnailPaths: [Int: String] = [:]
     @Published private(set) var floodWaitUntilMs: Int64 = 0
     @Published var lastError: String?
@@ -167,121 +173,125 @@ final class TelegramLibraryRepository: ObservableObject {
         var listWarnings: [String] = []
 
         do {
-            // 1. Discover custom folders from pushed updateChatFolders + getChatFolders RPC.
-            var folderMap: [Int: TelegramChatFolderInfo] = [:]
-            for f in foldersProvider() {
-                folderMap[f.id] = f
-            }
-            do {
-                let foldersResp = try await sendTDLibWithFloodGuard(["@type": "getChatFolders"])
-                let raw = (foldersResp["chat_folders"] as? [[String: Any]])
-                    ?? (foldersResp["folders"] as? [[String: Any]])
-                    ?? []
-                for item in raw {
-                    if let info = Self.parseChatFolderInfo(item) {
-                        folderMap[info.id] = info
+            // Android-proven pattern: single getChats(Main, 100) without 20-page loadChats loops
+            // that can trigger TDLib flood-wait or invalidResponse on large accounts.
+            var orderedChatIds: [Int64] = []
+            var seenIds: Set<Int64> = []
+            var inArchiveIds: Set<Int64> = []
+
+            func appendUnique(_ ids: [Int64], archive: Bool) {
+                for id in ids {
+                    if archive { inArchiveIds.insert(id) }
+                    if seenIds.insert(id).inserted {
+                        orderedChatIds.append(id)
                     }
                 }
-            } catch let TelegramLibraryError.tdlibError(code, msg) where code == 429 || msg.uppercased().contains("FLOOD_WAIT") {
-                lastError = msg
-                return
-            } catch {
-                // TDLib builds without getChatFolders RPC still provide updateChatFolders via foldersProvider.
             }
 
-            let discoveredFolders = folderMap.values.sorted {
-                $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
-            }
-
-            // 2. Enumerate Main, Archive, and every custom folder with loadChats pagination (>100 chats).
-            struct ChatMembership {
-                var inArchive = false
-                var folderIds: Set<Int> = []
-                var folderNames: Set<String> = []
-            }
-            var memberships: [Int64: ChatMembership] = [:]
-
-            var targets: [(name: String, list: [String: Any], isArchive: Bool, folder: TelegramChatFolderInfo?)] = [
-                ("Main", ["@type": "chatListMain"], false, nil),
-                ("Archived", ["@type": "chatListArchive"], true, nil)
-            ]
-            for folder in discoveredFolders {
-                targets.append((
-                    folder.title,
-                    ["@type": "chatListFolder", "chat_folder_id": folder.id],
-                    false,
-                    folder
-                ))
-            }
-
-            for target in targets {
-                if coordinator.isFloodWaiting() {
-                    let waitSecs = coordinator.remainingWaitSeconds()
-                    lastError = "Rate limited by server. Please retry in \(waitSecs)s."
-                    return
-                }
+            // 1. Main chat list (with one cold-start loadChats warmup only if empty)
+            let mainResp = try await sendTDLibWithFloodGuard([
+                "@type": "getChats",
+                "chat_list": ["@type": "chatListMain"],
+                "limit": 100
+            ])
+            var mainIds = (mainResp["chat_ids"] as? [NSNumber])?.map { $0.int64Value } ?? []
+            if mainIds.isEmpty {
                 do {
-                    let ids = try await fetchAllChatIds(in: target.list)
-                    for chatId in ids {
-                        var m = memberships[chatId] ?? ChatMembership()
-                        if target.isArchive { m.inArchive = true }
-                        if let folder = target.folder {
-                            m.folderIds.insert(folder.id)
-                            m.folderNames.insert(folder.title)
-                        }
-                        memberships[chatId] = m
-                    }
+                    _ = try await sendTDLibWithFloodGuard([
+                        "@type": "loadChats",
+                        "chat_list": ["@type": "chatListMain"],
+                        "limit": 100
+                    ])
                 } catch let TelegramLibraryError.tdlibError(code, msg) where code == 429 || msg.uppercased().contains("FLOOD_WAIT") {
                     lastError = msg
                     return
-                } catch let TelegramLibraryError.tdlibError(code, _) where code == 400 || code == 404 {
-                    // Empty/unavailable archive or unsupported folder ID — keep scanning other lists.
-                    listWarnings.append(target.name)
                 } catch {
-                    listWarnings.append(target.name)
+                    // TDLib returns 404 when all chats are already loaded.
+                }
+                let retryResp = try await sendTDLibWithFloodGuard([
+                    "@type": "getChats",
+                    "chat_list": ["@type": "chatListMain"],
+                    "limit": 100
+                ])
+                mainIds = (retryResp["chat_ids"] as? [NSNumber])?.map { $0.int64Value } ?? []
+            }
+            appendUnique(mainIds, archive: false)
+
+            // 2. Archived list (single lightweight getChats, never a loadChats loop)
+            if !coordinator.isFloodWaiting() {
+                do {
+                    let archResp = try await sendTDLibWithFloodGuard([
+                        "@type": "getChats",
+                        "chat_list": ["@type": "chatListArchive"],
+                        "limit": 100
+                    ])
+                    let archIds = (archResp["chat_ids"] as? [NSNumber])?.map { $0.int64Value } ?? []
+                    appendUnique(archIds, archive: true)
+                } catch let TelegramLibraryError.tdlibError(code, msg) where code == 429 || msg.uppercased().contains("FLOOD_WAIT") {
+                    lastError = msg
+                    return
+                } catch {
+                    // Archive may be empty or unavailable on this account.
                 }
             }
 
-            let allChatIds = Array(memberships.keys)
-            if allChatIds.isEmpty {
+            // 3. Supergroups inside already-pushed folders (zero getChatFolders RPC, no loadChats loop)
+            for folder in foldersProvider() {
+                if coordinator.isFloodWaiting() { break }
+                do {
+                    let folderResp = try await sendTDLibWithFloodGuard([
+                        "@type": "getChats",
+                        "chat_list": ["@type": "chatListFolder", "chat_folder_id": folder.id],
+                        "limit": 100
+                    ])
+                    let fIds = (folderResp["chat_ids"] as? [NSNumber])?.map { $0.int64Value } ?? []
+                    appendUnique(fIds, archive: false)
+                } catch let TelegramLibraryError.tdlibError(code, msg) where code == 429 || msg.uppercased().contains("FLOOD_WAIT") {
+                    lastError = msg
+                    return
+                } catch {
+                    listWarnings.append(folder.title)
+                }
+            }
+
+            guard !orderedChatIds.isEmpty else {
                 if !listWarnings.isEmpty && !previousSources.isEmpty {
-                    lastError = "Could not refresh folders (\(listWarnings.joined(separator: ", "))). Showing previous list."
+                    lastError = "Could not refresh supergroups. Showing previous list."
                     return
                 }
-                folders = discoveredFolders
-                if previousSources.isEmpty || listWarnings.isEmpty {
-                    sources = []
-                }
-                if !listWarnings.isEmpty {
-                    lastError = "Could not load: \(listWarnings.joined(separator: ", "))."
+                folders = []
+                sources = []
+                if listWarnings.isEmpty {
+                    pruneInvalidSelections(validSourceIDs: [])
                 }
                 return
             }
 
-            // 3. Throttled batched inspection (max 2 in flight). Flood wait aborts WITHOUT wiping previousSources.
+            // 4. Strictly throttled inspection (max 2 in flight, paced through TDLib guard).
+            //    Only non-channel supergroups are returned.
             var candidates: [TelegramSourceCandidate] = []
             var hitFloodWait: String?
             var inspectionFailureCount = 0
-            let batchSize = 2
+            let batchSize = Self.discoveryBatchSize
 
-            for start in stride(from: 0, to: allChatIds.count, by: batchSize) {
+            for start in stride(from: 0, to: orderedChatIds.count, by: batchSize) {
                 if coordinator.isFloodWaiting() {
                     let waitSecs = coordinator.remainingWaitSeconds()
                     hitFloodWait = "Rate limited by server. Please retry in \(waitSecs)s."
                     break
                 }
-                let slice = Array(allChatIds[start..<min(start + batchSize, allChatIds.count)])
+                let slice = Array(orderedChatIds[start..<min(start + batchSize, orderedChatIds.count)])
                 let outcome = await withTaskGroup(of: Result<TelegramSourceCandidate?, Error>.self) { group in
                     for chatId in slice {
-                        let membership = memberships[chatId] ?? ChatMembership()
+                        let isArchived = inArchiveIds.contains(chatId)
                         group.addTask { [weak self] in
                             guard let self else { return .success(nil) }
                             do {
                                 let candidate = try await self.inspectChatCandidate(
                                     chatId: chatId,
-                                    inArchive: membership.inArchive,
-                                    folderIds: membership.folderIds.sorted(),
-                                    folderNames: membership.folderNames.sorted()
+                                    inArchive: isArchived,
+                                    folderIds: [],
+                                    folderNames: []
                                 )
                                 return .success(candidate)
                             } catch {
@@ -317,7 +327,7 @@ final class TelegramLibraryRepository: ObservableObject {
 
             if let hitFloodWait {
                 if previousSources.isEmpty {
-                    folders = discoveredFolders
+                    folders = []
                     sources = candidates.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
                 } else {
                     folders = previousFolders
@@ -327,21 +337,19 @@ final class TelegramLibraryRepository: ObservableObject {
                 return
             }
 
-            folders = discoveredFolders
+            // Never expose folders or regular chats — supergroups only.
+            folders = []
             sources = candidates.sorted {
                 $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
             }
             if listWarnings.isEmpty && inspectionFailureCount == 0 {
                 pruneInvalidSelections(validSourceIDs: Set(sources.map { $0.chatId }))
             }
-            var warnings: [String] = []
-            if !listWarnings.isEmpty {
-                warnings.append("Some folders could not be loaded: \(listWarnings.joined(separator: ", ")).")
-            }
             if inspectionFailureCount > 0 {
-                warnings.append("Skipped \(inspectionFailureCount) inaccessible Telegram chat(s).")
+                lastError = "Skipped \(inspectionFailureCount) inaccessible Telegram chat(s)."
+            } else {
+                lastError = nil
             }
-            lastError = warnings.isEmpty ? nil : warnings.joined(separator: " ")
         } catch {
             folders = previousFolders
             sources = previousSources
@@ -466,6 +474,9 @@ final class TelegramLibraryRepository: ObservableObject {
         defer { loadingTopics.remove(chatId) }
         lastError = nil
 
+        let cachedInfo = readPersistedTopicsInfo(chatId: chatId)
+        let existingTopics = topicsByChat[chatId] ?? cachedInfo?.topics ?? []
+
         let resolvedIsForum = isForum
             ?? selectedSourcesByEdition.values.first(where: { $0.chatId == chatId })?.isForum
             ?? true
@@ -477,9 +488,12 @@ final class TelegramLibraryRepository: ObservableObject {
             return
         }
 
-        if !forceRefresh, let cached = readPersistedTopics(chatId: chatId), !cached.isEmpty {
-            topicsByChat[chatId] = cached
-            return
+        if let info = cachedInfo, !info.topics.isEmpty {
+            let isFresh = Date().timeIntervalSince(info.modifiedAt) < Self.topicsTTLSeconds
+            if !forceRefresh && (isFresh || coordinator.isFloodWaiting()) {
+                topicsByChat[chatId] = info.topics
+                return
+            }
         }
 
         var collected: [Int: TelegramForumTopic] = [:]
@@ -540,6 +554,7 @@ final class TelegramLibraryRepository: ObservableObject {
                     offsetDate = (lastMsg["date"] as? NSNumber)?.intValue ?? 0
                     offsetMessageId = (lastMsg["id"] as? NSNumber)?.int64Value ?? 0
                     offsetForumTopicId = lastTopicId
+                    try await Task.sleep(nanoseconds: Self.pagePacingNs)
                 } else {
                     break
                 }
@@ -552,103 +567,152 @@ final class TelegramLibraryRepository: ObservableObject {
             topicsByChat[chatId] = sorted
             persistTopics(chatId: chatId, topics: sorted)
             if reachedTopicLimit {
-                lastError = "Showing the first 1,000 topics. This source exceeds the current topic scan limit."
+                lastError = "Showing the first 1,000 topics."
             }
         } catch let TelegramLibraryError.tdlibError(code, msg) where code == 400 && collected.isEmpty && (msg.uppercased().contains("FORUM") || msg.uppercased().contains("TOPIC")) {
             // Supergroup is not (or no longer) a forum — fall back cleanly to General topic.
             let general = [TelegramForumTopic(chatId: chatId, topicId: 0, name: "General", isGeneral: true, isClosed: false)]
             topicsByChat[chatId] = general
             persistTopics(chatId: chatId, topics: general)
+        } catch is CancellationError {
+            return
         } catch {
+            // Android parity: keep showing cached topics on transient errors or flood-wait.
+            if !existingTopics.isEmpty {
+                topicsByChat[chatId] = existingTopics
+            }
             lastError = error.localizedDescription
         }
     }
 
-    // MARK: - Topic History (Lectures & PDFs)
+    // MARK: - Progressive & Incremental Topic History (Lectures & PDFs)
 
     func loadTopicContent(chatId: Int64, topicId: Int, subjectName: String, forceRefresh: Bool = false) async {
-        lastError = nil
         let key = "\(chatId):\(topicId)"
+        guard !loadingTopicKeys.contains(key) else { return }
+        loadingTopicKeys.insert(key)
+        defer { loadingTopicKeys.remove(key) }
+        lastError = nil
 
-        if !forceRefresh,
-           (!(lecturesByTopic[key] ?? []).isEmpty || !(documentsByTopic[key] ?? []).isEmpty) {
+        let cachedLectures = lecturesByTopic[key] ?? []
+        let cachedDocs = documentsByTopic[key] ?? []
+        let hasCache = !cachedLectures.isEmpty || !cachedDocs.isEmpty
+
+        // Incremental sync when cache exists (1 RPC instead of up to 25).
+        if !forceRefresh && hasCache {
+            let newestCachedId = max(
+                cachedLectures.map(\.messageId).max() ?? 0,
+                cachedDocs.map(\.messageId).max() ?? 0
+            )
+            let topicLastId = topicsByChat[chatId]?.first(where: { $0.topicId == topicId })?.lastMessageId ?? 0
+            if coordinator.isFloodWaiting() || (topicLastId > 0 && topicLastId <= newestCachedId) {
+                return
+            }
+
+            do {
+                let messages = try await fetchTopicHistoryPage(chatId: chatId, topicId: topicId, fromMessageId: 0)
+                guard !messages.isEmpty else { return }
+                var lectureMap: [Int64: TelegramLecture] = Dictionary(uniqueKeysWithValues: cachedLectures.map { ($0.messageId, $0) })
+                var docMap: [Int64: TelegramStudyDocument] = Dictionary(uniqueKeysWithValues: cachedDocs.map { ($0.messageId, $0) })
+                for msg in messages {
+                    if let lec = parseLecture(chatId: chatId, topicId: topicId, message: msg, subjectName: subjectName) {
+                        lectureMap[lec.messageId] = lec
+                    } else if let doc = parseStudyDocument(chatId: chatId, topicId: topicId, message: msg, subjectName: subjectName) {
+                        docMap[doc.messageId] = doc
+                    }
+                }
+                let mergedLectures = lectureMap.values.sorted { $0.messageId < $1.messageId }
+                let mergedDocs = docMap.values.sorted { $0.messageId < $1.messageId }
+                lecturesByTopic[key] = mergedLectures
+                documentsByTopic[key] = mergedDocs
+                persistTopicContent(chatId: chatId, topicId: topicId, lectures: mergedLectures, docs: mergedDocs)
+            } catch {
+                // Keep cached content silently on transient incremental sync errors.
+            }
             return
         }
 
-        var collectedLectures: [TelegramLecture] = []
-        var collectedDocs: [TelegramStudyDocument] = []
-        var seenLectureIds: Set<Int64> = []
-        var seenDocIds: Set<Int64> = []
+        // Progressive page-by-page load: publishes page 1 immediately and preserves partial pages on cancel/error.
+        var lectureMap: [Int64: TelegramLecture] = [:]
+        var docMap: [Int64: TelegramStudyDocument] = [:]
         var fromMessageId: Int64 = 0
+        var deliveredFirstPage = false
         var reachedMessageLimit = false
 
         do {
-            for page in 0..<15 {
+            for page in 0..<Self.maxHistoryPages {
                 try Task.checkCancellation()
-                let request: [String: Any]
-                if topicId == 0 {
-                    request = [
-                        "@type": "getChatHistory",
-                        "chat_id": chatId,
-                        "from_message_id": fromMessageId,
-                        "offset": 0,
-                        "limit": 100,
-                        "only_local": false
-                    ]
-                } else {
-                    request = [
-                        "@type": "getForumTopicHistory",
-                        "chat_id": chatId,
-                        "forum_topic_id": topicId,
-                        "from_message_id": fromMessageId,
-                        "offset": 0,
-                        "limit": 100
-                    ]
-                }
-
-                let response = try await sendTDLibWithFloodGuard(request)
-                let messages = response["messages"] as? [[String: Any]] ?? []
+                let messages = try await fetchTopicHistoryPage(chatId: chatId, topicId: topicId, fromMessageId: fromMessageId)
                 if messages.isEmpty { break }
 
                 for msg in messages {
                     if let lecture = parseLecture(chatId: chatId, topicId: topicId, message: msg, subjectName: subjectName) {
-                        if seenLectureIds.insert(lecture.messageId).inserted {
-                            collectedLectures.append(lecture)
-                        }
+                        lectureMap[lecture.messageId] = lecture
                     } else if let doc = parseStudyDocument(chatId: chatId, topicId: topicId, message: msg, subjectName: subjectName) {
-                        if seenDocIds.insert(doc.messageId).inserted {
-                            collectedDocs.append(doc)
-                        }
+                        docMap[doc.messageId] = doc
                     }
                 }
 
-                if let oldestId = (messages.last?["id"] as? NSNumber)?.int64Value, oldestId != fromMessageId {
-                    fromMessageId = oldestId
-                } else {
+                deliveredFirstPage = true
+                let snapshotLectures = lectureMap.values.sorted { $0.messageId < $1.messageId }
+                let snapshotDocs = docMap.values.sorted { $0.messageId < $1.messageId }
+                lecturesByTopic[key] = snapshotLectures
+                documentsByTopic[key] = snapshotDocs
+                persistTopicContent(chatId: chatId, topicId: topicId, lectures: snapshotLectures, docs: snapshotDocs)
+
+                let oldestId = messages.compactMap { ($0["id"] as? NSNumber)?.int64Value }.min()
+                guard let oldestId, oldestId != fromMessageId else {
                     break
                 }
-                if page == 14 && messages.count == 100 {
-                    reachedMessageLimit = true
-                }
+                fromMessageId = oldestId
 
-                if page > 0 {
-                    try await Task.sleep(nanoseconds: 180_000_000)
+                if page == Self.maxHistoryPages - 1 && messages.count == 100 {
+                    reachedMessageLimit = true
+                } else {
+                    try await Task.sleep(nanoseconds: Self.pagePacingNs)
                 }
             }
 
-            let finalLectures = collectedLectures.reversed().map { $0 }
-            let finalDocs = collectedDocs.reversed().map { $0 }
-            lecturesByTopic[key] = finalLectures
-            documentsByTopic[key] = finalDocs
-            persistTopicContent(chatId: chatId, topicId: topicId, lectures: finalLectures, docs: finalDocs)
             if reachedMessageLimit {
-                lastError = "Showing the latest 1,500 messages only. Older lectures or PDFs may be outside the current history scan limit."
+                lastError = "Showing the latest 2,500 messages."
             }
         } catch is CancellationError {
             return
         } catch {
-            lastError = error.localizedDescription
+            if !deliveredFirstPage && !hasCache {
+                lastError = error.localizedDescription
+            } else if !deliveredFirstPage {
+                lecturesByTopic[key] = cachedLectures
+                documentsByTopic[key] = cachedDocs
+            } else {
+                lastError = error.localizedDescription
+            }
         }
+    }
+
+    private func fetchTopicHistoryPage(chatId: Int64, topicId: Int, fromMessageId: Int64) async throws -> [[String: Any]] {
+        let request: [String: Any]
+        if topicId == 0 {
+            request = [
+                "@type": "getChatHistory",
+                "chat_id": chatId,
+                "from_message_id": fromMessageId,
+                "offset": 0,
+                "limit": 100,
+                "only_local": false
+            ]
+        } else {
+            request = [
+                "@type": "getForumTopicHistory",
+                "chat_id": chatId,
+                "forum_topic_id": topicId,
+                "from_message_id": fromMessageId,
+                "offset": 0,
+                "limit": 100
+            ]
+        }
+        let response = try await sendTDLibWithFloodGuard(request)
+        return response["messages"] as? [[String: Any]] ?? []
     }
 
     // MARK: - Message Parsing
@@ -832,16 +896,15 @@ final class TelegramLibraryRepository: ObservableObject {
         }
     }
 
-    private func readPersistedTopics(chatId: Int64) -> [TelegramForumTopic]? {
+    private func readPersistedTopicsInfo(chatId: Int64) -> (topics: [TelegramForumTopic], modifiedAt: Date)? {
         let url = metaDir.appendingPathComponent("topics_\(chatId).json")
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
               let modDate = attrs[.modificationDate] as? Date,
-              Date().timeIntervalSince(modDate) < 6 * 3600,
               let data = try? Data(contentsOf: url),
               let topics = try? JSONDecoder().decode([TelegramForumTopic].self, from: data) else {
             return nil
         }
-        return topics
+        return (topics, modDate)
     }
 
     private func persistTopicContent(chatId: Int64, topicId: Int, lectures: [TelegramLecture], docs: [TelegramStudyDocument]) {
@@ -861,7 +924,15 @@ final class TelegramLibraryRepository: ObservableObject {
         }
         for file in files {
             let name = file.lastPathComponent
-            if name.hasPrefix("lectures_"), name.hasSuffix(".json") {
+            if name.hasPrefix("topics_"), name.hasSuffix(".json") {
+                let rawChat = name.dropFirst("topics_".count).dropLast(".json".count)
+                if let chatId = Int64(rawChat),
+                   let data = try? Data(contentsOf: file),
+                   let parsed = try? JSONDecoder().decode([TelegramForumTopic].self, from: data),
+                   !parsed.isEmpty {
+                    topicsByChat[chatId] = parsed
+                }
+            } else if name.hasPrefix("lectures_"), name.hasSuffix(".json") {
                 let rawKey = name.dropFirst("lectures_".count).dropLast(".json".count)
                 let key = rawKey.replacingOccurrences(of: "_", with: ":")
                 if let data = try? Data(contentsOf: file),

@@ -97,7 +97,7 @@ struct DocumentLibraryView: View {
                 await repository.loadTopics(for: bound.chatId, isForum: bound.isForum, forceRefresh: true)
             }
             .task(id: bound.chatId) {
-                if repository.topicsByChat[bound.chatId] == nil && !repository.loadingTopics.contains(bound.chatId) {
+                if (repository.topicsByChat[bound.chatId]?.isEmpty ?? true) && !repository.loadingTopics.contains(bound.chatId) {
                     await repository.loadTopics(for: bound.chatId, isForum: bound.isForum)
                 }
             }
@@ -155,13 +155,13 @@ private struct TopicDocumentsView: View {
                 }
             }
 
-            if isLoading && documents.isEmpty {
+            if (isLoading || repository.loadingTopicKeys.contains(topicKey)) && documents.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
                     Text("Loading PDFs...")
                         .foregroundStyle(MedVaultTheme.textSecondary)
                 }
-            } else if documents.isEmpty {
+            } else if !isLoading && !repository.loadingTopicKeys.contains(topicKey) && documents.isEmpty {
                 Text("No PDF documents in this topic.")
                     .foregroundStyle(MedVaultTheme.textSecondary)
             } else {

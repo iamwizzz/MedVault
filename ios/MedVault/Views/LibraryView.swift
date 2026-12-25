@@ -133,7 +133,7 @@ struct LibraryView: View {
                 await repository.loadTopics(for: bound.chatId, isForum: bound.isForum, forceRefresh: true)
             }
             .task(id: bound.chatId) {
-                if repository.topicsByChat[bound.chatId] == nil && !repository.loadingTopics.contains(bound.chatId) {
+                if (repository.topicsByChat[bound.chatId]?.isEmpty ?? true) && !repository.loadingTopics.contains(bound.chatId) {
                     await repository.loadTopics(for: bound.chatId, isForum: bound.isForum)
                 }
             }
@@ -229,13 +229,13 @@ private struct TopicLecturesView: View {
                 }
             }
 
-            if isLoading && allLectures.isEmpty {
+            if (isLoading || repository.loadingTopicKeys.contains(topicKey)) && allLectures.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
                     Text("Loading lectures...")
                         .foregroundStyle(MedVaultTheme.textSecondary)
                 }
-            } else if !isLoading && allLectures.isEmpty && documents.isEmpty && repository.lastError == nil {
+            } else if !isLoading && !repository.loadingTopicKeys.contains(topicKey) && allLectures.isEmpty && documents.isEmpty && repository.lastError == nil {
                 Text("No lectures or PDFs found in this subject.")
                     .foregroundStyle(MedVaultTheme.textSecondary)
             }

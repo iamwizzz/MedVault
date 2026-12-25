@@ -592,14 +592,22 @@ final class PlayerManager: ObservableObject {
                     self.durationSeconds = dur.seconds
                 }
                 if let ranges = avPlayer.currentItem?.loadedTimeRanges, !ranges.isEmpty {
-                    let current = sec
-                    let end = ranges
-                        .map { $0.timeRangeValue }
-                        .first(where: { current >= $0.start.seconds - 0.5 && current <= ($0.start.seconds + $0.duration.seconds) })
-                        .map { $0.start.seconds + $0.duration.seconds }
-                        ?? ranges.map { $0.timeRangeValue.start.seconds + $0.timeRangeValue.duration.seconds }.max()
-                        ?? 0
-                    self.bufferedSeconds = end.isFinite ? max(0, end) : 0
+                    var bestEnd: Double = 0
+                    for value in ranges {
+                        let range = value.timeRangeValue
+                        let start = range.start.seconds
+                        let dur = range.duration.seconds
+                        guard start.isFinite, dur.isFinite, dur >= 0 else { continue }
+                        let end = start + dur
+                        if sec >= start - 0.5 && sec <= end {
+                            bestEnd = end
+                            break
+                        }
+                        if end > bestEnd {
+                            bestEnd = end
+                        }
+                    }
+                    self.bufferedSeconds = max(0, bestEnd)
                 }
 
                 if let a = self.loopStartSeconds, let b = self.loopEndSeconds, b > a, sec >= b {
