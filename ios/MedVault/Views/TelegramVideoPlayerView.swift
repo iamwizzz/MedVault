@@ -3,6 +3,19 @@ import AVKit
 import MediaPlayer
 import SwiftUI
 
+enum PlayerTimelineMath {
+    static func fraction(forSeconds seconds: Double, duration: Double) -> Double {
+        guard seconds.isFinite, duration.isFinite, duration > 0 else { return 0 }
+        return min(max(seconds / duration, 0), 1)
+    }
+
+    static func seconds(atLocationX x: CGFloat, width: CGFloat, duration: Double) -> Double {
+        guard x.isFinite, width.isFinite, width > 0, duration.isFinite, duration > 0 else { return 0 }
+        let fraction = min(max(x / width, 0), 1)
+        return Double(fraction) * duration
+    }
+}
+
 struct TelegramVideoPlayerView: View {
     @ObservedObject private var pm = PlayerManager.shared
     @ObservedObject private var guardMgr = TelegramTdLibGuard.shared
@@ -241,12 +254,7 @@ struct TelegramVideoPlayerView: View {
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if !isScrubbing {
-                    toggleControls()
-                }
-            }
+            .allowsHitTesting(false)
 
             VStack(spacing: 0) {
                 // Top Bar
@@ -326,6 +334,10 @@ struct TelegramVideoPlayerView: View {
                 .padding(.top, 10)
 
                 Spacer()
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if !isScrubbing { toggleControls() }
+                    }
 
                 // Center Playback Controls
                 if !touchLocked {
@@ -376,6 +388,10 @@ struct TelegramVideoPlayerView: View {
                 }
 
                 Spacer()
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if !isScrubbing { toggleControls() }
+                    }
 
                 // Bottom Timeline & Time Readout
                 if !touchLocked {
@@ -418,7 +434,7 @@ struct TelegramVideoPlayerView: View {
         let canSeek = (pm.durationSeconds > 0 || fallbackDuration > 0)
         let markers = pm.currentStableId.map { bookmarks.timestamps(for: $0) } ?? []
         let displayed = isScrubbing ? scrubSeconds : pm.currentSeconds
-        let progress = min(max(displayed / duration, 0), 1)
+        let progress = PlayerTimelineMath.fraction(forSeconds: displayed, duration: duration)
 
         return GeometryReader { geo in
             let w = max(geo.size.width, 1)
@@ -469,16 +485,22 @@ struct TelegramVideoPlayerView: View {
                         guard canSeek else { return }
                         isScrubbing = true
                         controlsAutoHideToken = UUID()
-                        let frac = min(max(value.location.x / w, 0), 1)
-                        scrubSeconds = Double(frac) * duration
+                        scrubSeconds = PlayerTimelineMath.seconds(
+                            atLocationX: value.location.x,
+                            width: w,
+                            duration: duration
+                        )
                     }
                     .onEnded { value in
                         guard canSeek else {
                             isScrubbing = false
                             return
                         }
-                        let frac = min(max(value.location.x / w, 0), 1)
-                        let target = Double(frac) * duration
+                        let target = PlayerTimelineMath.seconds(
+                            atLocationX: value.location.x,
+                            width: w,
+                            duration: duration
+                        )
                         scrubSeconds = target
                         pm.seek(toSeconds: target)
                         isScrubbing = false

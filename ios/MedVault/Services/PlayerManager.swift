@@ -59,6 +59,8 @@ final class PlayerManager: ObservableObject {
     private var routeChangeObserver: NSObjectProtocol?
     private var remoteCommandsConfigured = false
     private var pendingSeekMs: Int64?
+    private var seekGeneration: UInt64 = 0
+    private var pendingSeekTarget: Double?
     private var isTempBoostActive = false
     private var userInitiatedPause = false
     private var lastLoopSeekAt: TimeInterval = 0
@@ -320,25 +322,36 @@ final class PlayerManager: ObservableObject {
         let targetRate = isTempBoostActive ? 2.0 : playbackRate
 
         let expectedGen = playbackGeneration
-        // Cancel stale pending seeks so rapid scrubbing lands cleanly on the latest position.
+        seekGeneration &+= 1
+        let expectedSeekGen = seekGeneration
+        pendingSeekTarget = clamped
+        currentSeconds = clamped
+
+        // Cancel stale pending seeks so rapid scrubbing lands on the latest requested position.
         item.cancelPendingSeeks()
         player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak item, weak player] finished in
             Task { @MainActor [weak self, weak item, weak player] in
                 guard let self, let player, let item,
-                      finished,
                       self.playbackGeneration == expectedGen,
+                      self.seekGeneration == expectedSeekGen,
                       self.player === player,
                       self.activePlayerItem === item else { return }
-                if wasPlaying && !self.userInitiatedPause {
+
+                // Ignore stale periodic time samples until this seek has completed.
+                self.pendingSeekTarget = nil
+                let actualSeconds = player.currentTime().seconds
+                self.currentSeconds = actualSeconds.isFinite && actualSeconds >= 0 ? actualSeconds : clamped
+
+                if finished && wasPlaying && !self.userInitiatedPause {
                     if player.timeControlStatus != .playing {
                         player.play()
                     }
                     player.rate = targetRate
                 }
                 self.updateNowPlayingInfo(force: true)
+                self.saveProgressNow()
             }
         }
-        currentSeconds = clamped
         updateNowPlayingInfo(force: true)
         saveProgressNow()
     }
@@ -525,7 +538,9 @@ final class PlayerManager: ObservableObject {
                       self.playbackGeneration == expectedGen,
                       self.player === avPlayer else { return }
                 let sec = max(0, time.seconds.isFinite ? time.seconds : 0)
-                self.currentSeconds = sec
+                if self.pendingSeekTarget == nil {
+                    self.currentSeconds = sec
+                }
                 if let dur = avPlayer.currentItem?.duration, dur.isNumeric, dur.seconds > 0 {
                     self.durationSeconds = dur.seconds
                 }
@@ -711,6 +726,8 @@ final class PlayerManager: ObservableObject {
 
     private func tearDownPlayer(releaseStream: Bool) {
         playbackGeneration &+= 1
+        seekGeneration &+= 1
+        pendingSeekTarget = nil
         cancelAutoPlayNext()
         if let token = timeObserver {
             timeObserverPlayer?.removeTimeObserver(token)

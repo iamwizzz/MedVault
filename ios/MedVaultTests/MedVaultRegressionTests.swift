@@ -895,6 +895,16 @@ final class MedVaultRegressionTests: XCTestCase {
         XCTAssertFalse(pm.isPlaying)
     }
 
+    func testPlayerTimelineMathClampsTapAndDragCoordinates() {
+        XCTAssertEqual(PlayerTimelineMath.seconds(atLocationX: 0, width: 100, duration: 120), 0, accuracy: 0.001)
+        XCTAssertEqual(PlayerTimelineMath.seconds(atLocationX: 50, width: 100, duration: 120), 60, accuracy: 0.001)
+        XCTAssertEqual(PlayerTimelineMath.seconds(atLocationX: 150, width: 100, duration: 120), 120, accuracy: 0.001)
+        XCTAssertEqual(PlayerTimelineMath.seconds(atLocationX: -20, width: 100, duration: 120), 0, accuracy: 0.001)
+        XCTAssertEqual(PlayerTimelineMath.seconds(atLocationX: 50, width: 0, duration: 120), 0, accuracy: 0.001)
+        XCTAssertEqual(PlayerTimelineMath.fraction(forSeconds: 150, duration: 100), 1, accuracy: 0.001)
+        XCTAssertEqual(PlayerTimelineMath.fraction(forSeconds: -5, duration: 100), 0, accuracy: 0.001)
+    }
+
     func testStreamContentTypeResolution() {
         XCTAssertEqual(
             TelegramStreamResourceLoader.resolveContentType(mimeType: "application/octet-stream", fileName: "cardiology_01.mp4"),

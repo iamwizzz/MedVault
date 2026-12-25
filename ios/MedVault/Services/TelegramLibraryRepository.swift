@@ -842,22 +842,33 @@ final class TelegramLibraryRepository: ObservableObject {
 
     nonisolated func sendTDLib(_ request: [String: Any], clientOverride: TDLibClientProtocol? = nil) async throws -> [String: Any] {
         let targetClient = clientOverride ?? self.client
+        let stateLock = NSLock()
         var capturedHandle: TDLibRequestHandle?
+        var isCancelled = false
+        var isCompleted = false
+
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                let lock = NSLock()
-                var resumed = false
                 func finish(_ result: Result<[String: Any], Error>) {
-                    lock.lock()
-                    guard !resumed else {
-                        lock.unlock()
+                    stateLock.lock()
+                    guard !isCompleted else {
+                        stateLock.unlock()
                         return
                     }
-                    resumed = true
-                    lock.unlock()
+                    isCompleted = true
+                    stateLock.unlock()
                     continuation.resume(with: result)
                 }
-                capturedHandle = targetClient.sendRequest(request, timeoutSeconds: 20) { response in
+
+                stateLock.lock()
+                let cancelledBeforeDispatch = isCancelled
+                stateLock.unlock()
+                guard !cancelledBeforeDispatch else {
+                    finish(.failure(CancellationError()))
+                    return
+                }
+
+                let handle = targetClient.sendRequest(request, timeoutSeconds: 20) { response in
                     if (response["@type"] as? String) == "error" {
                         let code = (response["code"] as? NSNumber)?.intValue ?? -1
                         let msg = response["message"] as? String ?? "Library server error"
@@ -866,9 +877,23 @@ final class TelegramLibraryRepository: ObservableObject {
                         finish(.success(response))
                     }
                 }
+
+                stateLock.lock()
+                let cancelImmediately = isCancelled
+                if !cancelImmediately && !isCompleted {
+                    capturedHandle = handle
+                }
+                stateLock.unlock()
+                if cancelImmediately {
+                    handle?.cancel()
+                }
             }
         } onCancel: {
-            capturedHandle?.cancel()
+            stateLock.lock()
+            isCancelled = true
+            let handle = capturedHandle
+            stateLock.unlock()
+            handle?.cancel()
         }
     }
 }
