@@ -158,94 +158,192 @@ final class TelegramLibraryRepository: ObservableObject {
         lastError = nil
         defer { isLoadingSources = false }
 
-        if forceRefresh { supergroupCache.removeAll() }
+        if forceRefresh {
+            supergroupCache.removeAll()
+        }
 
         let previousSources = sources
-        let request: [String: Any] = [
-            "@type": "getChats",
-            "chat_list": ["@type": "chatListMain"],
-            "limit": 100
-        ]
+        let previousFolders = folders
+        var listWarnings: [String] = []
 
         do {
-            // Match the working Android implementation: one GetChats(Main, 100)
-            // followed by bounded GetChat/GetSupergroup inspection. Do not make
-            // source discovery depend on optional folder APIs or loadChats paging.
-            let response = try await sendTDLibWithFloodGuard(request)
-            guard let rawIDs = response["chat_ids"] as? [NSNumber] else {
-                throw TelegramLibraryError.invalidResponse
+            // 1. Discover custom folders from pushed updateChatFolders + getChatFolders RPC.
+            var folderMap: [Int: TelegramChatFolderInfo] = [:]
+            for f in foldersProvider() {
+                folderMap[f.id] = f
             }
-            let chatIDs = Array(NSOrderedSet(array: rawIDs.map { $0.int64Value }).array as? [Int64] ?? rawIDs.map { $0.int64Value })
+            do {
+                let foldersResp = try await sendTDLibWithFloodGuard(["@type": "getChatFolders"])
+                let raw = (foldersResp["chat_folders"] as? [[String: Any]])
+                    ?? (foldersResp["folders"] as? [[String: Any]])
+                    ?? []
+                for item in raw {
+                    if let info = Self.parseChatFolderInfo(item) {
+                        folderMap[info.id] = info
+                    }
+                }
+            } catch let TelegramLibraryError.tdlibError(code, msg) where code == 429 || msg.uppercased().contains("FLOOD_WAIT") {
+                lastError = msg
+                return
+            } catch {
+                // TDLib builds without getChatFolders RPC still provide updateChatFolders via foldersProvider.
+            }
 
-            guard !chatIDs.isEmpty else {
-                sources = []
-                folders = []
-                pruneInvalidSelections(validSourceIDs: [])
+            let discoveredFolders = folderMap.values.sorted {
+                $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+            }
+
+            // 2. Enumerate Main, Archive, and every custom folder with loadChats pagination (>100 chats).
+            struct ChatMembership {
+                var inArchive = false
+                var folderIds: Set<Int> = []
+                var folderNames: Set<String> = []
+            }
+            var memberships: [Int64: ChatMembership] = [:]
+
+            var targets: [(name: String, list: [String: Any], isArchive: Bool, folder: TelegramChatFolderInfo?)] = [
+                ("Main", ["@type": "chatListMain"], false, nil),
+                ("Archived", ["@type": "chatListArchive"], true, nil)
+            ]
+            for folder in discoveredFolders {
+                targets.append((
+                    folder.title,
+                    ["@type": "chatListFolder", "chat_folder_id": folder.id],
+                    false,
+                    folder
+                ))
+            }
+
+            for target in targets {
+                if coordinator.isFloodWaiting() {
+                    let waitSecs = coordinator.remainingWaitSeconds()
+                    lastError = "Rate limited by server. Please retry in \(waitSecs)s."
+                    return
+                }
+                do {
+                    let ids = try await fetchAllChatIds(in: target.list)
+                    for chatId in ids {
+                        var m = memberships[chatId] ?? ChatMembership()
+                        if target.isArchive { m.inArchive = true }
+                        if let folder = target.folder {
+                            m.folderIds.insert(folder.id)
+                            m.folderNames.insert(folder.title)
+                        }
+                        memberships[chatId] = m
+                    }
+                } catch let TelegramLibraryError.tdlibError(code, msg) where code == 429 || msg.uppercased().contains("FLOOD_WAIT") {
+                    lastError = msg
+                    return
+                } catch let TelegramLibraryError.tdlibError(code, _) where code == 400 || code == 404 {
+                    // Empty/unavailable archive or unsupported folder ID — keep scanning other lists.
+                    listWarnings.append(target.name)
+                } catch {
+                    listWarnings.append(target.name)
+                }
+            }
+
+            let allChatIds = Array(memberships.keys)
+            if allChatIds.isEmpty {
+                if !listWarnings.isEmpty && !previousSources.isEmpty {
+                    lastError = "Could not refresh folders (\(listWarnings.joined(separator: ", "))). Showing previous list."
+                    return
+                }
+                folders = discoveredFolders
+                if previousSources.isEmpty || listWarnings.isEmpty {
+                    sources = []
+                }
+                if !listWarnings.isEmpty {
+                    lastError = "Could not load: \(listWarnings.joined(separator: ", "))."
+                }
                 return
             }
 
+            // 3. Throttled batched inspection (max 2 in flight). Flood wait aborts WITHOUT wiping previousSources.
             var candidates: [TelegramSourceCandidate] = []
-            var failures = 0
+            var hitFloodWait: String?
+            var inspectionFailureCount = 0
             let batchSize = 2
 
-            for start in stride(from: 0, to: chatIDs.count, by: batchSize) {
+            for start in stride(from: 0, to: allChatIds.count, by: batchSize) {
                 if coordinator.isFloodWaiting() {
-                    throw TelegramLibraryError.tdlibError(
-                        code: 429,
-                        message: "Rate limited by Telegram. Please wait before refreshing sources."
-                    )
+                    let waitSecs = coordinator.remainingWaitSeconds()
+                    hitFloodWait = "Rate limited by server. Please retry in \(waitSecs)s."
+                    break
                 }
-
-                let batch = Array(chatIDs[start..<min(start + batchSize, chatIDs.count)])
-                let results = await withTaskGroup(of: Result<TelegramSourceCandidate?, Error>.self) { group in
-                    for chatId in batch {
+                let slice = Array(allChatIds[start..<min(start + batchSize, allChatIds.count)])
+                let outcome = await withTaskGroup(of: Result<TelegramSourceCandidate?, Error>.self) { group in
+                    for chatId in slice {
+                        let membership = memberships[chatId] ?? ChatMembership()
                         group.addTask { [weak self] in
                             guard let self else { return .success(nil) }
                             do {
-                                return .success(try await self.inspectChatCandidate(
+                                let candidate = try await self.inspectChatCandidate(
                                     chatId: chatId,
-                                    inArchive: false,
-                                    folderIds: [],
-                                    folderNames: []
-                                ))
+                                    inArchive: membership.inArchive,
+                                    folderIds: membership.folderIds.sorted(),
+                                    folderNames: membership.folderNames.sorted()
+                                )
+                                return .success(candidate)
                             } catch {
                                 return .failure(error)
                             }
                         }
                     }
-
-                    var values: [Result<TelegramSourceCandidate?, Error>] = []
-                    for await result in group { values.append(result) }
-                    return values
-                }
-
-                for result in results {
-                    switch result {
-                    case .success(let candidate):
-                        if let candidate { candidates.append(candidate) }
-                    case .failure(let error):
-                        if case TelegramLibraryError.tdlibError(let code, let message) = error,
-                           code == 429 || message.uppercased().contains("FLOOD_WAIT") {
-                            throw TelegramLibraryError.tdlibError(code: 429, message: error.localizedDescription)
+                    var found: [TelegramSourceCandidate] = []
+                    var floodErr: String?
+                    var failures = 0
+                    for await result in group {
+                        switch result {
+                        case .success(let item):
+                            if let item { found.append(item) }
+                        case .failure(let err):
+                            if case TelegramLibraryError.tdlibError(let code, let msg) = err,
+                               code == 429 || msg.uppercased().contains("FLOOD_WAIT") {
+                                floodErr = msg
+                            } else {
+                                failures += 1
+                            }
                         }
-                        failures += 1
                     }
+                    return (found, floodErr, failures)
+                }
+                candidates.append(contentsOf: outcome.0)
+                inspectionFailureCount += outcome.2
+                if let floodMsg = outcome.1 {
+                    hitFloodWait = floodMsg
+                    break
                 }
             }
 
-            guard failures == 0 else {
-                sources = previousSources
-                lastError = "Could not inspect (failures) Telegram chats. Your existing source list was preserved. Retry the refresh."
+            if let hitFloodWait {
+                if previousSources.isEmpty {
+                    folders = discoveredFolders
+                    sources = candidates.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+                } else {
+                    folders = previousFolders
+                    sources = previousSources
+                }
+                lastError = hitFloodWait
                 return
             }
 
+            folders = discoveredFolders
             sources = candidates.sorted {
                 $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
             }
-            folders = []
-            pruneInvalidSelections(validSourceIDs: Set(sources.map { $0.chatId }))
-            lastError = nil
+            if listWarnings.isEmpty && inspectionFailureCount == 0 {
+                pruneInvalidSelections(validSourceIDs: Set(sources.map { $0.chatId }))
+            }
+            var warnings: [String] = []
+            if !listWarnings.isEmpty {
+                warnings.append("Some folders could not be loaded: \(listWarnings.joined(separator: ", ")).")
+            }
+            if inspectionFailureCount > 0 {
+                warnings.append("Skipped \(inspectionFailureCount) inaccessible Telegram chat(s).")
+            }
+            lastError = warnings.isEmpty ? nil : warnings.joined(separator: " ")
         } catch {
+            folders = previousFolders
             sources = previousSources
             lastError = error.localizedDescription
         }
@@ -350,6 +448,17 @@ final class TelegramLibraryRepository: ObservableObject {
                 title: title,
                 username: cachedMeta.username,
                 isForum: cachedMeta.isForum,
+                folderIds: folderIds,
+                folderNames: folderNames,
+                inArchive: inArchive
+            )
+
+        case "chatTypeBasicGroup":
+            return TelegramSourceCandidate(
+                chatId: chatId,
+                title: title,
+                username: nil,
+                isForum: false,
                 folderIds: folderIds,
                 folderNames: folderNames,
                 inArchive: inArchive
