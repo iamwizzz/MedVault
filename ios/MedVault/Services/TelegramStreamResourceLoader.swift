@@ -226,19 +226,29 @@ final class TelegramStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegat
         shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest
     ) -> Bool {
         let key = ObjectIdentifier(loadingRequest)
-        if withLock({ isCancelledAll }) {
+        let sink = AVResourceLoadingSink(request: loadingRequest, workQueue: workQueue)
+
+        // Register the task while holding the same lock used by cancelAll().
+        // The task may start immediately, but its first state read blocks on this
+        // lock until it is visible in activeTasks. This closes the race where a
+        // fast request finished before registration, or teardown missed a task
+        // created just before it was inserted into the dictionary.
+        lock.lock()
+        guard !isCancelledAll else {
+            lock.unlock()
             return false
         }
-        let sink = AVResourceLoadingSink(request: loadingRequest, workQueue: workQueue)
+        let previousTask = activeTasks[key]
+        let previousHandle = activeHandles[key]
         let task = Task { [weak self] in
             guard let self else { return }
             await self.handle(sink: sink, requestKey: key)
         }
-        withLock {
-            activeTasks[key]?.cancel()
-            activeHandles[key]?.cancel()
-            activeTasks[key] = task
-        }
+        activeTasks[key] = task
+        lock.unlock()
+
+        previousHandle?.cancel()
+        previousTask?.cancel()
         return true
     }
 
