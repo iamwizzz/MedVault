@@ -57,15 +57,32 @@ struct LibraryView: View {
             let topics = sortedAndFilteredTopics(for: bound.chatId)
             List {
                 if topics.isEmpty {
-                    HStack(spacing: 10) {
-                        ProgressView()
-                        Text("Loading subjects...")
-                            .foregroundStyle(MedVaultTheme.textSecondary)
-                    }
-                    .task(id: bound.chatId) {
-                        await repository.loadTopics(for: bound.chatId, isForum: bound.isForum)
+                    if let error = repository.lastError {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(error).font(.caption).foregroundStyle(MedVaultTheme.accentRed)
+                            Button("Retry") {
+                                Task { await repository.loadTopics(for: bound.chatId, isForum: bound.isForum, forceRefresh: true) }
+                            }
+                        }
+                    } else if repository.loadingTopics.contains(bound.chatId) {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("Loading subjects...")
+                                .foregroundStyle(MedVaultTheme.textSecondary)
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("No subjects found in this source.")
+                                .foregroundStyle(MedVaultTheme.textSecondary)
+                            Button("Refresh") {
+                                Task { await repository.loadTopics(for: bound.chatId, isForum: bound.isForum, forceRefresh: true) }
+                            }
+                        }
                     }
                 } else {
+                    if let error = repository.lastError {
+                        Section { Text(error).font(.caption).foregroundStyle(MedVaultTheme.accentAmber) }
+                    }
                     ForEach(topics) { topic in
                         let isPinned = settings.isSubjectPinned(edition: activeEdition, chatId: bound.chatId, topicId: topic.topicId)
                         HStack(spacing: 8) {
@@ -114,6 +131,11 @@ struct LibraryView: View {
             .searchable(text: $searchText, prompt: "Search subjects")
             .refreshable {
                 await repository.loadTopics(for: bound.chatId, isForum: bound.isForum, forceRefresh: true)
+            }
+            .task(id: bound.chatId) {
+                if repository.topicsByChat[bound.chatId] == nil && !repository.loadingTopics.contains(bound.chatId) {
+                    await repository.loadTopics(for: bound.chatId, isForum: bound.isForum)
+                }
             }
         } else {
             VStack(spacing: 14) {
@@ -192,12 +214,30 @@ private struct TopicLecturesView: View {
                 .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
             }
 
+            if let error = repository.lastError {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(error).font(.caption).foregroundStyle(MedVaultTheme.accentRed)
+                        Button("Retry") {
+                            Task {
+                                isLoading = true
+                                await repository.loadTopicContent(chatId: chatId, topicId: topic.topicId, subjectName: topic.name, forceRefresh: true)
+                                isLoading = false
+                            }
+                        }
+                    }
+                }
+            }
+
             if isLoading && allLectures.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
                     Text("Loading lectures...")
                         .foregroundStyle(MedVaultTheme.textSecondary)
                 }
+            } else if !isLoading && allLectures.isEmpty && documents.isEmpty && repository.lastError == nil {
+                Text("No lectures or PDFs found in this subject.")
+                    .foregroundStyle(MedVaultTheme.textSecondary)
             }
 
             if !filteredLectures.isEmpty {

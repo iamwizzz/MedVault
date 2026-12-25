@@ -339,8 +339,9 @@ struct StudySourcesSettingsView: View {
                         } else {
                             ForEach(filteredSources) { source in
                                 Button {
-                                    repository.selectSource(source, for: role)
-                                    pickingRole = nil
+                                    if repository.selectSource(source, for: role) {
+                                        pickingRole = nil
+                                    }
                                 } label: {
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(source.title)

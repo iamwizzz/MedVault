@@ -963,16 +963,27 @@ struct TelegramVideoPlayerView: View {
     }
 
     private func toggleCurrentBookmark() {
-        guard let lecture = pm.activeLecture else { return }
-        bookmarks.toggleBookmark(
-            type: "video",
-            stableId: lecture.stableId,
-            title: lecture.displayTitle,
-            edition: settings.activeEdition.rawValue,
-            chatId: lecture.chatId,
-            topicId: lecture.topicId,
-            messageId: lecture.messageId
-        )
+        if let lecture = pm.activeLecture {
+            bookmarks.toggleBookmark(
+                type: "video",
+                stableId: lecture.stableId,
+                title: lecture.displayTitle,
+                edition: settings.activeEdition.rawValue,
+                chatId: lecture.chatId,
+                topicId: lecture.topicId,
+                messageId: lecture.messageId
+            )
+        } else if let downloaded = pm.activeDownloaded {
+            bookmarks.toggleBookmark(
+                type: "video",
+                stableId: downloaded.fileId,
+                title: downloaded.name,
+                edition: settings.activeEdition.rawValue,
+                chatId: downloaded.chatId,
+                topicId: downloaded.topicId,
+                messageId: downloaded.messageId
+            )
+        }
     }
 
     private func captureSlideNote() {
@@ -983,13 +994,16 @@ struct TelegramVideoPlayerView: View {
                 showHUD("Frame capture unavailable")
                 return
             }
-            _ = bookmarks.saveCapturedImage(
+            guard bookmarks.saveCapturedImage(
                 img,
                 lectureStableId: stableId,
                 lectureTitle: pm.currentTitle,
                 subjectName: pm.currentSubject,
                 timestampMs: tsMs
-            )
+            ) != nil else {
+                showHUD("Couldn't save slide note")
+                return
+            }
             showHUD("Slide captured to Notes")
         }
     }

@@ -272,6 +272,15 @@ private struct FeedHomeView: View {
                         }
 
                         NavigationLink {
+                            SpotlightSearchView()
+                        } label: {
+                            Image(systemName: "magnifyingglass")
+                                .font(.body)
+                                .foregroundStyle(MedVaultTheme.textPrimary)
+                        }
+                        .accessibilityLabel("Search MedVault")
+
+                        NavigationLink {
                             SettingsView()
                         } label: {
                             Image(systemName: "gearshape.fill")

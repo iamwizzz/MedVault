@@ -12,6 +12,8 @@ struct SpotlightSearchView: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
+    @State private var selectedPDF: DownloadedPDF?
+    @State private var showPlanner = false
 
     private var results: [SearchResult] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -40,7 +42,7 @@ struct SpotlightSearchView: View {
                 subtitle: pdf.subjectName,
                 icon: "doc.richtext.fill"
             ) {
-                // Handled via NavigationLink or sheet if needed
+                selectedPDF = pdf
             })
         }
 
@@ -68,7 +70,9 @@ struct SpotlightSearchView: View {
                 title: task.title,
                 subtitle: task.subjectName.isEmpty ? task.status.label : "\(task.subjectName) · \(task.status.label)",
                 icon: "checkmark.circle"
-            ) {})
+            ) {
+                showPlanner = true
+            })
         }
 
         return Array(list.prefix(60))
@@ -116,6 +120,18 @@ struct SpotlightSearchView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
+                }
+            }
+            .navigationDestination(isPresented: $showPlanner) {
+                PlannerView()
+            }
+            .sheet(item: $selectedPDF) { pdf in
+                NavigationStack {
+                    TelegramPDFViewerView(
+                        title: pdf.title,
+                        stableId: pdf.stableId,
+                        localFilePath: pdf.localPath
+                    )
                 }
             }
         }

@@ -266,6 +266,7 @@ struct TelegramPDFViewerView: View {
     var chatId: Int64 = 0
     var topicId: Int = 0
     var messageId: Int64 = 0
+    var initialPageIndex: Int? = nil
 
     @StateObject private var settings = AppSettingsStore.shared
     @StateObject private var bookmarks = BookmarksStore.shared
@@ -276,7 +277,7 @@ struct TelegramPDFViewerView: View {
     @State private var jumpToPageTrigger: Int?
     @State private var toastText: String?
 
-    init(studyDocument: TelegramStudyDocument, localFilePath: String? = nil) {
+    init(studyDocument: TelegramStudyDocument, localFilePath: String? = nil, initialPageIndex: Int? = nil) {
         self.title = studyDocument.title
         self.stableId = studyDocument.stableId
         self.telegramFileId = studyDocument.fileId
@@ -284,13 +285,15 @@ struct TelegramPDFViewerView: View {
         self.chatId = studyDocument.chatId
         self.topicId = studyDocument.topicId
         self.messageId = studyDocument.messageId
+        self.initialPageIndex = initialPageIndex
     }
 
-    init(title: String, stableId: String, localFilePath: String) {
+    init(title: String, stableId: String, localFilePath: String, initialPageIndex: Int? = nil) {
         self.title = title
         self.stableId = stableId
         self.telegramFileId = 0
         self.localFilePath = localFilePath
+        self.initialPageIndex = initialPageIndex
     }
 
     var body: some View {
@@ -370,6 +373,28 @@ struct TelegramPDFViewerView: View {
                         Label("Add to Revision Planner", systemImage: "calendar.badge.plus")
                     }
 
+                    if transfer.document != nil {
+                        Button {
+                            let path = transfer.resolvedPath.isEmpty ? (localFilePath ?? "") : transfer.resolvedPath
+                            settings.togglePdfPageBookmark(
+                                docKey: stableId,
+                                docTitle: title,
+                                filePath: path,
+                                pageIndex: currentPageIndex
+                            )
+                            showToast(settings.isPageBookmarked(docKey: stableId, pageIndex: currentPageIndex)
+                                ? "Page bookmark saved"
+                                : "Page bookmark removed")
+                        } label: {
+                            Label(
+                                settings.isPageBookmarked(docKey: stableId, pageIndex: currentPageIndex)
+                                    ? "Remove Page Bookmark"
+                                    : "Bookmark Current Page",
+                                systemImage: "bookmark"
+                            )
+                        }
+                    }
+
                     if chatId != 0 {
                         Button {
                             bookmarks.toggleBookmark(
@@ -440,7 +465,7 @@ struct TelegramPDFViewerView: View {
             }
         }
         .onAppear {
-            currentPageIndex = settings.lastPdfPage(for: stableId)
+            currentPageIndex = max(0, initialPageIndex ?? settings.lastPdfPage(for: stableId))
             transfer.load(fileId: telegramFileId, localFilePath: localFilePath, chatId: chatId, messageId: messageId)
         }
         .onDisappear {

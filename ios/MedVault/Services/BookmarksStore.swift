@@ -89,8 +89,15 @@ final class BookmarksStore: ObservableObject {
 
     func addTimestamp(lectureStableId: String, timeMs: Int64, title: String, tag: String) {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalTitle = cleanTitle.isEmpty ? "Moment" : cleanTitle
+        let normalizedTime = max(0, timeMs)
         var list = timestampsByLecture[lectureStableId] ?? []
-        list.append(LectureTimestamp(timeMs: max(0, timeMs), title: cleanTitle.isEmpty ? "Moment" : cleanTitle, tag: tag))
+        guard !list.contains(where: {
+            $0.timeMs == normalizedTime && $0.title == finalTitle && $0.tag == tag
+        }) else {
+            return
+        }
+        list.append(LectureTimestamp(timeMs: normalizedTime, title: finalTitle, tag: tag))
         list.sort { $0.timeMs < $1.timeMs }
         timestampsByLecture[lectureStableId] = list
         saveTimestamps()
@@ -160,7 +167,11 @@ final class BookmarksStore: ObservableObject {
             createdAt: Int64(Date().timeIntervalSince1970 * 1000)
         )
         imageNotes.insert(note, at: 0)
-        saveImageNotes()
+        guard saveImageNotes() else {
+            imageNotes.removeAll { $0.id == note.id }
+            try? FileManager.default.removeItem(at: fileURL)
+            return nil
+        }
         return note
     }
 
@@ -203,7 +214,8 @@ final class BookmarksStore: ObservableObject {
         saveJSON(timestampsByLecture, to: timestampsURL, label: "timestamps")
     }
 
-    private func saveImageNotes() {
+    @discardableResult
+    private func saveImageNotes() -> Bool {
         saveJSON(imageNotes, to: imageNotesURL, label: "image notes")
     }
 
@@ -223,14 +235,17 @@ final class BookmarksStore: ObservableObject {
         }
     }
 
-    private func saveJSON<T: Encodable>(_ value: T, to url: URL, label: String) {
+    @discardableResult
+    private func saveJSON<T: Encodable>(_ value: T, to url: URL, label: String) -> Bool {
         do {
             let data = try JSONEncoder().encode(value)
             try data.write(to: url, options: .atomic)
             lastPersistenceError = nil
+            return true
         } catch {
             lastPersistenceError = "Failed to save \(label): \(error.localizedDescription)"
             Self.logger.error("BookmarksStore save failed (\(label, privacy: .public)): \(error.localizedDescription, privacy: .public)")
+            return false
         }
     }
 

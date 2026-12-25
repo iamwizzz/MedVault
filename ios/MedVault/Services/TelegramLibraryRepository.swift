@@ -23,6 +23,7 @@ final class TelegramLibraryRepository: ObservableObject {
     @Published private(set) var lecturesByTopic: [String: [TelegramLecture]] = [:]
     @Published private(set) var documentsByTopic: [String: [TelegramStudyDocument]] = [:]
     @Published private(set) var isLoadingSources = false
+    @Published private(set) var loadingTopics: Set<Int64> = []
     @Published private(set) var thumbnailPaths: [Int: String] = [:]
     @Published private(set) var floodWaitUntilMs: Int64 = 0
     @Published var lastError: String?
@@ -82,19 +83,21 @@ final class TelegramLibraryRepository: ObservableObject {
 
     // MARK: - Edition Source Persistence
 
-    func selectSource(_ source: TelegramSourceCandidate, for edition: MedVaultEdition) {
+    @discardableResult
+    func selectSource(_ source: TelegramSourceCandidate, for edition: MedVaultEdition) -> Bool {
         guard sources.contains(where: { $0.chatId == source.chatId }) else {
             lastError = "This source is no longer available. Refresh the supergroup list and try again."
-            return
+            return false
         }
         let previous = selectedSourcesByEdition[edition]
         selectedSourcesByEdition[edition] = source
         guard savePersistedSelections() else {
             selectedSourcesByEdition[edition] = previous
-            return
+            return false
         }
         topicsByChat.removeValue(forKey: source.chatId)
         lastError = nil
+        return true
     }
 
     func clearSource(for edition: MedVaultEdition) {
@@ -258,6 +261,7 @@ final class TelegramLibraryRepository: ObservableObject {
             // 3. Throttled batched inspection (max 2 in flight). Flood wait aborts WITHOUT wiping previousSources!
             var candidates: [TelegramSourceCandidate] = []
             var hitFloodWait: String?
+            var inspectionFailureCount = 0
             let batchSize = 2
             for start in stride(from: 0, to: allChatIds.count, by: batchSize) {
                 if coordinator.isFloodWaiting() {
@@ -286,6 +290,7 @@ final class TelegramLibraryRepository: ObservableObject {
                     }
                     var found: [TelegramSourceCandidate] = []
                     var floodErr: String?
+                    var failures = 0
                     for await result in group {
                         switch result {
                         case .success(let item):
@@ -294,12 +299,15 @@ final class TelegramLibraryRepository: ObservableObject {
                             if case TelegramLibraryError.tdlibError(let code, let msg) = err,
                                code == 429 || msg.uppercased().contains("FLOOD_WAIT") {
                                 floodErr = msg
+                            } else {
+                                failures += 1
                             }
                         }
                     }
-                    return (found, floodErr)
+                    return (found, floodErr, failures)
                 }
                 candidates.append(contentsOf: outcome.0)
+                inspectionFailureCount += outcome.2
                 if let floodMsg = outcome.1 {
                     hitFloodWait = floodMsg
                     break
@@ -316,6 +324,18 @@ final class TelegramLibraryRepository: ObservableObject {
                     sources = previousSources
                 }
                 lastError = hitFloodWait
+                return
+            }
+
+            if inspectionFailureCount > 0 {
+                if !previousSources.isEmpty {
+                    folders = previousFolders
+                    sources = previousSources
+                } else {
+                    folders = discoveredFolders
+                    sources = candidates.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+                }
+                lastError = "Could not inspect \(inspectionFailureCount) chats. Existing source assignments were preserved; retry the refresh."
                 return
             }
 
@@ -366,6 +386,9 @@ final class TelegramLibraryRepository: ObservableObject {
             if ids.count < requestLimit {
                 break
             }
+            if requestLimit >= maxPages * pageLimit {
+                throw TelegramLibraryError.invalidResponse
+            }
             requestLimit += pageLimit
         }
         return collected
@@ -382,9 +405,11 @@ final class TelegramLibraryRepository: ObservableObject {
             chat = try await sendTDLibWithFloodGuard(["@type": "getChat", "chat_id": chatId])
         } catch let TelegramLibraryError.tdlibError(code, msg) where code == 429 || msg.uppercased().contains("FLOOD_WAIT") {
             throw TelegramLibraryError.tdlibError(code: code, message: msg)
-        } catch {
+        } catch let TelegramLibraryError.tdlibError(code, _) where code == 400 || code == 404 {
             // Inaccessible or deleted chat — skip gracefully without aborting discovery.
             return nil
+        } catch {
+            throw error
         }
 
         let title = chat["title"] as? String ?? "Untitled"
@@ -409,8 +434,10 @@ final class TelegramLibraryRepository: ObservableObject {
                     sg = try await sendTDLibWithFloodGuard(["@type": "getSupergroup", "supergroup_id": supergroupId])
                 } catch let TelegramLibraryError.tdlibError(code, msg) where code == 429 || msg.uppercased().contains("FLOOD_WAIT") {
                     throw TelegramLibraryError.tdlibError(code: code, message: msg)
-                } catch {
+                } catch let TelegramLibraryError.tdlibError(code, _) where code == 400 || code == 404 {
                     return nil
+                } catch {
+                    throw error
                 }
                 let isForum = sg["is_forum"] as? Bool ?? false
                 let usernames = sg["usernames"] as? [String: Any]
@@ -437,6 +464,9 @@ final class TelegramLibraryRepository: ObservableObject {
     // MARK: - Forum Topics (with non-forum General fallback & TDLib 1.8.71 forum_topic_id)
 
     func loadTopics(for chatId: Int64, isForum: Bool? = nil, forceRefresh: Bool = false) async {
+        guard !loadingTopics.contains(chatId) else { return }
+        loadingTopics.insert(chatId)
+        defer { loadingTopics.remove(chatId) }
         lastError = nil
 
         let resolvedIsForum = isForum
@@ -456,6 +486,7 @@ final class TelegramLibraryRepository: ObservableObject {
         }
 
         var collected: [Int: TelegramForumTopic] = [:]
+        var reachedTopicLimit = false
         var offsetDate = 0
         var offsetMessageId: Int64 = 0
         var offsetForumTopicId = 0
@@ -500,6 +531,10 @@ final class TelegramLibraryRepository: ObservableObject {
                 }
 
                 if rawTopics.count < 100 { break }
+                if page == 9 {
+                    reachedTopicLimit = true
+                    break
+                }
                 if let last = rawTopics.last,
                    let lastInfo = last["info"] as? [String: Any],
                    let lastTopicId = (lastInfo["forum_topic_id"] as? NSNumber)?.intValue
@@ -519,6 +554,9 @@ final class TelegramLibraryRepository: ObservableObject {
             }
             topicsByChat[chatId] = sorted
             persistTopics(chatId: chatId, topics: sorted)
+            if reachedTopicLimit {
+                lastError = "Showing the first 1,000 topics. This source exceeds the current topic scan limit."
+            }
         } catch let TelegramLibraryError.tdlibError(code, msg) where code == 400 && collected.isEmpty && (msg.uppercased().contains("FORUM") || msg.uppercased().contains("TOPIC")) {
             // Supergroup is not (or no longer) a forum — fall back cleanly to General topic.
             let general = [TelegramForumTopic(chatId: chatId, topicId: 0, name: "General", isGeneral: true, isClosed: false)]
@@ -545,6 +583,7 @@ final class TelegramLibraryRepository: ObservableObject {
         var seenLectureIds: Set<Int64> = []
         var seenDocIds: Set<Int64> = []
         var fromMessageId: Int64 = 0
+        var reachedMessageLimit = false
 
         do {
             for page in 0..<15 {
@@ -591,6 +630,9 @@ final class TelegramLibraryRepository: ObservableObject {
                 } else {
                     break
                 }
+                if page == 14 && messages.count == 100 {
+                    reachedMessageLimit = true
+                }
 
                 if page > 0 {
                     try await Task.sleep(nanoseconds: 180_000_000)
@@ -602,6 +644,9 @@ final class TelegramLibraryRepository: ObservableObject {
             lecturesByTopic[key] = finalLectures
             documentsByTopic[key] = finalDocs
             persistTopicContent(chatId: chatId, topicId: topicId, lectures: finalLectures, docs: finalDocs)
+            if reachedMessageLimit {
+                lastError = "Showing the latest 1,500 messages only. Older lectures or PDFs may be outside the current history scan limit."
+            }
         } catch is CancellationError {
             return
         } catch {

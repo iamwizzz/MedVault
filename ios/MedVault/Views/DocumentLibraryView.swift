@@ -51,15 +51,32 @@ struct DocumentLibraryView: View {
             List {
                 Section("Subjects (\(topics.count))") {
                     if topics.isEmpty {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text("Loading subjects...")
-                                .foregroundStyle(MedVaultTheme.textSecondary)
-                        }
-                        .task(id: bound.chatId) {
-                            await repository.loadTopics(for: bound.chatId, isForum: bound.isForum)
+                        if let error = repository.lastError {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(error).font(.caption).foregroundStyle(MedVaultTheme.accentRed)
+                                Button("Retry") {
+                                    Task { await repository.loadTopics(for: bound.chatId, isForum: bound.isForum, forceRefresh: true) }
+                                }
+                            }
+                        } else if repository.loadingTopics.contains(bound.chatId) {
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                Text("Loading subjects...")
+                                    .foregroundStyle(MedVaultTheme.textSecondary)
+                            }
+                        } else {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("No subjects found in this source.")
+                                    .foregroundStyle(MedVaultTheme.textSecondary)
+                                Button("Refresh") {
+                                    Task { await repository.loadTopics(for: bound.chatId, isForum: bound.isForum, forceRefresh: true) }
+                                }
+                            }
                         }
                     } else {
+                        if let error = repository.lastError {
+                            Section { Text(error).font(.caption).foregroundStyle(MedVaultTheme.accentAmber) }
+                        }
                         ForEach(topics) { topic in
                             NavigationLink {
                                 TopicDocumentsView(chatId: bound.chatId, topic: topic, edition: targetEdition)
@@ -78,6 +95,11 @@ struct DocumentLibraryView: View {
             .searchable(text: $searchText, prompt: "Search subjects")
             .refreshable {
                 await repository.loadTopics(for: bound.chatId, isForum: bound.isForum, forceRefresh: true)
+            }
+            .task(id: bound.chatId) {
+                if repository.topicsByChat[bound.chatId] == nil && !repository.loadingTopics.contains(bound.chatId) {
+                    await repository.loadTopics(for: bound.chatId, isForum: bound.isForum)
+                }
             }
         } else {
             List {
@@ -118,6 +140,21 @@ private struct TopicDocumentsView: View {
         let documents = repository.documentsByTopic[topicKey] ?? []
 
         List {
+            if let error = repository.lastError {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(error).font(.caption).foregroundStyle(MedVaultTheme.accentRed)
+                        Button("Retry") {
+                            Task {
+                                isLoading = true
+                                await repository.loadTopicContent(chatId: chatId, topicId: topic.topicId, subjectName: topic.name, forceRefresh: true)
+                                isLoading = false
+                            }
+                        }
+                    }
+                }
+            }
+
             if isLoading && documents.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()

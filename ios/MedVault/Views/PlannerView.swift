@@ -286,8 +286,12 @@ private struct PlannerMyDayTab: View {
         .scrollContentBackground(.hidden)
         .task(id: isRunning) {
             while isRunning {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                if !isRunning { break }
+                do {
+                    try await Task.sleep(nanoseconds: 1_000_000_000)
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled, isRunning else { return }
                 if remainingSeconds > 1 {
                     remainingSeconds -= 1
                 } else {

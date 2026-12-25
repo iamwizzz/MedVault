@@ -15,7 +15,10 @@ final class PlannerDatabase: ObservableObject {
     @Published private(set) var lastPersistenceError: String?
     @Published var reminderSettings: PlannerReminderSettings = PlannerReminderSettings() {
         didSet {
-            if !isLoading { save() }
+            if !isLoading {
+                save()
+                rescheduleAllNotifications()
+            }
         }
     }
 
@@ -40,6 +43,7 @@ final class PlannerDatabase: ObservableObject {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         self.fileURL = dir.appendingPathComponent("medvault_study_planner.json")
         load()
+        rescheduleAllNotifications()
     }
 
     private func allocateId() -> Int64 {
@@ -181,6 +185,7 @@ final class PlannerDatabase: ObservableObject {
         tasks[idx].status = next
         tasks[idx].completedAt = (next == .completed) ? Int64(Date().timeIntervalSince1970 * 1000) : nil
         save()
+        scheduleTaskNotificationIfNeeded(tasks[idx])
     }
 
     func markTaskDone(id: Int64) {
@@ -188,10 +193,12 @@ final class PlannerDatabase: ObservableObject {
         tasks[idx].status = .completed
         tasks[idx].completedAt = Int64(Date().timeIntervalSince1970 * 1000)
         save()
+        scheduleTaskNotificationIfNeeded(tasks[idx])
     }
 
     func deleteTask(id: Int64) {
         tasks.removeAll { $0.id == id }
+        removeTaskNotifications(id: id)
         save()
     }
 
@@ -199,6 +206,7 @@ final class PlannerDatabase: ObservableObject {
         if !tasks.contains(where: { $0.id == task.id }) {
             tasks.append(task)
             save()
+            scheduleTaskNotificationIfNeeded(task)
         }
     }
 
@@ -228,6 +236,7 @@ final class PlannerDatabase: ObservableObject {
             }
         }
         save()
+        for task in tasks { scheduleTaskNotificationIfNeeded(task) }
     }
 
     // MARK: - Sessions
@@ -277,6 +286,7 @@ final class PlannerDatabase: ObservableObject {
         guard let idx = sessions.firstIndex(where: { $0.id == updated.id }) else { return }
         sessions[idx] = updated
         save()
+        scheduleSessionNotificationIfNeeded(updated)
     }
 
     func completeSession(id: Int64, actualMinutes: Int) {
@@ -284,16 +294,19 @@ final class PlannerDatabase: ObservableObject {
         sessions[idx].status = .completed
         sessions[idx].actualDurationMinutes = max(1, min(actualMinutes, 1440))
         save()
+        scheduleSessionNotificationIfNeeded(sessions[idx])
     }
 
     func skipSession(id: Int64) {
         guard let idx = sessions.firstIndex(where: { $0.id == id }) else { return }
         sessions[idx].status = .skipped
         save()
+        scheduleSessionNotificationIfNeeded(sessions[idx])
     }
 
     func deleteSession(id: Int64) {
         sessions.removeAll { $0.id == id }
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["session_\(id)"])
         save()
     }
 
@@ -301,6 +314,7 @@ final class PlannerDatabase: ObservableObject {
         if !sessions.contains(where: { $0.id == session.id }) {
             sessions.append(session)
             save()
+            scheduleSessionNotificationIfNeeded(session)
         }
     }
 
@@ -327,6 +341,7 @@ final class PlannerDatabase: ObservableObject {
 
     func deleteExam(id: Int64) {
         exams.removeAll { $0.id == id }
+        removeExamNotifications(id: id)
         save()
     }
 
@@ -335,6 +350,7 @@ final class PlannerDatabase: ObservableObject {
             exams.append(exam)
             exams.sort { $0.examDate < $1.examDate }
             save()
+            scheduleExamNotificationsIfNeeded(exam)
         }
     }
 
@@ -408,7 +424,8 @@ final class PlannerDatabase: ObservableObject {
     }
 
     private func scheduleSessionNotificationIfNeeded(_ session: PlannerSession) {
-        guard reminderSettings.sessionEnabled else { return }
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["session_\(session.id)"])
+        guard session.status == .planned, reminderSettings.sessionEnabled else { return }
         let fireDate = Date(timeIntervalSince1970: Double(session.startAt) / 1000.0).addingTimeInterval(-15 * 60)
         guard fireDate > Date() else { return }
         scheduleLocalNotification(
@@ -420,6 +437,7 @@ final class PlannerDatabase: ObservableObject {
     }
 
     private func scheduleTaskNotificationIfNeeded(_ task: PlannerTaskItem) {
+        removeTaskNotifications(id: task.id)
         guard task.status != .completed, let dueKey = task.dueDate, let dueDate = Self.date(from: dueKey) else { return }
         if reminderSettings.taskEnabled,
            let nineAM = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: dueDate),
@@ -435,6 +453,7 @@ final class PlannerDatabase: ObservableObject {
     }
 
     private func scheduleExamNotificationsIfNeeded(_ exam: PlannerExam) {
+        removeExamNotifications(id: exam.id)
         guard reminderSettings.examEnabled, let date = Self.date(from: exam.examDate) else { return }
         for daysBefore in [7, 3, 1] {
             if let d = Calendar.current.date(byAdding: .day, value: -daysBefore, to: date),
@@ -447,6 +466,32 @@ final class PlannerDatabase: ObservableObject {
                     fireDate: nineAM
                 )
             }
+        }
+    }
+
+    private func removeTaskNotifications(id: Int64) {
+        UNUserNotificationCenter.current().removePendingNotificationRequests(
+            withIdentifiers: ["task_\(id)", "task_adv_\(id)"]
+        )
+    }
+
+    private func removeExamNotifications(id: Int64) {
+        UNUserNotificationCenter.current().removePendingNotificationRequests(
+            withIdentifiers: [7, 3, 1].map { "exam_\(id)_\($0)" }
+        )
+    }
+
+    private func rescheduleAllNotifications() {
+        let center = UNUserNotificationCenter.current()
+        center.removeAllPendingNotificationRequests()
+        for session in sessions where session.status == .planned {
+            scheduleSessionNotificationIfNeeded(session)
+        }
+        for task in tasks {
+            scheduleTaskNotificationIfNeeded(task)
+        }
+        for exam in exams {
+            scheduleExamNotificationsIfNeeded(exam)
         }
     }
 
