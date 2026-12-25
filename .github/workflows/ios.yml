@@ -2,6 +2,17 @@ name: Build MedVault iOS (Unsigned IPA)
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub-hosted macOS runner label"
+        required: false
+        default: "macos-26-intel"
+        type: choice
+        options:
+          - macos-26-intel
+          - macos-15-intel
+          - macos-26
+          - macos-15
   push:
     branches: ["ios-fresh"]
     paths:
@@ -14,14 +25,47 @@ concurrency:
 jobs:
   test-and-build:
     name: Test, Build & Package Unsigned IPA
-    runs-on: macos-15
-    timeout-minutes: 20
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    timeout-minutes: 25
     permissions:
       contents: write
 
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
+
+      - name: Report runner & Xcode environment
+        run: |
+          set -euo pipefail
+          echo "Runner label: ${{ inputs.runner || 'macos-26-intel' }}"
+          echo "Runner OS / Arch: ${{ runner.os }} / ${{ runner.arch }}"
+          sw_vers
+          echo "Host architecture: $(uname -m)"
+          echo "Logical CPUs: $(sysctl -n hw.ncpu)"
+          echo "Memory (GiB): $(( $(sysctl -n hw.memsize) / 1024 / 1024 / 1024 ))"
+          df -h / "$RUNNER_TEMP"
+          echo "Installed Xcode versions:"
+          ls -ld /Applications/Xcode*.app || true
+          echo "Default developer dir: $(xcode-select -p)"
+          xcodebuild -version
+          echo "Available iOS simulator runtimes:"
+          xcrun simctl list runtimes available iOS || true
+
+      - name: Select Xcode 26.x if default is older
+        run: |
+          set -euo pipefail
+          CURRENT_MAJOR=$(xcodebuild -version | awk '/^Xcode / { split($2, v, "."); print v[1] }')
+          if [ "${CURRENT_MAJOR:-0}" -lt 26 ]; then
+            XCODE26=$(python3 -c 'import glob, os, re; c=[p for p in glob.glob("/Applications/Xcode_26*.app") if os.path.isdir(p) and not os.path.islink(p)]; print(max(c, key=lambda p: tuple(int(x) for x in re.findall(r"\d+", os.path.basename(p)))) if c else "")')
+            if [ -n "$XCODE26" ]; then
+              echo "Switching developer dir from Xcode ${CURRENT_MAJOR} to ${XCODE26}"
+              sudo xcode-select -s "$XCODE26/Contents/Developer"
+            else
+              echo "::warning::No Xcode 26.x found; continuing with $(xcodebuild -version | head -n 1)."
+            fi
+          fi
+          echo "Active developer dir: $(xcode-select -p)"
+          xcodebuild -version
 
       - name: Validate required Telegram secrets
         env:
@@ -38,15 +82,15 @@ jobs:
           if ! command -v xcodegen >/dev/null 2>&1; then
             HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           fi
+          xcodegen --version
 
       - name: Cache Swift Package Manager dependencies
         uses: actions/cache@v4
         with:
-          path: |
-            ios/SourcePackages
-            ~/Library/Caches/org.swift.swiftpm
-          key: ${{ runner.os }}-spm-${{ hashFiles('ios/project.yml', '**/Package.resolved') }}
+          path: ios/SourcePackages
+          key: ${{ runner.os }}-${{ runner.arch }}-spm-${{ hashFiles('ios/project.yml', '**/Package.resolved') }}
           restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-spm-
             ${{ runner.os }}-spm-
 
       - name: Write test Secrets.xcconfig
@@ -63,22 +107,38 @@ jobs:
         id: sim
         run: |
           set -euo pipefail
-          SIM_ID=$(xcrun simctl list devices available iPhone -j | python3 -c '
-          import json, sys
+          SIM_INFO=$(xcrun simctl list devices available iPhone -j | python3 -c '
+          import json, re, sys
+
+          def runtime_key(name):
+              nums = tuple(int(x) for x in re.findall(r"\d+", name))
+              return (1 if ".iOS-" in name else 0, nums, name)
+
           data = json.load(sys.stdin)
-          for runtime, devices in sorted(data.get("devices", {}).items(), reverse=True):
+          for runtime, devices in sorted(data.get("devices", {}).items(), key=lambda kv: runtime_key(kv[0]), reverse=True):
+              if ".iOS-" not in runtime:
+                  continue
               for d in devices:
                   if d.get("isAvailable") and "iPhone" in d.get("name", ""):
-                      print(d["udid"])
+                      print(d["udid"], d["name"], runtime, sep="|")
                       sys.exit(0)
           sys.exit(1)
-          ')
+          ') || {
+            echo "::error::No available iOS iPhone Simulator found on this runner."
+            xcrun simctl list runtimes available || true
+            xcrun simctl list devices available || true
+            exit 1
+          }
+          SIM_ID="${SIM_INFO%%|*}"
           echo "id=$SIM_ID" >> "$GITHUB_OUTPUT"
-          echo "Selected simulator UDID: $SIM_ID"
+          echo "Selected simulator: $SIM_INFO"
 
       - name: Run MedVaultTests on iOS Simulator
         run: |
           set -euo pipefail
+          SIM_ARCH="$(uname -m)"
+          echo "Running XCTest on simulator architecture: $SIM_ARCH"
+          rm -rf ios/TestResults.xcresult
           xcodebuild \
             -project ios/MedVault.xcodeproj \
             -scheme MedVault \
@@ -87,6 +147,9 @@ jobs:
             -destination "id=${{ steps.sim.outputs.id }}" \
             -derivedDataPath ios/DerivedDataTests \
             -clonedSourcePackagesDirPath ios/SourcePackages \
+            -resultBundlePath ios/TestResults.xcresult \
+            ARCHS="$SIM_ARCH" \
+            ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -125,7 +188,15 @@ jobs:
         run: |
           set -euo pipefail
           APP_PATH="ios/DerivedData/Build/Products/Release-iphoneos/MedVault.app"
+          APP_BIN="$APP_PATH/MedVault"
           test -d "$APP_PATH"
+          test -f "$APP_BIN"
+          APP_ARCHS="$(lipo -archs "$APP_BIN")"
+          echo "Compiled MedVault binary architectures: $APP_ARCHS"
+          echo "$APP_ARCHS" | grep -qw "arm64" || {
+            echo "::error::Expected arm64 slice in $APP_BIN, found: $APP_ARCHS"
+            exit 1
+          }
           rm -rf build_ipa MedVault-unsigned.ipa
           mkdir -p build_ipa/Payload
           cp -R "$APP_PATH" build_ipa/Payload/MedVault.app
@@ -149,10 +220,43 @@ jobs:
           gh release upload "$TAG" MedVault-unsigned.ipa --clobber
 
       - name: Upload MedVault-unsigned.ipa artifact
+        id: upload_ipa
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: MedVault-unsigned-ipa
           path: MedVault-unsigned.ipa
           if-no-files-found: error
+          compression-level: 0
           retention-days: 3
+
+      - name: Warn if IPA artifact upload failed
+        if: steps.upload_ipa.outcome == 'failure'
+        run: echo "::warning::Actions artifact upload failed (check storage quota/retention). The GitHub Release asset on ios-fresh-latest was published."
+
+      - name: Collect failure diagnostics
+        if: failure()
+        run: |
+          echo "=== Disk usage ==="
+          df -h / "$RUNNER_TEMP" || true
+          echo "=== Booted / available simulators ==="
+          xcrun simctl list devices booted || true
+          xcrun simctl list devices available iPhone || true
+          echo "=== Secrets.xcconfig present (contents not shown) ==="
+          test -f ios/Secrets.xcconfig && echo "present" || echo "absent"
+          echo "=== Diagnostic paths ==="
+          ls -ld ios/TestResults.xcresult ios/DerivedDataTests/Logs ios/DerivedData/Logs ios/SourcePackages 2>/dev/null || true
+
+      - name: Upload XCTest result bundle on failure
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: MedVault-xcresult-failure
+          path: ios/TestResults.xcresult
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Clean up temporary Secrets.xcconfig
+        if: always()
+        run: rm -f ios/Secrets.xcconfig
