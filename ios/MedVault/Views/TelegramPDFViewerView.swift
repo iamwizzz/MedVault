@@ -22,7 +22,7 @@ final class PDFTransferController: ObservableObject {
     private var activeMessageId: Int64 = 0
     private var didRefreshFileId = false
 
-    nonisolated init(
+    init(
         client: TDLibClientProtocol = TelegramAuthManager.shared,
         coordinator: TelegramTdLibGuard = .shared
     ) {

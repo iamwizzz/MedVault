@@ -492,7 +492,7 @@ final class TelegramLibraryRepository: ObservableObject {
         var offsetForumTopicId = 0
 
         do {
-            for _ in 0..<10 {
+            for page in 0..<10 {
                 let response = try await sendTDLibWithFloodGuard([
                     "@type": "getForumTopics",
                     "chat_id": chatId,
