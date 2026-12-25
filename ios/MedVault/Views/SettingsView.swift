@@ -212,7 +212,7 @@ struct StudySourcesSettingsView: View {
                     Task { await repository.refreshSources(forceRefresh: true) }
                 } label: {
                     HStack {
-                        Label("Find Available Groups", systemImage: "magnifyingglass")
+                        Label("Find Supergroups", systemImage: "magnifyingglass")
                         Spacer()
                         if repository.isLoadingSources {
                             ProgressView()
@@ -327,14 +327,14 @@ struct StudySourcesSettingsView: View {
                         if repository.isLoadingSources && repository.sources.isEmpty {
                             HStack(spacing: 10) {
                                 ProgressView()
-                                Text("Scanning folders and groups…")
+                                Text("Scanning folders and supergroups…")
                                     .foregroundStyle(MedVaultTheme.textSecondary)
                             }
                         } else if repository.sources.isEmpty {
-                            Text("No groups loaded yet. Tap Refresh.")
+                            Text("No supergroups loaded yet. Tap Refresh.")
                                 .foregroundStyle(MedVaultTheme.textSecondary)
                         } else if filteredSources.isEmpty {
-                            Text("No groups match this folder filter.")
+                            Text("No supergroups match this folder filter.")
                                 .foregroundStyle(MedVaultTheme.textSecondary)
                         } else {
                             ForEach(filteredSources) { source in

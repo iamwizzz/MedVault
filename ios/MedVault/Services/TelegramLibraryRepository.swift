@@ -83,14 +83,28 @@ final class TelegramLibraryRepository: ObservableObject {
     // MARK: - Edition Source Persistence
 
     func selectSource(_ source: TelegramSourceCandidate, for edition: MedVaultEdition) {
+        guard sources.contains(where: { $0.chatId == source.chatId }) else {
+            lastError = "This source is no longer available. Refresh the supergroup list and try again."
+            return
+        }
+        let previous = selectedSourcesByEdition[edition]
         selectedSourcesByEdition[edition] = source
-        savePersistedSelections()
+        guard savePersistedSelections() else {
+            selectedSourcesByEdition[edition] = previous
+            return
+        }
         topicsByChat.removeValue(forKey: source.chatId)
+        lastError = nil
     }
 
     func clearSource(for edition: MedVaultEdition) {
+        let previous = selectedSourcesByEdition[edition]
         selectedSourcesByEdition.removeValue(forKey: edition)
-        savePersistedSelections()
+        guard savePersistedSelections() else {
+            if let previous { selectedSourcesByEdition[edition] = previous }
+            return
+        }
+        lastError = nil
     }
 
     private func loadPersistedSelections() {
@@ -107,19 +121,36 @@ final class TelegramLibraryRepository: ObservableObject {
         selectedSourcesByEdition = mapped
     }
 
-    private func savePersistedSelections() {
+    @discardableResult
+    private func savePersistedSelections() -> Bool {
         var raw: [String: TelegramSourceCandidate] = [:]
         for (edition, source) in selectedSourcesByEdition {
             raw[edition.rawValue] = source
         }
-        if let data = try? JSONEncoder().encode(raw) {
-            try? data.write(to: persistenceURL, options: .atomic)
+        do {
+            let data = try JSONEncoder().encode(raw)
+            try data.write(to: persistenceURL, options: .atomic)
+            return true
+        } catch {
+            lastError = "Could not save source assignments: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    private func pruneInvalidSelections(validSourceIDs: Set<Int64>) {
+        let previous = selectedSourcesByEdition
+        selectedSourcesByEdition = Dictionary(
+            uniqueKeysWithValues: previous.filter { validSourceIDs.contains($0.value.chatId) }
+        )
+        if selectedSourcesByEdition.count != previous.count {
+            _ = savePersistedSelections()
         }
     }
 
     // MARK: - Complete Source Discovery (Main + Archive + Custom Folders + Pagination)
 
     func refreshSources(forceRefresh: Bool = false) async {
+        guard !isLoadingSources else { return }
         isLoadingSources = true
         lastError = nil
         defer { isLoadingSources = false }
@@ -290,6 +321,9 @@ final class TelegramLibraryRepository: ObservableObject {
 
             folders = discoveredFolders
             sources = candidates.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+            if listWarnings.isEmpty {
+                pruneInvalidSelections(validSourceIDs: Set(sources.map(\.chatId)))
+            }
             if !listWarnings.isEmpty {
                 lastError = "Some folders could not be loaded: \(listWarnings.joined(separator: ", "))."
             }
@@ -314,8 +348,8 @@ final class TelegramLibraryRepository: ObservableObject {
             } catch let TelegramLibraryError.tdlibError(code, msg) where code == 429 || msg.uppercased().contains("FLOOD_WAIT") {
                 throw TelegramLibraryError.tdlibError(code: code, message: msg)
             } catch {
-                // Stop loading additional pages for this list and read whatever is loaded.
-                break
+                // Do not silently present an incomplete source list as complete.
+                throw error
             }
         }
 
@@ -390,17 +424,6 @@ final class TelegramLibraryRepository: ObservableObject {
                 title: title,
                 username: cachedMeta.username,
                 isForum: cachedMeta.isForum,
-                folderIds: folderIds,
-                folderNames: folderNames,
-                inArchive: inArchive
-            )
-
-        case "chatTypeBasicGroup":
-            return TelegramSourceCandidate(
-                chatId: chatId,
-                title: title,
-                username: nil,
-                isForum: false,
                 folderIds: folderIds,
                 folderNames: folderNames,
                 inArchive: inArchive

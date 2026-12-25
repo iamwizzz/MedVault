@@ -478,37 +478,44 @@ struct TelegramVideoPlayerView: View {
                     .offset(x: min(max(CGFloat(progress) * w - thumbSize / 2, 0), max(0, w - thumbSize)))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .highPriorityGesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        guard canSeek else { return }
-                        isScrubbing = true
-                        controlsAutoHideToken = UUID()
-                        scrubSeconds = PlayerTimelineMath.seconds(
-                            atLocationX: value.location.x,
-                            width: w,
-                            duration: duration
-                        )
-                    }
-                    .onEnded { value in
-                        guard canSeek else {
-                            isScrubbing = false
-                            return
-                        }
-                        let target = PlayerTimelineMath.seconds(
-                            atLocationX: value.location.x,
-                            width: w,
-                            duration: duration
-                        )
-                        scrubSeconds = target
-                        pm.seek(toSeconds: target)
-                        isScrubbing = false
-                        scheduleAutoHide()
-                    }
-            )
+            // Only this narrow transparent hit target owns scrubbing.
+            // The surrounding timeline layout remains available to adjacent controls.
+            .overlay {
+                Rectangle()
+                    .fill(Color.clear)
+                    .frame(height: 26)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                guard canSeek else { return }
+                                isScrubbing = true
+                                controlsAutoHideToken = UUID()
+                                scrubSeconds = PlayerTimelineMath.seconds(
+                                    atLocationX: value.location.x,
+                                    width: w,
+                                    duration: duration
+                                )
+                            }
+                            .onEnded { value in
+                                guard canSeek else {
+                                    isScrubbing = false
+                                    return
+                                }
+                                let target = PlayerTimelineMath.seconds(
+                                    atLocationX: value.location.x,
+                                    width: w,
+                                    duration: duration
+                                )
+                                scrubSeconds = target
+                                pm.seek(toSeconds: target)
+                                isScrubbing = false
+                                scheduleAutoHide()
+                            }
+                    )
+            }
         }
-        .frame(height: 40)
+        .frame(height: 28)
     }
 
     private func errorOverlay(message: String) -> some View {

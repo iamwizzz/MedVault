@@ -1530,7 +1530,7 @@ final class MedVaultRegressionTests: XCTestCase {
                     "@type": "chat",
                     "id": cid,
                     "title": "Valid \(cid)",
-                    "type": ["@type": "chatTypeBasicGroup"]
+                    "type": ["@type": "chatTypeSupergroup", "supergroup_id": cid + 20_000, "is_channel": false]
                 ]
             default:
                 return ["@type": "ok"]
@@ -1582,7 +1582,7 @@ final class MedVaultRegressionTests: XCTestCase {
                     "@type": "chat",
                     "id": cid,
                     "title": "Source \(cid)",
-                    "type": ["@type": "chatTypeBasicGroup"]
+                    "type": ["@type": "chatTypeSupergroup", "supergroup_id": cid + 20_000, "is_channel": false]
                 ]
             default:
                 return ["@type": "ok"]
@@ -1653,9 +1653,9 @@ final class MedVaultRegressionTests: XCTestCase {
         let repo = TelegramLibraryRepository(baseDirectory: tempDir, client: mock, coordinator: coordinator)
         await repo.refreshSources(forceRefresh: true)
 
-        XCTAssertEqual(repo.sources.map(\.chatId).sorted(), [1, 3])
+        // Only non-channel supergroups are selectable; basic groups and private chats are excluded.
+        XCTAssertEqual(repo.sources.map(\.chatId).sorted(), [1])
         XCTAssertEqual(repo.sources.first { $0.chatId == 1 }?.isForum, true)
-        XCTAssertEqual(repo.sources.first { $0.chatId == 3 }?.isForum, false)
     }
 
     func testChatFolderInfoParsesBothModernAndLegacySchemas() {
