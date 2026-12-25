@@ -14,7 +14,7 @@ concurrency:
 jobs:
   test-and-build:
     name: Test, Build & Package Unsigned IPA
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 20
     permissions:
       contents: write
