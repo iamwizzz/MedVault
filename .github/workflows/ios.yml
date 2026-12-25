@@ -118,8 +118,7 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-spm-
             ${{ runner.os }}-spm-
 
-      - name: Write test Secrets.xcconfig
-        if: inputs.run_tests == true
+      - name: Write placeholder Secrets.xcconfig
         run: |
           cat > ios/Secrets.xcconfig <<EOF
           TELEGRAM_API_ID = 0
