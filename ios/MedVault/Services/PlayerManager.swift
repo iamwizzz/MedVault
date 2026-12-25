@@ -59,6 +59,7 @@ final class PlayerManager: ObservableObject {
     private var endObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
     private var routeChangeObserver: NSObjectProtocol?
+    private var resignActiveObserver: NSObjectProtocol?
     private var remoteCommandsConfigured = false
     private var pendingSeekMs: Int64?
     private var seekGeneration: UInt64 = 0
@@ -101,6 +102,15 @@ final class PlayerManager: ObservableObject {
 
     private init() {
         configureRemoteCommandsIfNeeded()
+        resignActiveObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.saveProgressNow()
+            }
+        }
     }
 
     // MARK: - PiP Registration
@@ -741,7 +751,14 @@ final class PlayerManager: ObservableObject {
         }
         if let overrideMs = pendingSeekMs {
             pendingSeekMs = nil
-            seek(toSeconds: Double(overrideMs) / 1000.0)
+            if overrideMs > 0 {
+                seek(toSeconds: Double(overrideMs) / 1000.0)
+            } else {
+                // Explicit start from beginning (e.g. from homepage Continue Playing)
+                // without immediately erasing saved watched progress on disk.
+                currentSeconds = 0
+                updateNowPlayingInfo(force: true)
+            }
             return
         }
         if let saved = WatchHistoryStore.shared.record(for: stableId),
@@ -780,12 +797,14 @@ final class PlayerManager: ObservableObject {
     }
 
     private func saveProgressNow() {
-        guard let stableId = currentStableId, durationSeconds > 0 else { return }
+        let effectiveDuration = durationSeconds > 0 ? durationSeconds : Double(activeLecture?.durationSeconds ?? 0)
+        guard let stableId = currentStableId, effectiveDuration > 0 else { return }
+        let clampedPos = min(max(currentSeconds, 0), effectiveDuration)
         WatchHistoryStore.shared.updateProgress(
             fileId: stableId,
             name: currentTitle,
-            positionMs: Int64(currentSeconds * 1000),
-            durationMs: Int64(durationSeconds * 1000)
+            positionMs: Int64(clampedPos * 1000),
+            durationMs: Int64(effectiveDuration * 1000)
         )
     }
 

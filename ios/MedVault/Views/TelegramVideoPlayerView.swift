@@ -18,7 +18,7 @@ enum PlayerTimelineMath {
 }
 
 struct TelegramVideoPlayerView: View {
-    private static let speedOptions: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
+    private static let speedOptions: [Double] = [1.0, 1.25, 1.5, 1.75, 2.0]
 
     @ObservedObject private var pm = PlayerManager.shared
     @ObservedObject private var guardMgr = TelegramTdLibGuard.shared
@@ -66,7 +66,7 @@ struct TelegramVideoPlayerView: View {
 
         GeometryReader { outer in
             let safe = outer.safeAreaInsets
-            let portraitVideoHeight = min(max(outer.size.width * 9.0 / 16.0, 210), max(outer.size.height * 0.42, 220))
+            let portraitVideoHeight = min(max(outer.size.width * 9.0 / 16.0, 224), max(outer.size.height * 0.42, 236))
             let videoHeight = pm.isLandscapeFullscreen ? outer.size.height : portraitVideoHeight
 
             ZStack(alignment: .top) {
@@ -153,8 +153,10 @@ struct TelegramVideoPlayerView: View {
             let height = geo.size.height
 
             ZStack {
-                // Gesture layer (tap, double-tap seek ±10s, vertical brightness/volume, hold-to-2x)
+                // Gesture layer only handles touches when controls are hidden (or locked),
+                // so it never competes with player buttons, menus, AirPlay, or the scrubber.
                 gestureSurface(width: width, height: height)
+                    .allowsHitTesting(!showControlsOverlay)
 
                 // Double-tap seek ripple pills
                 if let side = seekPulseSide {
@@ -458,6 +460,13 @@ struct TelegramVideoPlayerView: View {
             }
             .allowsHitTesting(false)
 
+            // Tap empty overlay space to hide controls (buttons/menus/scrubber sit above this).
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if !isScrubbing { toggleControls() }
+                }
+
             VStack(spacing: 0) {
                 // TOP BAR: Minimal left + single frosted right utility capsule (zero overlap)
                 HStack(alignment: .center, spacing: 10) {
@@ -627,7 +636,7 @@ struct TelegramVideoPlayerView: View {
                     }
 
                 // BOTTOM BAR: Precision scrubber (Row 1) + Time & Clean Control Strip (Row 2)
-                VStack(spacing: isFullscreen ? 6 : 2) {
+                VStack(spacing: isFullscreen ? 8 : 6) {
                     timelineScrubber
 
                     HStack(alignment: .center, spacing: 8) {
@@ -654,6 +663,8 @@ struct TelegramVideoPlayerView: View {
                             .font(.caption2.monospacedDigit().weight(.semibold))
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
+                            .frame(minHeight: 32)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
 
@@ -672,26 +683,28 @@ struct TelegramVideoPlayerView: View {
                                     .font(.caption2.weight(.bold).monospacedDigit())
                                     .foregroundStyle(.white)
                                     .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
+                                    .padding(.vertical, 5)
                                     .background(MedVaultTheme.accentPrimary.opacity(0.85), in: Capsule())
                             }
                             .buttonStyle(.plain)
                         }
 
-                        // Speed Menu (all 9 Android speeds: 0.5x – 3x)
+                        // Compact Speed Menu (1x, 1.25x, 1.5x, 1.75x, 2x)
                         speedMenuButton {
                             Text(formatSpeed(Double(pm.playbackRate)))
                                 .font(.caption2.weight(.bold).monospacedDigit())
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
+                                .padding(.vertical, 6)
                                 .background(.ultraThinMaterial, in: Capsule())
                                 .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+                                .frame(minHeight: 32)
+                                .contentShape(Capsule())
                         }
 
                         // Native AirPlay Route Picker
                         NativeAirPlayButton()
-                            .frame(width: 28, height: 28)
+                            .frame(width: 32, height: 32)
 
                         // Overflow Menu (A–B Loop, Aspect Fit/Fill, Bookmark, Timestamp, Capture)
                         Menu {
@@ -744,9 +757,10 @@ struct TelegramVideoPlayerView: View {
                             Image(systemName: "ellipsis")
                                 .font(.system(size: 13, weight: .bold))
                                 .foregroundStyle(.white)
-                                .frame(width: 28, height: 28)
+                                .frame(width: 32, height: 32)
                                 .background(.ultraThinMaterial, in: Circle())
                                 .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+                                .contentShape(Circle())
                         }
                         .accessibilityLabel("More player controls")
 
@@ -759,9 +773,10 @@ struct TelegramVideoPlayerView: View {
                             Image(systemName: isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                                 .font(.system(size: 12, weight: .bold))
                                 .foregroundStyle(.white)
-                                .frame(width: 28, height: 28)
+                                .frame(width: 32, height: 32)
                                 .background(.ultraThinMaterial, in: Circle())
                                 .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+                                .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(isFullscreen ? "Exit fullscreen" : "Enter fullscreen")
@@ -849,42 +864,47 @@ struct TelegramVideoPlayerView: View {
                         .allowsHitTesting(false)
                 }
             }
-            .contentShape(Rectangle())
-            .highPriorityGesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        guard canSeek else { return }
-                        if !isScrubbing {
-                            triggerHaptic(.light)
-                            isScrubbing = true
-                        }
-                        controlsAutoHideToken = UUID()
-                        scrubSeconds = PlayerTimelineMath.seconds(
-                            atLocationX: value.location.x,
-                            width: w,
-                            duration: duration
-                        )
-                    }
-                    .onEnded { value in
-                        guard canSeek else {
-                            isScrubbing = false
-                            return
-                        }
-                        let target = PlayerTimelineMath.seconds(
-                            atLocationX: value.location.x,
-                            width: w,
-                            duration: duration
-                        )
-                        scrubSeconds = target
-                        // Single TDLib-safe seek commit only when finger lifts.
-                        pm.seek(toSeconds: target)
-                        isScrubbing = false
-                        scheduleAutoHide()
-                    }
-            )
+            .overlay {
+                Rectangle()
+                    .fill(Color.clear)
+                    .frame(height: 26)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                guard canSeek else { return }
+                                if !isScrubbing {
+                                    triggerHaptic(.light)
+                                    isScrubbing = true
+                                }
+                                controlsAutoHideToken = UUID()
+                                scrubSeconds = PlayerTimelineMath.seconds(
+                                    atLocationX: value.location.x,
+                                    width: w,
+                                    duration: duration
+                                )
+                            }
+                            .onEnded { value in
+                                guard canSeek else {
+                                    isScrubbing = false
+                                    return
+                                }
+                                let target = PlayerTimelineMath.seconds(
+                                    atLocationX: value.location.x,
+                                    width: w,
+                                    duration: duration
+                                )
+                                scrubSeconds = target
+                                // Single TDLib-safe seek commit only when finger lifts.
+                                pm.seek(toSeconds: target)
+                                isScrubbing = false
+                                scheduleAutoHide()
+                            }
+                    )
+            }
             .animation(.easeOut(duration: 0.12), value: isScrubbing)
         }
-        .frame(height: 30)
+        .frame(height: 26)
     }
 
     // MARK: - Error Overlay

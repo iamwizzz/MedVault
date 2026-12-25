@@ -328,16 +328,21 @@ private struct FeedHomeView: View {
                         }
 
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("LECTURE · RESUME")
+                            Text("CONTINUE PLAYING")
                                 .font(.caption2.bold())
                                 .foregroundStyle(MedVaultTheme.accentPrimary)
                             Text(record.name)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(MedVaultTheme.textPrimary)
                                 .lineLimit(2)
-                            Text("Continue from \(formatMs(record.positionMs))")
+                            let pct = record.durationMs > 0
+                                ? min(max(Int((Double(record.positionMs) / Double(record.durationMs)) * 100), 0), 100)
+                                : 0
+                            Text(record.completed
+                                ? "Completed · Tap to play from start"
+                                : "Watched \(formatMs(record.positionMs)) / \(formatMs(record.durationMs)) · \(pct)%")
                                 .font(.caption)
-                                .foregroundStyle(MedVaultTheme.textSecondary)
+                                .foregroundStyle(record.completed ? MedVaultTheme.accentGreen : MedVaultTheme.textSecondary)
                         }
 
                         Spacer(minLength: 4)
@@ -472,9 +477,9 @@ private struct FeedHomeView: View {
 
     private func openWatchRecord(_ record: WatchRecord) {
         if let lecture = repository.cachedLecturesSnapshot().first(where: { $0.stableId == record.fileId }) {
-            PlayerManager.shared.open(lecture: lecture)
+            PlayerManager.shared.open(lecture: lecture, seekToMs: 0)
         } else if let offline = DownloadStore.shared.downloadedLectures.first(where: { $0.fileId == record.fileId }) {
-            PlayerManager.shared.open(downloaded: offline)
+            PlayerManager.shared.open(downloaded: offline, seekToMs: 0)
         } else {
             selectedTab = .videos
         }
