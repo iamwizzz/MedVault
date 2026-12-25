@@ -4,26 +4,30 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.drinkless.tdlib.Client
 import org.drinkless.tdlib.TdApi
 import java.nio.ByteBuffer
 import java.security.KeyStore
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CopyOnWriteArraySet
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.ConcurrentLinkedQueue
 
 /**
  * Owns one TDLib client and the Telegram authorization lifecycle.
  *
+ * Exposes hot [StateFlow] streams so multiple screens and workers can observe
+ * auth state concurrently without clobbering each other's listeners or leaking
+ * Activity references.
+ *
  * The TDLib database encryption key is encrypted at rest with an Android
  * Keystore AES-GCM key. Telegram account credentials are never sent to MedVault.
  */
-class TelegramAuthManager private constructor(
-    context: Context,
-    @Volatile private var listener: (State) -> Unit
-) {
+class TelegramAuthManager private constructor(context: Context) {
     sealed class State {
         data object Starting : State()
         data object WaitingForPhone : State()
@@ -35,31 +39,34 @@ class TelegramAuthManager private constructor(
     }
 
     companion object {
+        private const val MAX_PENDING_REQUESTS = 128
+
         @Volatile private var sharedInstance: TelegramAuthManager? = null
 
-        fun getInstance(context: Context, listener: (State) -> Unit): TelegramAuthManager =
-            synchronized(this) {
-                val existing = sharedInstance
-                if (existing != null) {
-                    existing.listener = listener
-                    existing
-                } else {
-                    TelegramAuthManager(context.applicationContext, listener).also {
-                        sharedInstance = it
-                    }
+        fun getInstance(context: Context): TelegramAuthManager =
+            sharedInstance ?: synchronized(this) {
+                sharedInstance ?: TelegramAuthManager(context.applicationContext).also {
+                    sharedInstance = it
                 }
             }
     }
 
-    @Volatile var currentState: State = State.Starting
-        private set
+    private val mutableState = MutableStateFlow<State>(State.Starting)
+    val state: StateFlow<State> = mutableState.asStateFlow()
+
+    private val mutableAuthError = MutableStateFlow<String?>(null)
+    val authError: StateFlow<String?> = mutableAuthError.asStateFlow()
+
+    val currentState: State
+        get() = mutableState.value
 
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences("telegram_tdlib", Context.MODE_PRIVATE)
     private val databaseDirectory = appContext.getDir("telegram-db", Context.MODE_PRIVATE).absolutePath
     private val filesDirectory = appContext.getDir("telegram-files", Context.MODE_PRIVATE).absolutePath
     @Volatile private var client: Client? = null
-    private val updateListeners = CopyOnWriteArrayList<(TdApi.Object) -> Unit>()
+    @Volatile private var isClosing: Boolean = false
+    private val updateListeners = CopyOnWriteArraySet<(TdApi.Object) -> Unit>()
     private val pendingRequests = ConcurrentLinkedQueue<Pair<TdApi.Function<*>, (TdApi.Object) -> Unit>>()
 
     private fun drainPendingRequests() {
@@ -70,25 +77,45 @@ class TelegramAuthManager private constructor(
         }
     }
 
-    fun addUpdateListener(listener: (TdApi.Object) -> Unit) { updateListeners.add(listener) }
-    fun removeUpdateListener(listener: (TdApi.Object) -> Unit) { updateListeners.remove(listener) }
+    private fun failPendingRequests(message: String) {
+        while (true) {
+            val pending = pendingRequests.poll() ?: break
+            pending.second(TdApi.Error(503, message))
+        }
+    }
+
+    fun clearError() {
+        mutableAuthError.value = null
+    }
+
+    fun addUpdateListener(listener: (TdApi.Object) -> Unit) {
+        updateListeners.add(listener)
+    }
+
+    fun removeUpdateListener(listener: (TdApi.Object) -> Unit) {
+        updateListeners.remove(listener)
+    }
 
     /**
      * Sends non-authentication TDLib work (media ranges, metadata, etc.).
-     * Errors from these requests must reach their caller only; they must not
+     * Errors from these requests reach their caller only; they must not
      * change the Telegram login state to Failed.
      */
     fun sendRequest(request: TdApi.Function<*>, callback: (TdApi.Object) -> Unit) {
         val active = client
-        if (active != null && currentState is State.Ready) {
+        if (active != null && currentState is State.Ready && !isClosing) {
             active.send(request) { result -> callback(result) }
             return
         }
-        when (currentState) {
+        when (val snapshot = currentState) {
             State.Starting, State.WaitingForPhone, State.WaitingForCode, State.WaitingForPassword -> {
-                pendingRequests.add(request to callback)
+                if (pendingRequests.size >= MAX_PENDING_REQUESTS) {
+                    callback(TdApi.Error(503, "Too many queued requests while connecting. Retry shortly."))
+                } else {
+                    pendingRequests.add(request to callback)
+                }
             }
-            is State.Failed -> callback(TdApi.Error(503, (currentState as State.Failed).message))
+            is State.Failed -> callback(TdApi.Error(503, snapshot.message))
             State.Closed -> callback(TdApi.Error(503, "Library connection is closed. Reconnect and retry."))
             is State.Ready -> callback(TdApi.Error(503, "Library connection is not ready. Retry this request."))
         }
@@ -98,21 +125,29 @@ class TelegramAuthManager private constructor(
     fun start() {
         // The manager is process-wide. Navigating away from Settings must not
         // create another TDLib client against the database already in use.
+        if (isClosing) return
         val existingClient = client
-        if (existingClient != null) {
-            publish(currentState)
+        if (existingClient != null && currentState !is State.Closed && currentState !is State.Failed) {
+            return
+        }
+        if (existingClient != null && currentState is State.Failed) {
+            mutableAuthError.value = null
+            // Keep existing client alive only if it wasn't closed; otherwise recreate.
             return
         }
         if (BuildConfig.TELEGRAM_API_ID <= 0 || BuildConfig.TELEGRAM_API_HASH.isBlank()) {
             publish(State.Failed("Telegram API credentials are missing from this build."))
             return
         }
+        mutableAuthError.value = null
         publish(State.Starting)
         try {
             val tdClient = TelegramTdLib.createClient(::onUpdate)
             client = tdClient
             // Parameters are sent when TDLib emits WaitTdlibParameters.
-        } catch (error: Exception) {
+        } catch (error: Throwable) {
+            // Catch UnsatisfiedLinkError (an Error, not Exception) if libtdjni fails to load.
+            client = null
             publish(State.Failed(error.message ?: "Could not start Telegram."))
         }
     }
@@ -120,48 +155,66 @@ class TelegramAuthManager private constructor(
     fun submitPhoneNumber(phoneNumber: String) {
         val normalized = phoneNumber.trim()
         if (!normalized.matches(Regex("^\\+[1-9][0-9]{7,14}$"))) {
-            publish(State.Failed("Enter a valid phone number with country code, e.g. +919876543210."))
+            mutableAuthError.value = "Enter a valid phone number with country code, e.g. +919876543210."
             return
         }
-        send(TdApi.SetAuthenticationPhoneNumber(normalized, null)) { result ->
-            if (result is TdApi.Error) publish(State.Failed(result.message))
-        }
+        mutableAuthError.value = null
+        sendAuth(TdApi.SetAuthenticationPhoneNumber(normalized, null))
     }
 
     fun submitCode(code: String) {
         val normalized = code.trim()
         if (normalized.isBlank()) {
-            publish(State.Failed("Enter the Telegram login code."))
+            mutableAuthError.value = "Enter the Telegram login code."
             return
         }
-        send(TdApi.CheckAuthenticationCode(normalized)) { result ->
-            if (result is TdApi.Error) publish(State.Failed(result.message))
-        }
+        mutableAuthError.value = null
+        sendAuth(TdApi.CheckAuthenticationCode(normalized))
     }
 
     fun submitPassword(password: String) {
         if (password.isBlank()) {
-            publish(State.Failed("Enter your Telegram two-step verification password."))
+            mutableAuthError.value = "Enter your Telegram two-step verification password."
             return
         }
-        send(TdApi.CheckAuthenticationPassword(password)) { result ->
-            if (result is TdApi.Error) publish(State.Failed(result.message))
+        mutableAuthError.value = null
+        sendAuth(TdApi.CheckAuthenticationPassword(password))
+    }
+
+    @Synchronized
+    fun logout() {
+        val active = client
+        if (active == null) {
+            publish(State.Closed)
+            return
+        }
+        isClosing = true
+        mutableAuthError.value = null
+        publish(State.Starting)
+        active.send(TdApi.LogOut()) { result ->
+            if (result is TdApi.Error) {
+                isClosing = false
+                mutableAuthError.value = result.message
+            }
         }
     }
 
+    @Synchronized
     fun close() {
         val active = client
-        client = null
-        if (active != null) {
-            active.send(TdApi.Close()) {
-                publish(State.Closed)
-            }
-        } else {
+        if (active == null) {
+            isClosing = false
             publish(State.Closed)
+            return
+        }
+        if (isClosing) return
+        isClosing = true
+        active.send(TdApi.Close()) {
+            // Wait for AuthorizationStateClosed to clear client safely.
         }
     }
 
-    private fun send(request: TdApi.Function<*>, callback: (TdApi.Object) -> Unit = {}) {
+    private fun sendAuth(request: TdApi.Function<*>, callback: (TdApi.Object) -> Unit = {}) {
         val active = client
         if (active == null) {
             publish(State.Failed("Telegram client is not running."))
@@ -169,41 +222,81 @@ class TelegramAuthManager private constructor(
         }
         active.send(request) { result ->
             if (result is TdApi.Error) {
-                publish(State.Failed(result.message))
+                TelegramTdLibGuard.recordErrorIfFloodWait(result)
+                // Keep the user on the current auth step (Phone/Code/Password) instead of trapping them.
+                val step = currentState
+                if (step is State.WaitingForPhone || step is State.WaitingForCode || step is State.WaitingForPassword) {
+                    mutableAuthError.value = result.message
+                } else {
+                    publish(State.Failed(result.message))
+                }
+            } else {
+                TelegramTdLibGuard.recordSuccess()
             }
             callback(result)
         }
     }
 
     private fun sendTdlibParameters() {
+        val key = try {
+            databaseEncryptionKey()
+        } catch (error: Exception) {
+            publish(State.Failed("Could not unlock secure local database: ${error.message ?: "Keystore error"}"))
+            return
+        }
         val parameters = TdApi.SetTdlibParameters(
-            false, databaseDirectory, filesDirectory, databaseEncryptionKey(),
+            false, databaseDirectory, filesDirectory, key,
             true, true, true, false,
             BuildConfig.TELEGRAM_API_ID, BuildConfig.TELEGRAM_API_HASH,
             "en", android.os.Build.MODEL ?: "Android",
             android.os.Build.VERSION.RELEASE ?: "Android", "1.0"
         )
-        send(parameters)
+        sendAuth(parameters)
     }
+
     private fun onUpdate(update: TdApi.Object) {
         updateListeners.forEach { listener -> runCatching { listener(update) } }
         if (update !is TdApi.UpdateAuthorizationState) return
-        when (val auth = update.authorizationState) {
+        when (update.authorizationState) {
             is TdApi.AuthorizationStateWaitTdlibParameters -> sendTdlibParameters()
-            is TdApi.AuthorizationStateWaitPhoneNumber -> publish(State.WaitingForPhone)
-            is TdApi.AuthorizationStateWaitCode -> publish(State.WaitingForCode)
-            is TdApi.AuthorizationStateWaitPassword -> publish(State.WaitingForPassword)
+            is TdApi.AuthorizationStateWaitPhoneNumber -> {
+                mutableAuthError.value = null
+                publish(State.WaitingForPhone)
+            }
+            is TdApi.AuthorizationStateWaitCode -> {
+                mutableAuthError.value = null
+                publish(State.WaitingForCode)
+            }
+            is TdApi.AuthorizationStateWaitPassword -> {
+                mutableAuthError.value = null
+                publish(State.WaitingForPassword)
+            }
+            is TdApi.AuthorizationStateWaitOtherDeviceConfirmation -> {
+                mutableAuthError.value = "Approve this sign-in from another Telegram device, or restart with phone login."
+                publish(State.WaitingForPhone)
+            }
             is TdApi.AuthorizationStateReady -> {
-                send(TdApi.GetMe()) { result ->
+                mutableAuthError.value = null
+                sendAuth(TdApi.GetMe()) { result ->
                     if (result is TdApi.User) {
                         publish(State.Ready(result.id))
                         drainPendingRequests()
+                    } else if (result is TdApi.Error) {
+                        failPendingRequests(result.message)
                     }
                 }
             }
             is TdApi.AuthorizationStateLoggingOut -> publish(State.Starting)
             is TdApi.AuthorizationStateClosing -> publish(State.Starting)
-            is TdApi.AuthorizationStateClosed -> publish(State.Closed)
+            is TdApi.AuthorizationStateClosed -> {
+                synchronized(this) {
+                    client = null
+                    isClosing = false
+                }
+                failPendingRequests("Library connection closed.")
+                publish(State.Closed)
+            }
+            else -> Unit
         }
     }
 
@@ -249,7 +342,6 @@ class TelegramAuthManager private constructor(
     }
 
     private fun publish(state: State) {
-        currentState = state
-        listener(state)
+        mutableState.value = state
     }
 }

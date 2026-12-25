@@ -503,12 +503,21 @@ fun MedVaultStudyPlannerHomeScreen(onBack: () -> Unit) {
         PlannerSubjectEditorDialog(
             onDismiss = { showSubjectEditor = false },
             onSave = { name ->
-                scope.launch {
-                    database.subjects().upsert(
-                        PlannerSubjectEntity(id = UUID.randomUUID().toString(), name = name.trim(), shortName = name.trim().take(4).uppercase())
-                    )
+                val trimmed = name.trim()
+                if (trimmed.isNotEmpty()) {
+                    scope.launch {
+                        val saved = runCatching {
+                            database.subjects().upsert(
+                                PlannerSubjectEntity(id = UUID.randomUUID().toString(), name = trimmed, shortName = trimmed.take(4).uppercase())
+                            )
+                        }.isSuccess
+                        if (saved) {
+                            haptics(MedVaultHaptics.Kind.SUCCESS)
+                        } else {
+                            android.widget.Toast.makeText(context, "Subject \"$trimmed\" already exists.", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 }
-                haptics(MedVaultHaptics.Kind.SUCCESS)
                 showSubjectEditor = false
             }
         )

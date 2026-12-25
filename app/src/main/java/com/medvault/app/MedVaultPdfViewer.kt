@@ -229,7 +229,9 @@ fun MedVaultPdfViewerScreen(
     var twoPageMode by remember(canTwoPage) { mutableStateOf(false) }
     val effectiveTwoPage = canTwoPage && twoPageMode
     val pageCache = remember(file.absolutePath) {
-        object : LruCache<Int, Bitmap>(4) {}
+        object : LruCache<Int, Bitmap>(24 * 1024 * 1024) {
+            override fun sizeOf(key: Int, value: Bitmap): Int = value.allocationByteCount
+        }
     }
     var bitmap by remember(file.absolutePath) { mutableStateOf<Bitmap?>(null) }
     var secondBitmap by remember(file.absolutePath) { mutableStateOf<Bitmap?>(null) }
@@ -254,16 +256,39 @@ fun MedVaultPdfViewerScreen(
     }
 
     DisposableEffect(file.absolutePath) {
+        var closed = false
         val job = scope.launch(Dispatchers.IO) {
             runCatching {
                 val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-                val renderer = PdfRenderer(pfd)
+                val renderer = try {
+                    PdfRenderer(pfd)
+                } catch (err: Exception) {
+                    runCatching { pfd.close() }
+                    throw err
+                }
                 pfd to renderer
             }.onSuccess { pair ->
+                if (closed) {
+                    synchronized(pair.second) {
+                        runCatching { pair.second.close() }
+                        runCatching { pair.first.close() }
+                    }
+                    return@onSuccess
+                }
+                val count = synchronized(pair.second) { pair.second.pageCount }
                 withContext(Dispatchers.Main) {
+                    if (closed) {
+                        scope.launch(Dispatchers.IO) {
+                            synchronized(pair.second) {
+                                runCatching { pair.second.close() }
+                                runCatching { pair.first.close() }
+                            }
+                        }
+                        return@withContext
+                    }
                     rendererHolder.value = pair
-                    pageCount = pair.second.pageCount
-                    currentPage = currentPage.coerceIn(0, (pair.second.pageCount - 1).coerceAtLeast(0))
+                    pageCount = count
+                    currentPage = currentPage.coerceIn(0, (count - 1).coerceAtLeast(0))
                     loading = false
                 }
             }.onFailure { err ->
@@ -274,21 +299,30 @@ fun MedVaultPdfViewerScreen(
             }
         }
         onDispose {
+            closed = true
             job.cancel()
             PdfReaderStore.saveLastPage(context, file, currentPage)
             pageCache.evictAll()
+            bitmap = null
+            secondBitmap = null
             val pair = rendererHolder.value
             rendererHolder.value = null
-            runCatching { pair?.second?.close() }
-            runCatching { pair?.first?.close() }
+            if (pair != null) {
+                scope.launch(Dispatchers.IO) {
+                    synchronized(pair.second) {
+                        runCatching { pair.second.close() }
+                        runCatching { pair.first.close() }
+                    }
+                }
+            }
         }
     }
 
     fun renderPageIntoCache(renderer: PdfRenderer, pageIndex: Int): Bitmap? {
-        if (pageIndex !in 0 until renderer.pageCount) return null
         pageCache.get(pageIndex)?.let { return it }
-        return runCatching {
+        return try {
             synchronized(renderer) {
+                if (pageIndex !in 0 until renderer.pageCount) return null
                 renderer.openPage(pageIndex).use { page ->
                     val targetWidth = if (effectiveTwoPage) 1080 else 1440
                     val targetHeight = (targetWidth.toFloat() * page.height / page.width.coerceAtLeast(1))
@@ -300,16 +334,22 @@ fun MedVaultPdfViewerScreen(
                     out
                 }
             }
-        }.getOrNull()
+        } catch (_: Exception) {
+            null
+        } catch (_: OutOfMemoryError) {
+            pageCache.evictAll()
+            null
+        }
     }
 
     LaunchedEffect(rendererHolder.value, currentPage, effectiveTwoPage) {
         val renderer = rendererHolder.value?.second ?: return@LaunchedEffect
-        if (currentPage !in 0 until renderer.pageCount) return@LaunchedEffect
+        val total = synchronized(renderer) { runCatching { renderer.pageCount }.getOrDefault(0) }
+        if (currentPage !in 0 until total) return@LaunchedEffect
         PdfReaderStore.saveLastPage(context, file, currentPage)
         // Serve instantaneously from LRU cache when available.
         pageCache.get(currentPage)?.let { bitmap = it }
-        if (effectiveTwoPage && currentPage + 1 < renderer.pageCount) {
+        if (effectiveTwoPage && currentPage + 1 < total) {
             pageCache.get(currentPage + 1)?.let { secondBitmap = it }
         } else {
             secondBitmap = null
@@ -693,7 +733,11 @@ fun EmbeddedPdfStudyPane(
     var currentPage by remember(file.absolutePath) {
         mutableIntStateOf(PdfReaderStore.lastPage(context, file).coerceAtLeast(0))
     }
-    val pageCache = remember(file.absolutePath) { object : LruCache<Int, Bitmap>(4) {} }
+    val pageCache = remember(file.absolutePath) {
+        object : LruCache<Int, Bitmap>(16 * 1024 * 1024) {
+            override fun sizeOf(key: Int, value: Bitmap): Int = value.allocationByteCount
+        }
+    }
     var bitmap by remember(file.absolutePath) { mutableStateOf<Bitmap?>(null) }
     var loading by remember(file.absolutePath) { mutableStateOf(true) }
     var darkTint by remember { mutableStateOf(PdfReaderStore.darkTint(context)) }
@@ -702,15 +746,39 @@ fun EmbeddedPdfStudyPane(
     val rendererHolder = remember(file.absolutePath) { mutableStateOf<Pair<ParcelFileDescriptor, PdfRenderer>?>(null) }
 
     DisposableEffect(file.absolutePath) {
+        var closed = false
         val job = scope.launch(Dispatchers.IO) {
             runCatching {
                 val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-                pfd to PdfRenderer(pfd)
+                val renderer = try {
+                    PdfRenderer(pfd)
+                } catch (err: Exception) {
+                    runCatching { pfd.close() }
+                    throw err
+                }
+                pfd to renderer
             }.onSuccess { pair ->
+                if (closed) {
+                    synchronized(pair.second) {
+                        runCatching { pair.second.close() }
+                        runCatching { pair.first.close() }
+                    }
+                    return@onSuccess
+                }
+                val count = synchronized(pair.second) { pair.second.pageCount }
                 withContext(Dispatchers.Main) {
+                    if (closed) {
+                        scope.launch(Dispatchers.IO) {
+                            synchronized(pair.second) {
+                                runCatching { pair.second.close() }
+                                runCatching { pair.first.close() }
+                            }
+                        }
+                        return@withContext
+                    }
                     rendererHolder.value = pair
-                    pageCount = pair.second.pageCount
-                    currentPage = currentPage.coerceIn(0, (pair.second.pageCount - 1).coerceAtLeast(0))
+                    pageCount = count
+                    currentPage = currentPage.coerceIn(0, (count - 1).coerceAtLeast(0))
                     loading = false
                 }
             }.onFailure {
@@ -718,23 +786,32 @@ fun EmbeddedPdfStudyPane(
             }
         }
         onDispose {
+            closed = true
             job.cancel()
             PdfReaderStore.saveLastPage(context, file, currentPage)
             pageCache.evictAll()
+            bitmap = null
             val pair = rendererHolder.value
             rendererHolder.value = null
-            runCatching { pair?.second?.close() }
-            runCatching { pair?.first?.close() }
+            if (pair != null) {
+                scope.launch(Dispatchers.IO) {
+                    synchronized(pair.second) {
+                        runCatching { pair.second.close() }
+                        runCatching { pair.first.close() }
+                    }
+                }
+            }
         }
     }
 
     LaunchedEffect(rendererHolder.value, currentPage) {
         val renderer = rendererHolder.value?.second ?: return@LaunchedEffect
-        if (currentPage !in 0 until renderer.pageCount) return@LaunchedEffect
+        val total = synchronized(renderer) { runCatching { renderer.pageCount }.getOrDefault(0) }
+        if (currentPage !in 0 until total) return@LaunchedEffect
         PdfReaderStore.saveLastPage(context, file, currentPage)
         pageCache.get(currentPage)?.let { bitmap = it }
         val rendered = withContext(Dispatchers.IO) {
-            pageCache.get(currentPage) ?: runCatching {
+            pageCache.get(currentPage) ?: try {
                 synchronized(renderer) {
                     renderer.openPage(currentPage).use { page ->
                         val targetWidth = 1280
@@ -747,7 +824,12 @@ fun EmbeddedPdfStudyPane(
                         out
                     }
                 }
-            }.getOrNull()
+            } catch (_: Exception) {
+                null
+            } catch (_: OutOfMemoryError) {
+                pageCache.evictAll()
+                null
+            }
         }
         if (rendered != null) bitmap = rendered
     }

@@ -11,12 +11,8 @@
     @androidx.room.* <methods>;
 }
 
-# Preserve Media3 ExoPlayer reflection/constructors
--keep class androidx.media3.** { *; }
+# Media3 and Play Services ship their own consumer ProGuard rules.
 -dontwarn androidx.media3.**
-
-# Preserve Google Play Services Auth
--keep class com.google.android.gms.** { *; }
 -dontwarn com.google.android.gms.**
 
 # Keep Kotlin coroutines & Compose runtime metadata

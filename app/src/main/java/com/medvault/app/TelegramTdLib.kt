@@ -19,13 +19,18 @@ import java.util.concurrent.atomic.AtomicLong
 object TelegramTdLib {
     private const val TAG = "MedVault-Core"
 
+    @Volatile private var nativeLoaded = false
+
     @Synchronized
     fun createClient(
         updateHandler: (TdApi.Object) -> Unit
     ): Client {
         // Load explicitly so a missing or incorrectly packaged ABI fails here
         // with a useful error instead of failing later during a native call.
-        System.loadLibrary("tdjni")
+        if (!nativeLoaded) {
+            System.loadLibrary("tdjni")
+            nativeLoaded = true
+        }
 
         return Client.create(
             { update -> updateHandler(update) },
@@ -40,6 +45,7 @@ object TelegramTdLib {
  * - Detects FLOOD_WAIT_X / HTTP 429 and enforces exponential backoff with UI countdown state.
  * - Enforces minimum global spacing between metadata requests so rapid taps never burst.
  * - Caps active video streaming priority to max 1 file and cancels stale priorities immediately.
+ * - Never cancels a file currently owned by an offline background download.
  * - Caps concurrent thumbnail downloads (max 2 in flight, priority 1) so scrolling never floods.
  * - Caps concurrent background lecture downloads to max 1 (priority 12 < stream priority 32).
  */
@@ -63,6 +69,7 @@ object TelegramTdLibGuard {
 
     private val activeStreamFileId = AtomicInteger(0)
     private val activePdfFileId = AtomicInteger(0)
+    private val activeDownloadFileIds = ConcurrentHashMap.newKeySet<Int>()
 
     // Strict single-file download queue for maximum stability and zero rate-limit bursts.
     val downloadConcurrencySemaphore = Semaphore(1, true)
@@ -78,6 +85,14 @@ object TelegramTdLibGuard {
         val fileId: Int,
         val onPathReady: (String) -> Unit
     )
+
+    fun registerActiveDownload(fileId: Int) {
+        if (fileId > 0) activeDownloadFileIds.add(fileId)
+    }
+
+    fun unregisterActiveDownload(fileId: Int) {
+        if (fileId > 0) activeDownloadFileIds.remove(fileId)
+    }
 
     /** Returns delay (ms) required before dispatching the next metadata request. */
     fun reserveMetadataDelayMs(): Long {
@@ -106,9 +121,16 @@ object TelegramTdLibGuard {
         val hit = consecutiveFloodHits.incrementAndGet().coerceAtMost(5)
         val waitSeconds = (baseSeconds * (1L shl (hit - 1))).coerceIn(baseSeconds, 300L)
         val deadline = System.currentTimeMillis() + waitSeconds * 1000L
-        val current = mutableFloodWaitUntilMs.value
-        if (deadline > current) {
-            mutableFloodWaitUntilMs.value = deadline
+        var updated = false
+        while (true) {
+            val current = mutableFloodWaitUntilMs.value
+            if (deadline <= current) break
+            if (mutableFloodWaitUntilMs.compareAndSet(current, deadline)) {
+                updated = true
+                break
+            }
+        }
+        if (updated) {
             Log.w(TAG, "Rate limit detected: pausing for ${waitSeconds}s (code=${error.code})")
         }
         return waitSeconds
@@ -131,7 +153,7 @@ object TelegramTdLibGuard {
     fun activateStream(auth: TelegramAuthManager, fileId: Int) {
         if (fileId <= 0) return
         val previous = activeStreamFileId.getAndSet(fileId)
-        if (previous > 0 && previous != fileId) {
+        if (previous > 0 && previous != fileId && previous !in activeDownloadFileIds) {
             runCatching {
                 auth.sendRequest(TdApi.CancelDownloadFile(previous, false)) { }
             }
@@ -140,7 +162,7 @@ object TelegramTdLibGuard {
 
     fun releaseStream(auth: TelegramAuthManager, fileId: Int) {
         if (fileId <= 0) return
-        if (activeStreamFileId.compareAndSet(fileId, 0)) {
+        if (activeStreamFileId.compareAndSet(fileId, 0) && fileId !in activeDownloadFileIds) {
             runCatching {
                 auth.sendRequest(TdApi.CancelDownloadFile(fileId, false)) { }
             }
@@ -151,7 +173,7 @@ object TelegramTdLibGuard {
     fun activatePdf(auth: TelegramAuthManager, fileId: Int) {
         if (fileId <= 0) return
         val previous = activePdfFileId.getAndSet(fileId)
-        if (previous > 0 && previous != fileId) {
+        if (previous > 0 && previous != fileId && previous !in activeDownloadFileIds && previous != activeStreamFileId.get()) {
             runCatching {
                 auth.sendRequest(TdApi.CancelDownloadFile(previous, false)) { }
             }

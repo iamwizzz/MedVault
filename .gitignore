@@ -1,0 +1,7 @@
+
+# Build outputs & unpacked TDLib
+build/
+app/build/
+.gradle/
+local.properties
+*.p12

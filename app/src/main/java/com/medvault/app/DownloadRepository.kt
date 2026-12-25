@@ -1,6 +1,7 @@
 package com.medvault.app
 
 import android.content.Context
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
@@ -171,8 +172,13 @@ class DownloadRepository(context: Context) {
 
     private fun enqueueTelegramData(stableId: String, json: JSONObject, policy: ExistingWorkPolicy): UUID {
         val uniqueKey = "telegram_" + json.getLong("chatId") + "_" + json.getLong("messageId")
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
         val request = OneTimeWorkRequestBuilder<TelegramDownloadWorker>()
             .setInputData(telegramData(json))
+            .setConstraints(constraints)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30L, java.util.concurrent.TimeUnit.SECONDS)
             .addTag(DOWNLOAD_TAG)
             .addTag(SOURCE_TAG_PREFIX + "telegram")
             .addTag("medvault_telegram_id_" + stableId)

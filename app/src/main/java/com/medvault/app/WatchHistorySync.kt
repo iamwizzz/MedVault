@@ -39,10 +39,11 @@ class WatchHistorySync(
 
     fun loadLocal(): MutableMap<String, WatchRecord> {
         if (!historyFile.exists()) return mutableMapOf()
-
-        val json = JSONObject(historyFile.readText())
-        val records = json.optJSONArray("records") ?: JSONArray()
-        return parseRecords(records)
+        return runCatching {
+            val json = JSONObject(historyFile.readText())
+            val records = json.optJSONArray("records") ?: JSONArray()
+            parseRecords(records)
+        }.getOrElse { mutableMapOf() }
     }
 
     fun saveLocal(records: Map<String, WatchRecord>) {

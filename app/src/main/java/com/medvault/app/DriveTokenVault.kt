@@ -95,7 +95,7 @@ object DriveTokenVault {
     @Synchronized
     fun clear(context: Context, accountId: String) {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().remove(tokenKey(accountId)).apply()
+            .edit().remove(tokenKey(accountId)).remove(LEGACY_TOKEN_KEY).apply()
     }
 
     fun saveAccount(context: Context, account: DriveAccount) {
@@ -135,7 +135,11 @@ object DriveTokenVault {
         val list = accounts(context).filterNot { it.id.equals(accountId, true) }
         val array = JSONArray()
         list.forEach { array.put(JSONObject().put("id", it.id).put("email", it.email).put("displayName", it.displayName)) }
-        prefs.edit().putString(ACCOUNT_LIST_KEY, array.toString()).remove(tokenKey(accountId)).apply()
+        prefs.edit()
+            .putString(ACCOUNT_LIST_KEY, array.toString())
+            .remove(tokenKey(accountId))
+            .remove(LEGACY_TOKEN_KEY)
+            .apply()
         if (getActiveAccountId(context).equals(accountId, true)) {
             prefs.edit().putString(ACTIVE_ACCOUNT_KEY, list.firstOrNull()?.id).apply()
         }

@@ -181,19 +181,22 @@ internal fun TelegramLectureWorkspace(
     LaunchedEffect(lecture.chatId, lecture.topicId) {
         loading = true
         error = null
-        val auth = TelegramAuthManager.getInstance(context) {}
+        val auth = TelegramAuthManager.getInstance(context)
         auth.start()
         val repo = TelegramLibraryRepository(context, auth)
         val topic = TelegramForumTopic(lecture.chatId, lecture.topicId, lecture.subjectName.ifBlank { lecture.title }, lecture.topicId == 0, false)
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
         repo.loadAllTopicMessages(topic) { result ->
-            result.onSuccess { messages ->
-                playlist = repo.extractLectures(topic, messages).sortedWith(
-                    compareBy<TelegramLecture> { lectureNumber(it.title) ?: Int.MAX_VALUE }.thenBy { it.messageId }
-                )
-                loading = false
-            }.onFailure {
-                error = it.message ?: "Could not load this subject playlist."
-                loading = false
+            mainHandler.post {
+                result.onSuccess { messages ->
+                    playlist = repo.extractLectures(topic, messages).sortedWith(
+                        compareBy<TelegramLecture> { lectureNumber(it.title) ?: Int.MAX_VALUE }.thenBy { it.messageId }
+                    )
+                    loading = false
+                }.onFailure {
+                    error = it.message ?: "Could not load this subject playlist."
+                    loading = false
+                }
             }
         }
     }
@@ -768,7 +771,7 @@ internal fun TelegramLectureWorkspace(
                                 var thumbnailPath by remember(item.thumbnailFileId) { mutableStateOf<String?>(null) }
                                 LaunchedEffect(item.thumbnailFileId) {
                                     val thumbId = item.thumbnailFileId ?: return@LaunchedEffect
-                                    val auth = TelegramAuthManager.getInstance(context) {}
+                                    val auth = TelegramAuthManager.getInstance(context)
                                     TelegramTdLibGuard.requestThumbnail(auth, thumbId) { path ->
                                         thumbnailPath = path
                                     }

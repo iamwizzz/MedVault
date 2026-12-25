@@ -113,10 +113,10 @@ fun MedVaultBookmarksScreen(
     }
 
     LaunchedEffect(Unit) {
-        val manager = TelegramAuthManager.getInstance(context) { authState = it }
+        val manager = TelegramAuthManager.getInstance(context)
         auth = manager
-        authState = manager.currentState
         manager.start()
+        manager.state.collect { authState = it }
     }
     BackHandler { onBack() }
 

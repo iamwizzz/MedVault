@@ -243,6 +243,9 @@ object TelegramPdfStore {
                     target.parentFile?.mkdirs()
                     source.inputStream().use { input -> FileOutputStream(target).use { output -> input.copyTo(output) } }
                     if (target.length() == 0L) throw IllegalStateException("Downloaded PDF is empty.")
+                    if (source.canonicalPath != target.canonicalPath && target.length() == source.length()) {
+                        runCatching { auth.sendRequest(TdApi.DeleteFile(document.fileId)) { } }
+                    }
                     saveTitle(context, target, document.title)
                     finish(Result.success(target))
                 } catch (error: Exception) {
@@ -324,10 +327,10 @@ fun TelegramStudySourcesSettingsScreen(onBack: () -> Unit, onConnectAccount: () 
         else -> "Notes · Shared source"
     }
     LaunchedEffect(Unit) {
-        val auth = TelegramAuthManager.getInstance(context) { authState = it }
-        authState = auth.currentState
+        val auth = TelegramAuthManager.getInstance(context)
         auth.start()
         repo = TelegramLibraryRepository(context, auth)
+        auth.state.collect { authState = it }
     }
     Column(Modifier.fillMaxSize().ambientObsidianCanvas().windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout)).padding(horizontal = 16.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -475,11 +478,11 @@ fun TelegramDocumentLibraryScreen(
 
 
     LaunchedEffect(Unit) {
-        val manager = TelegramAuthManager.getInstance(context) { authState = it }
+        val manager = TelegramAuthManager.getInstance(context)
         auth = manager
-        authState = manager.currentState
         manager.start()
         repo = TelegramLibraryRepository(context, manager)
+        manager.state.collect { authState = it }
     }
 
     LaunchedEffect(repo, sourceEdition) {

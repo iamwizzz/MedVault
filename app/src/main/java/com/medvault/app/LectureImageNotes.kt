@@ -427,9 +427,9 @@ fun LectureImageNotesGalleryScreen(
             val subjectNotes = bySubject[selectedSubject].orEmpty()
             val byLecture = subjectNotes.groupBy { it.lectureStableId }
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(bottom = 84.dp)) {
-                byLecture.forEach { (_, lectureNotes) ->
+                byLecture.forEach { (lectureKey, lectureNotes) ->
                     val title = lectureNotes.firstOrNull()?.lectureTitle ?: "Lecture"
-                    item(key = "hdr_$title") {
+                    item(key = "hdr_$lectureKey") {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

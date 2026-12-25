@@ -45,6 +45,10 @@ import android.view.Gravity
 import android.view.WindowManager
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -231,7 +235,7 @@ fun MedVaultHomeScreen(
         val parts = recordId.split(":")
         val chatId = parts.getOrNull(0)?.toLongOrNull() ?: return@LaunchedEffect
         val messageId = parts.getOrNull(2)?.toLongOrNull() ?: return@LaunchedEffect
-        val auth = TelegramAuthManager.getInstance(homeContext) { }
+        val auth = TelegramAuthManager.getInstance(homeContext)
         auth.start()
         auth.sendRequest(TdApi.GetMessage(chatId, messageId)) getMessageResult@{ result ->
             val message = result as? TdApi.Message ?: return@getMessageResult
@@ -995,12 +999,9 @@ fun MedVaultBottomBar(
                         Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
-                                haptics(MedVaultHaptics.Kind.SELECTION)
-                                actions[index]()
+                            .semantics(mergeDescendants = true) {
+                                role = Role.Tab
+                                selected = active
                             },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center

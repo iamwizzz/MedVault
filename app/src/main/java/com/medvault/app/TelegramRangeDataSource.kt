@@ -26,10 +26,23 @@ class TelegramRangeDataSource(
     companion object {
         private const val ALIGN = 1024L
         private const val WINDOW = 2L * 1024L * 1024L
-        private val locks = java.util.concurrent.ConcurrentHashMap<Int, Any>()
+        private class RefLock { var refs: Int = 0 }
+        private val locks = mutableMapOf<Int, RefLock>()
+
+        private fun acquireLock(id: Int): RefLock = synchronized(locks) {
+            val lock = locks.getOrPut(id) { RefLock() }
+            lock.refs++
+            lock
+        }
+
+        private fun releaseLock(id: Int) = synchronized(locks) {
+            val lock = locks[id] ?: return
+            lock.refs--
+            if (lock.refs <= 0) locks.remove(id)
+        }
     }
 
-    private val fileLock = locks.computeIfAbsent(fileId) { Any() }
+    private var fileLock: RefLock? = null
     private var uri: Uri? = null
     private var fileSize = initialFileSize.coerceAtLeast(0L)
     private var position = 0L
@@ -51,8 +64,9 @@ class TelegramRangeDataSource(
         if (position < 0L || (fileSize > 0L && position > fileSize)) throw IOException("Invalid seek position.")
         bytes = ByteArray(0)
         bytesOffset = 0
+        if (fileLock == null) fileLock = acquireLock(fileId)
         opened = true
-        // Immediately cancel any stale previous video stream priority.
+        // Immediately cancel any stale previous video stream priority (never cancels active downloads).
         TelegramTdLibGuard.activateStream(auth, fileId)
         transferInitializing(dataSpec)
         transferStarted(dataSpec)
@@ -88,6 +102,10 @@ class TelegramRangeDataSource(
         try { file?.close() } catch (_: IOException) { }
         file = null
         path = null
+        if (fileLock != null) {
+            fileLock = null
+            releaseLock(fileId)
+        }
     }
 
     private fun fill() {
@@ -100,22 +118,35 @@ class TelegramRangeDataSource(
             if (available <= 0L) { remaining = 0L; return }
             limit = minOf(limit, available)
         }
-        val result = synchronized(fileLock) { downloadRange(start, limit) }
+        val lock = fileLock ?: acquireLock(fileId).also { fileLock = it }
+        val result = synchronized(lock) { downloadRange(start, limit) }
         if (result.size > 0L) {
             fileSize = result.size
             if (remaining != C.LENGTH_UNSET.toLong()) remaining = minOf(remaining, (fileSize - position).coerceAtLeast(0L))
             if (remaining == 0L) return
         }
-        val localPath = result.local?.path?.takeIf { it.isNotBlank() }
+        val local = result.local ?: throw IOException("Media cache state is unavailable.")
+        val localPath = local.path?.takeIf { it.isNotBlank() }
             ?: throw IOException("Media cache path is unavailable.")
         val diskFile = File(localPath)
         if (!diskFile.isFile || diskFile.length() <= start) throw IOException("Requested video segment is not ready yet.")
+        // Verify TDLib actually holds bytes past the requested start when not yet fully downloaded.
+        if (!local.isDownloadingCompleted && local.downloadedSize <= 0L) {
+            throw IOException("Requested video segment has not finished downloading.")
+        }
         if (path != localPath || file == null) {
             try { file?.close() } catch (_: IOException) { }
             file = RandomAccessFile(diskFile, "r")
             path = localPath
         }
-        val readLength = minOf(limit, diskFile.length() - start).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val knownEnd = if (local.isDownloadingCompleted) {
+            diskFile.length()
+        } else if (start == 0L && local.downloadedPrefixSize > 0L) {
+            minOf(diskFile.length(), local.downloadedPrefixSize)
+        } else {
+            diskFile.length()
+        }
+        val readLength = minOf(limit, knownEnd - start).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         if (readLength <= 0) throw IOException("Empty media segment received.")
         val chunk = ByteArray(readLength)
         val handle = file ?: throw IOException("Unable to open local media cache.")
@@ -137,14 +168,19 @@ class TelegramRangeDataSource(
             val waitSeconds = TelegramTdLibGuard.remainingWaitSeconds()
             throw IOException("Stream is cooling down. Try again in ${waitSeconds}s.")
         }
-        TelegramTdLibGuard.activateStream(auth, fileId)
         val latch = CountDownLatch(1)
         val response = AtomicReference<TdApi.Object?>()
         auth.sendRequest(TdApi.DownloadFile(fileId, TelegramTdLibGuard.PRIORITY_STREAM, offset, limit, true)) {
             response.set(it)
             latch.countDown()
         }
-        if (!latch.await(120, TimeUnit.SECONDS)) throw IOException("Timed out waiting for video data.")
+        val completed = try {
+            latch.await(120, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw IOException("Stream request cancelled.")
+        }
+        if (!completed) throw IOException("Timed out waiting for video data.")
         return when (val result = response.get()) {
             is TdApi.File -> {
                 TelegramTdLibGuard.recordSuccess()

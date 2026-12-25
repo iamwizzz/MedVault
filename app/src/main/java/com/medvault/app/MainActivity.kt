@@ -134,6 +134,8 @@ import java.net.URL
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import androidx.lifecycle.lifecycleScope
+import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.flow.collect
 import java.util.concurrent.Executors
 
@@ -565,55 +567,59 @@ class MainActivity : ComponentActivity() {
                                     Toast.LENGTH_LONG
                                 ).show()
                             } else {
-                                lateinit var manager: TelegramAuthManager
+                                val manager = TelegramAuthManager.getInstance(this@MainActivity)
                                 val requestStarted = java.util.concurrent.atomic.AtomicBoolean(false)
-
-                                manager = TelegramAuthManager.getInstance(this@MainActivity) { state ->
-                                    when (state) {
-                                        is TelegramAuthManager.State.Ready -> {
-                                            if (requestStarted.compareAndSet(false, true)) {
-                                                manager.sendRequest(TdApi.GetMessage(chatId, messageId)) { result ->
-                                                    when (result) {
-                                                        is TdApi.Message -> {
-                                                            val lecture = TelegramLecture.fromMessage(chatId, topicId, result)
-                                                            runOnUiThread {
-                                                                if (lecture != null) {
-                                                                    startTelegramVideo(lecture)
-                                                                } else {
+                                lifecycleScope.launch {
+                                    manager.state.collect { state ->
+                                        when (state) {
+                                            is TelegramAuthManager.State.Ready -> {
+                                                if (requestStarted.compareAndSet(false, true)) {
+                                                    manager.sendRequest(TdApi.GetMessage(chatId, messageId)) { result ->
+                                                        when (result) {
+                                                            is TdApi.Message -> {
+                                                                val lecture = TelegramLecture.fromMessage(chatId, topicId, result)
+                                                                runOnUiThread {
+                                                                    if (lecture != null) {
+                                                                        startTelegramVideo(lecture)
+                                                                    } else {
+                                                                        Toast.makeText(
+                                                                            this@MainActivity,
+                                                                            "This saved lecture is no longer available.",
+                                                                            Toast.LENGTH_LONG
+                                                                        ).show()
+                                                                    }
+                                                                }
+                                                            }
+                                                            is TdApi.Error -> {
+                                                                TelegramTdLibGuard.recordErrorIfFloodWait(result)
+                                                                runOnUiThread {
                                                                     Toast.makeText(
                                                                         this@MainActivity,
-                                                                        "This saved lecture is no longer available.",
+                                                                        "Could not reopen lecture: ${result.message}",
                                                                         Toast.LENGTH_LONG
                                                                     ).show()
                                                                 }
                                                             }
-                                                        }
-                                                        is TdApi.Error -> runOnUiThread {
-                                                            Toast.makeText(
-                                                                this@MainActivity,
-                                                                "Could not reopen lecture: ${result.message}",
-                                                                Toast.LENGTH_LONG
-                                                            ).show()
-                                                        }
-                                                        else -> runOnUiThread {
-                                                            Toast.makeText(
-                                                                this@MainActivity,
-                                                                "Could not reopen this lecture.",
-                                                                Toast.LENGTH_LONG
-                                                            ).show()
+                                                            else -> runOnUiThread {
+                                                                Toast.makeText(
+                                                                    this@MainActivity,
+                                                                    "Could not reopen this lecture.",
+                                                                    Toast.LENGTH_LONG
+                                                                ).show()
+                                                            }
                                                         }
                                                     }
                                                 }
                                             }
+                                            is TelegramAuthManager.State.Failed -> {
+                                                Toast.makeText(
+                                                    this@MainActivity,
+                                                    "Library service is unavailable: ${state.message}",
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                            }
+                                            else -> Unit
                                         }
-                                        is TelegramAuthManager.State.Failed -> runOnUiThread {
-                                            Toast.makeText(
-                                                this@MainActivity,
-                                                "Library service is unavailable: ${state.message}",
-                                                Toast.LENGTH_LONG
-                                            ).show()
-                                        }
-                                        else -> Unit
                                     }
                                 }
                                 manager.start()
@@ -921,6 +927,15 @@ class MainActivity : ComponentActivity() {
         if (existing != null && File(existing.localPath).isFile) {
             Toast.makeText(this, "Already available offline.", Toast.LENGTH_SHORT).show()
             return
+        }
+        if (
+            Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         try {
             downloadRepository.enqueueTelegram(lecture)
@@ -1887,36 +1902,40 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, "This lecture's saved reference is invalid.", Toast.LENGTH_LONG).show()
             return
         }
-        lateinit var manager: TelegramAuthManager
+        val manager = TelegramAuthManager.getInstance(this)
         val requestStarted = java.util.concurrent.atomic.AtomicBoolean(false)
-        manager = TelegramAuthManager.getInstance(this) { state ->
-            when (state) {
-                is TelegramAuthManager.State.Ready -> {
-                    if (requestStarted.compareAndSet(false, true)) {
-                        manager.sendRequest(TdApi.GetMessage(chatId, messageId)) { result ->
-                            when (result) {
-                                is TdApi.Message -> {
-                                    val lecture = TelegramLecture.fromMessage(chatId, topicId, result)
-                                    runOnUiThread {
-                                        if (lecture != null) startTelegramVideo(lecture)
-                                        else Toast.makeText(this, "The saved message is no longer a playable lecture.", Toast.LENGTH_LONG).show()
+        lifecycleScope.launch {
+            manager.state.collect { state ->
+                when (state) {
+                    is TelegramAuthManager.State.Ready -> {
+                        if (requestStarted.compareAndSet(false, true)) {
+                            manager.sendRequest(TdApi.GetMessage(chatId, messageId)) { result ->
+                                when (result) {
+                                    is TdApi.Message -> {
+                                        val lecture = TelegramLecture.fromMessage(chatId, topicId, result)
+                                        runOnUiThread {
+                                            if (lecture != null) startTelegramVideo(lecture)
+                                            else Toast.makeText(this@MainActivity, "The saved message is no longer a playable lecture.", Toast.LENGTH_LONG).show()
+                                        }
                                     }
-                                }
-                                is TdApi.Error -> runOnUiThread {
-                                    TelegramTdLibGuard.recordErrorIfFloodWait(result)
-                                    Toast.makeText(this, "Could not reopen lecture: ${result.message}", Toast.LENGTH_LONG).show()
-                                }
-                                else -> runOnUiThread {
-                                    Toast.makeText(this, "Could not reopen this lecture.", Toast.LENGTH_LONG).show()
+                                    is TdApi.Error -> {
+                                        TelegramTdLibGuard.recordErrorIfFloodWait(result)
+                                        runOnUiThread {
+                                            Toast.makeText(this@MainActivity, "Could not reopen lecture: ${result.message}", Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                    else -> runOnUiThread {
+                                        Toast.makeText(this@MainActivity, "Could not reopen this lecture.", Toast.LENGTH_LONG).show()
+                                    }
                                 }
                             }
                         }
                     }
+                    is TelegramAuthManager.State.Failed -> {
+                        Toast.makeText(this@MainActivity, "Library service is unavailable: ${state.message}", Toast.LENGTH_LONG).show()
+                    }
+                    else -> Unit
                 }
-                is TelegramAuthManager.State.Failed -> runOnUiThread {
-                    Toast.makeText(this, "Library service is unavailable: ${state.message}", Toast.LENGTH_LONG).show()
-                }
-                else -> Unit
             }
         }
         manager.start()
@@ -1924,7 +1943,7 @@ class MainActivity : ComponentActivity() {
 
     private fun startTelegramVideo(lecture: TelegramLecture) {
         saveCurrentProgress()
-        val auth = TelegramAuthManager.getInstance(this) { }
+        val auth = TelegramAuthManager.getInstance(this)
         selectedTelegramLecture?.fileId?.let { prevId ->
             if (prevId != lecture.fileId) TelegramTdLibGuard.releaseStream(auth, prevId)
         }
@@ -1936,7 +1955,7 @@ class MainActivity : ComponentActivity() {
             .getLong(lecture.stableId, 0L)
         val savedSpeed = getSharedPreferences("medvault_app_settings", MODE_PRIVATE)
             .getFloat("playback_speed", 1f)
-            .coerceIn(0.5f, 2f)
+            .coerceIn(0.5f, 3f)
         val offlineCopy = (DownloadStore.find(this, lecture.stableId, "telegram")
             ?: DownloadStore.find(this, lecture.stableId, "local"))
             ?.localPath?.let(::File)?.takeIf { it.isFile }
@@ -1975,6 +1994,9 @@ class MainActivity : ComponentActivity() {
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (!isPlaying) saveCurrentProgress()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode) {
+                    runCatching { setPictureInPictureParams(buildPipParams(isPlaying)) }
+                }
             }
 
             override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) {
@@ -2005,7 +2027,7 @@ class MainActivity : ComponentActivity() {
         saveCurrentProgress()
         val prevFileId = selectedTelegramLecture?.fileId
         if (prevFileId != null && prevFileId > 0) {
-            val auth = TelegramAuthManager.getInstance(this) { }
+            val auth = TelegramAuthManager.getInstance(this)
             TelegramTdLibGuard.releaseStream(auth, prevFileId)
         }
 
@@ -2247,7 +2269,7 @@ private fun MedVaultRoot(
     val notesLibraryState = remember { TelegramDocumentLibraryState() }
     val rapidRevisionState = remember { TelegramLibraryScreenState() }
     val mainTabs = setOf("home", "videos", "qbank", "offline", "settings")
-    BackHandler(enabled = screen !in setOf("home", "videos") && !pipMode) {
+    BackHandler(enabled = screen != "home" && !pipMode) {
         when (screen) {
             "player" -> onPlayerBack()
             "pdf_viewer" -> onClosePdf()
@@ -2540,7 +2562,7 @@ private fun MiniPlayerOverlay(file: DriveItem, lecture: TelegramLecture?, player
     LaunchedEffect(lecture?.stableId) {
         val activeLecture = lecture ?: return@LaunchedEffect
         val thumbnailId = activeLecture.thumbnailFileId ?: return@LaunchedEffect
-        val manager = TelegramAuthManager.getInstance(miniContext) { }
+        val manager = TelegramAuthManager.getInstance(miniContext)
         TelegramTdLibGuard.requestThumbnail(manager, thumbnailId) { path ->
             thumbnailPath = path
         }
@@ -2682,22 +2704,22 @@ private fun GoogleSettingsScreen(
 @Composable
 private fun TelegramSettingsScreen(onBack: () -> Unit, onConnect: () -> Unit, onManageGroups: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val repo = remember { TelegramLibraryRepository(context, TelegramAuthManager.getInstance(context) {}) }
+    val repo = remember { TelegramLibraryRepository(context, TelegramAuthManager.getInstance(context)) }
     val marrow = repo.selectedTitle(MedVaultEdition.M)
     val prep = repo.selectedTitle(MedVaultEdition.P)
     val universal = repo.selectedTitle(MedVaultEdition.U)
     Column(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF0B1428), Color(0xFF080B12), Color(0xFF100B1B)))).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back") }
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
             Text("Content account", fontSize = 24.sp, fontWeight = FontWeight.Bold)
         }
         Text("Account and configured content sources", color = AppMuted)
         Text("Edition M", fontWeight = FontWeight.SemiBold)
         Text(marrow ?: "Not configured", color = AppMuted)
-        Divider(color = AppMuted.copy(alpha = 0.25f))
+        HorizontalDivider(color = AppMuted.copy(alpha = 0.25f))
         Text("Edition P", fontWeight = FontWeight.SemiBold)
         Text(prep ?: "Not configured", color = AppMuted)
-        Divider(color = AppMuted.copy(alpha = 0.25f))
+        HorizontalDivider(color = AppMuted.copy(alpha = 0.25f))
         Text("Edition U", fontWeight = FontWeight.SemiBold)
         Text(universal ?: "Not configured", color = AppMuted)
         Button(onClick = onConnect, modifier = Modifier.fillMaxWidth()) { Text("Connect / manage account") }
@@ -2709,46 +2731,54 @@ private fun TelegramSettingsScreen(onBack: () -> Unit, onConnect: () -> Unit, on
 @Composable
 private fun TelegramLoginScreen(onBack: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    var authState by remember { mutableStateOf<TelegramAuthManager.State>(TelegramAuthManager.State.Starting) }
+    val manager = remember { TelegramAuthManager.getInstance(context) }
+    val authState by manager.state.collectAsState()
+    val authError by manager.authError.collectAsState()
     var phone by remember { mutableStateOf("+91") }
     var code by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var manager by remember { mutableStateOf<TelegramAuthManager?>(null) }
     var busy by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        val auth = TelegramAuthManager.getInstance(context) { state ->
-            authState = state
-            busy = false
-        }
-        manager = auth
-        authState = auth.currentState
-        auth.start()
+    LaunchedEffect(manager) {
+        manager.start()
+    }
+    LaunchedEffect(authState, authError) {
+        busy = false
     }
     BackHandler { onBack() }
 
     Column(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF0B1428), Color(0xFF080B12), Color(0xFF100B1B)))).windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout)).padding(22.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = Color.White) }
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White) }
             Text("Connect account", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold)
         }
         Text("Sign in to your content account. Authentication is handled locally on this device.", color = Color.White.copy(alpha = 0.62f), fontSize = 13.sp)
+        if (!authError.isNullOrBlank()) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF3A1618))) {
+                Text(
+                    authError.orEmpty(),
+                    color = Color(0xFFFF8A80),
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
         when (val state = authState) {
             TelegramAuthManager.State.Starting -> {
                 CircularProgressIndicator()
                 Text("Starting secure content service…", color = AppMuted)
             }
             TelegramAuthManager.State.WaitingForPhone -> {
-                OutlinedTextField(value = phone, onValueChange = { phone = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Phone number with country code") }, placeholder = { Text("+919876543210") }, singleLine = true)
-                Button(onClick = { busy = true; manager?.submitPhoneNumber(phone) }, enabled = !busy && phone.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0A84FF), contentColor = Color.White)) { Text(if (busy) "Sending…" else "Send login code", color = Color.White) }
+                OutlinedTextField(value = phone, onValueChange = { phone = it; manager.clearError() }, modifier = Modifier.fillMaxWidth(), label = { Text("Phone number with country code") }, placeholder = { Text("+919876543210") }, singleLine = true)
+                Button(onClick = { busy = true; manager.submitPhoneNumber(phone) }, enabled = !busy && phone.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0A84FF), contentColor = Color.White)) { Text(if (busy) "Sending…" else "Send login code", color = Color.White) }
             }
             TelegramAuthManager.State.WaitingForCode -> {
-                OutlinedTextField(value = code, onValueChange = { code = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Login code") }, singleLine = true)
-                Button(onClick = { busy = true; manager?.submitCode(code) }, enabled = !busy && code.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0A84FF), contentColor = Color.White)) { Text(if (busy) "Verifying…" else "Verify code", color = Color.White) }
+                OutlinedTextField(value = code, onValueChange = { code = it; manager.clearError() }, modifier = Modifier.fillMaxWidth(), label = { Text("Login code") }, singleLine = true)
+                Button(onClick = { busy = true; manager.submitCode(code) }, enabled = !busy && code.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0A84FF), contentColor = Color.White)) { Text(if (busy) "Verifying…" else "Verify code", color = Color.White) }
             }
             TelegramAuthManager.State.WaitingForPassword -> {
-                OutlinedTextField(value = password, onValueChange = { password = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Two-step verification password") }, singleLine = true)
-                Button(onClick = { busy = true; manager?.submitPassword(password) }, enabled = !busy && password.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0A84FF), contentColor = Color.White)) { Text(if (busy) "Verifying…" else "Verify password", color = Color.White) }
+                OutlinedTextField(value = password, onValueChange = { password = it; manager.clearError() }, modifier = Modifier.fillMaxWidth(), label = { Text("Two-step verification password") }, singleLine = true)
+                Button(onClick = { busy = true; manager.submitPassword(password) }, enabled = !busy && password.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0A84FF), contentColor = Color.White)) { Text(if (busy) "Verifying…" else "Verify password", color = Color.White) }
             }
             is TelegramAuthManager.State.Ready -> {
                 Card(colors = CardDefaults.cardColors(containerColor = AppPanel)) {
@@ -2759,14 +2789,21 @@ private fun TelegramLoginScreen(onBack: () -> Unit) {
                         Text("Your session is stored locally on this device.", color = AppMuted)
                     }
                 }
+                OutlinedButton(
+                    onClick = { busy = true; manager.logout() },
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Sign out", color = Color(0xFFFF8A80))
+                }
             }
             is TelegramAuthManager.State.Failed -> {
                 Text(state.message, color = Color(0xFFFF8A80))
-                Button(onClick = { authState = TelegramAuthManager.State.Starting; manager?.start() }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0A84FF), contentColor = Color.White)) { Text("Retry", color = Color.White) }
+                Button(onClick = { manager.close(); manager.start() }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0A84FF), contentColor = Color.White)) { Text("Retry", color = Color.White) }
             }
             TelegramAuthManager.State.Closed -> {
                 Text("Content service closed.", color = AppMuted)
-                Button(onClick = { manager?.start() }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0A84FF), contentColor = Color.White)) { Text("Reconnect", color = Color.White) }
+                Button(onClick = { manager.start() }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0A84FF), contentColor = Color.White)) { Text("Reconnect", color = Color.White) }
             }
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -2974,10 +3011,10 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
 
 
     LaunchedEffect(Unit) {
-        val auth = TelegramAuthManager.getInstance(context) { authState = it }
-        authState = auth.currentState
+        val auth = TelegramAuthManager.getInstance(context)
         auth.start()
         if (repo == null) repo = TelegramLibraryRepository(context, auth)
+        auth.state.collect { authState = it }
     }
     LaunchedEffect(repo) {
         repo?.let {
@@ -3705,7 +3742,7 @@ private fun TelegramLibraryScreen(onBack: () -> Unit, onConnect: () -> Unit, onP
                     var thumbnailPath by remember(lecture.thumbnailFileId) { mutableStateOf<String?>(null) }
                     LaunchedEffect(lecture.thumbnailFileId) {
                         val thumbnailId = lecture.thumbnailFileId ?: return@LaunchedEffect
-                        val auth = TelegramAuthManager.getInstance(context) { }
+                        val auth = TelegramAuthManager.getInstance(context)
                         TelegramTdLibGuard.requestThumbnail(auth, thumbnailId) { localPath ->
                             thumbnailPath = localPath
                         }

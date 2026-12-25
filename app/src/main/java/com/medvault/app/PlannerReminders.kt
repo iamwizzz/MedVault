@@ -44,12 +44,16 @@ object PlannerReminderScheduler {
                 enqueue(app, "session:${session.id}", session.title, "Your study session starts in 15 minutes", session.startAt - TimeUnit.MINUTES.toMillis(15), now)
             }
         }
-        if (PlannerReminderSettings.enabled(app, PlannerReminderSettings.TASK)) {
+        val taskDueEnabled = PlannerReminderSettings.enabled(app, PlannerReminderSettings.TASK)
+        val taskAdvanceEnabled = PlannerReminderSettings.enabled(app, PlannerReminderSettings.TASK_ADVANCE, false)
+        if (taskDueEnabled || taskAdvanceEnabled) {
             tasks.filter { it.status != "COMPLETED" && it.dueDate.isNotBlank() }.forEach { task ->
                 val date = runCatching { LocalDate.parse(task.dueDate) }.getOrNull() ?: return@forEach
-                val dueAt = date.atTime(9, 0).atZone(zone).toInstant().toEpochMilli()
-                enqueue(app, "task:${task.id}:due", task.title, "This task is due today", dueAt, now)
-                if (PlannerReminderSettings.enabled(app, PlannerReminderSettings.TASK_ADVANCE, false)) {
+                if (taskDueEnabled) {
+                    val dueAt = date.atTime(9, 0).atZone(zone).toInstant().toEpochMilli()
+                    enqueue(app, "task:${task.id}:due", task.title, "This task is due today", dueAt, now)
+                }
+                if (taskAdvanceEnabled) {
                     enqueue(app, "task:${task.id}:advance", task.title, "This task is due tomorrow", date.minusDays(1).atTime(9, 0).atZone(zone).toInstant().toEpochMilli(), now)
                 }
             }
@@ -84,6 +88,7 @@ class PlannerReminderWorker(context: Context, params: WorkerParameters) : Worker
         val message = inputData.getString("message") ?: "You have a planned study activity"
         val key = inputData.getString("key") ?: id.toString()
         val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (!manager.areNotificationsEnabled()) return Result.success()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "Study Planner reminders", NotificationManager.IMPORTANCE_DEFAULT).apply { description = "Reminders for study sessions, tasks and exams" })
         }

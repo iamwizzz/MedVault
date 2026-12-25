@@ -182,7 +182,7 @@ class TelegramLibraryRepository(context: Context, private val auth: TelegramAuth
                             .put("subjectName", lec.subjectName)
                     )
                 }
-                File(metaDir(appContext), "lectures_${topic.chatId}_${topic.topicId}.json").writeText(array.toString())
+                writeAtomically(File(metaDir(appContext), "lectures_${topic.chatId}_${topic.topicId}.json"), array.toString())
             }
         }
     }
@@ -209,8 +209,17 @@ class TelegramLibraryRepository(context: Context, private val auth: TelegramAuth
                             .put("subjectName", doc.subjectName)
                     )
                 }
-                File(metaDir(appContext), "pdfs_${topic.chatId}_${topic.topicId}.json").writeText(array.toString())
+                writeAtomically(File(metaDir(appContext), "pdfs_${topic.chatId}_${topic.topicId}.json"), array.toString())
             }
+        }
+    }
+
+    private fun writeAtomically(target: File, content: String) {
+        val temp = File(target.parentFile, "${target.name}.tmp")
+        temp.writeText(content)
+        if (!temp.renameTo(target)) {
+            target.writeText(content)
+            temp.delete()
         }
     }
 
@@ -325,26 +334,29 @@ class TelegramLibraryRepository(context: Context, private val auth: TelegramAuth
     }
 
     fun discoverForumSources(callback: (Result<List<TelegramSourceCandidate>>) -> Unit) {
-        requestWithTimeout(TdApi.GetChats(TdApi.ChatListMain(), 100)) { result ->
-            if (result is TdApi.Error) {
-                callback(Result.failure(IllegalStateException(result.message)))
-                return@requestWithTimeout
-            }
-            if (result !is TdApi.Chats) {
-                callback(Result.failure(IllegalStateException("Library server did not return the list.")))
-                return@requestWithTimeout
-            }
-            val chatIds = result.chatIds.distinct()
-            if (chatIds.isEmpty()) {
-                callback(Result.success(emptyList()))
-                return@requestWithTimeout
-            }
-            // Strictly throttle discovery requests so we never flood TDLib with 200 concurrent GetChat calls.
-            val candidates = Collections.synchronizedList(mutableListOf<TelegramSourceCandidate>())
-            val nextIndex = AtomicInteger(0)
-            val remaining = AtomicInteger(chatIds.size)
-            val completed = AtomicBoolean(false)
-            val aborted = AtomicBoolean(false)
+        // Per TDLib guidelines, LoadChats populates the local chat list before GetChats.
+        // Error 404 simply means all chats are already loaded.
+        requestWithTimeout(TdApi.LoadChats(TdApi.ChatListMain(), 100)) { _ ->
+            requestWithTimeout(TdApi.GetChats(TdApi.ChatListMain(), 100)) { result ->
+                if (result is TdApi.Error) {
+                    callback(Result.failure(IllegalStateException(result.message)))
+                    return@requestWithTimeout
+                }
+                if (result !is TdApi.Chats) {
+                    callback(Result.failure(IllegalStateException("Library server did not return the list.")))
+                    return@requestWithTimeout
+                }
+                val chatIds = result.chatIds.distinct()
+                if (chatIds.isEmpty()) {
+                    callback(Result.success(emptyList()))
+                    return@requestWithTimeout
+                }
+                // Strictly throttle discovery requests so we never flood TDLib with 200 concurrent GetChat calls.
+                val candidates = Collections.synchronizedList(mutableListOf<TelegramSourceCandidate>())
+                val nextIndex = AtomicInteger(0)
+                val remaining = AtomicInteger(chatIds.size)
+                val completed = AtomicBoolean(false)
+                val aborted = AtomicBoolean(false)
 
             fun finishOne() {
                 if (remaining.decrementAndGet() == 0 && completed.compareAndSet(false, true)) {
@@ -397,7 +409,8 @@ class TelegramLibraryRepository(context: Context, private val auth: TelegramAuth
                 }
             }
 
-            repeat(DISCOVERY_CONCURRENCY.coerceAtMost(chatIds.size)) { pumpNext() }
+                repeat(DISCOVERY_CONCURRENCY.coerceAtMost(chatIds.size)) { pumpNext() }
+            }
         }
     }
 
@@ -632,10 +645,10 @@ class TelegramLibraryRepository(context: Context, private val auth: TelegramAuth
                     page.forEach { collected[it.id] = it }
                     val ordered = collected.values.sortedByDescending { it.id }
                     firstPageDelivered = true
-                    storeMessages(topic, cacheKey, ordered)
                     onPage(ordered)
                     val oldestId = page.minOfOrNull { it.id }
                     if (page.isEmpty() || oldestId == null || oldestId == fromMessageId) {
+                        storeMessages(topic, cacheKey, ordered)
                         onComplete(Result.success(ordered))
                     } else {
                         timeoutHandler.postDelayed({ loadPage(oldestId, pageCount + 1) }, PAGE_PACING_MS)
@@ -652,7 +665,7 @@ class TelegramLibraryRepository(context: Context, private val auth: TelegramAuth
         persistLectures(topic, lectures)
         val docs = messages.mapNotNull { TelegramPdfDocument.fromMessage(topic.chatId, topic.topicId, it, topic.name) }
             .distinctBy { it.stableId }
-        if (docs.isNotEmpty()) persistDocuments(topic, docs)
+        persistDocuments(topic, docs)
     }
 
     fun extractLectures(topic: TelegramForumTopic, messages: List<TdApi.Message>): List<TelegramLecture> =

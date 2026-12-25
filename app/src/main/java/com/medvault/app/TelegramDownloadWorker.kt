@@ -22,7 +22,7 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * Bridges TDLib's persistent message-file download queue into MedVault's
  * offline library. Uses lower priority than live video streaming and enforces
- * a strict concurrency cap of max 2 active downloads.
+ * a strict concurrency cap of max 1 active download.
  */
 class TelegramDownloadWorker(
     context: Context,
@@ -42,6 +42,7 @@ class TelegramDownloadWorker(
         const val KEY_FILE_SIZE = "telegram_file_size"
         const val KEY_SUBTITLE = "telegram_subtitle"
         private const val CHANNEL_ID = "medvault_telegram_downloads"
+        private const val MIN_FREE_SPACE_BYTES = 50L * 1024L * 1024L
     }
 
     override suspend fun doWork(): Result {
@@ -50,11 +51,21 @@ class TelegramDownloadWorker(
         val messageId = inputData.getLong(KEY_MESSAGE_ID, 0L)
         if (fileId <= 0 || chatId == 0L || messageId == 0L) return Result.failure()
 
-        createNotificationChannel()
-        setForeground(createForegroundInfo("Waiting in download queue…", 0))
-        setProgressAsyncCompat(0, 0L, inputData.getLong(KEY_FILE_SIZE, 0L))
+        val expectedSize = inputData.getLong(KEY_FILE_SIZE, 0L).coerceAtLeast(0L)
+        val availableBytes = runCatching {
+            android.os.StatFs(applicationContext.filesDir.path).availableBytes
+        }.getOrDefault(Long.MAX_VALUE)
+        if (availableBytes < expectedSize + MIN_FREE_SPACE_BYTES) {
+            return Result.failure(
+                Data.Builder().putString("error", "Not enough storage space to download this lecture.").build()
+            )
+        }
 
-        // Enforce strict concurrency cap (max 2 concurrent Telegram downloads).
+        createNotificationChannel()
+        setProgressAsyncCompat(0, 0L, expectedSize)
+
+        // Enforce strict concurrency cap (max 1 concurrent Telegram download).
+        // Wait for permit BEFORE entering dataSync foreground service to preserve Android 15's 6-hr budget.
         var permitAcquired = false
         while (!permitAcquired) {
             coroutineContextEnsureActive()
@@ -62,40 +73,62 @@ class TelegramDownloadWorker(
             if (!permitAcquired) delay(1200)
         }
 
-        val auth = TelegramAuthManager.getInstance(applicationContext) { }
+        val auth = TelegramAuthManager.getInstance(applicationContext)
         auth.start()
+        TelegramTdLibGuard.registerActiveDownload(fileId)
 
         return try {
+            setForeground(createForegroundInfo("Preparing offline lecture…", 0))
+
             var attempts = 0
             while (auth.currentState !is TelegramAuthManager.State.Ready && attempts < 90) {
                 coroutineContextEnsureActive()
+                when (auth.currentState) {
+                    TelegramAuthManager.State.WaitingForPhone,
+                    TelegramAuthManager.State.WaitingForCode,
+                    TelegramAuthManager.State.WaitingForPassword,
+                    TelegramAuthManager.State.Closed -> return Result.failure(
+                        Data.Builder().putString("error", "Sign in to Telegram to download lectures.").build()
+                    )
+                    is TelegramAuthManager.State.Failed -> return Result.retry()
+                    else -> Unit
+                }
                 delay(1000)
                 attempts++
             }
             if (auth.currentState !is TelegramAuthManager.State.Ready) return Result.retry()
 
             // Respect active FLOOD_WAIT backoff before issuing TDLib download commands.
+            var lastWaitSec = -1L
             while (TelegramTdLibGuard.isFloodWaiting()) {
                 coroutineContextEnsureActive()
                 val secs = TelegramTdLibGuard.remainingWaitSeconds()
-                setForeground(createForegroundInfo("Paused (rate limit: ${secs}s)", 0))
+                if (secs != lastWaitSec) {
+                    lastWaitSec = secs
+                    setForeground(createForegroundInfo("Paused (rate limit: ${secs}s)", 0))
+                }
                 delay(1000)
             }
 
-            setForeground(createForegroundInfo("Preparing offline lecture", 0))
+            setForeground(createForegroundInfo("Downloading ${inputData.getString(KEY_TITLE).orEmpty()}", 0))
 
             val latestFile = AtomicReference<TdApi.File?>()
             val completion = CompletableDeferred<TdApi.File>()
+            var lastProgressEmitMs = 0L
             val updateListener: (TdApi.Object) -> Unit = { update ->
                 if (update is TdApi.UpdateFile && update.file.id == fileId) {
                     latestFile.set(update.file)
                     if (update.file.local.isDownloadingCompleted && update.file.local.path.isNotBlank()) {
                         completion.complete(update.file)
                     }
-                    val total = update.file.size.takeIf { it > 0L } ?: inputData.getLong(KEY_FILE_SIZE, 0L)
-                    val downloaded = update.file.local.downloadedSize.coerceAtLeast(0L)
-                    val progress = if (total > 0L) (downloaded * 100L / total).toInt().coerceIn(0, 100) else 0
-                    setProgressAsyncCompat(progress, downloaded, total)
+                    val now = System.currentTimeMillis()
+                    if (now - lastProgressEmitMs >= 750L || update.file.local.isDownloadingCompleted) {
+                        lastProgressEmitMs = now
+                        val total = update.file.size.takeIf { it > 0L } ?: expectedSize
+                        val downloaded = update.file.local.downloadedSize.coerceAtLeast(0L)
+                        val progress = if (total > 0L) (downloaded * 100L / total).toInt().coerceIn(0, 100) else 0
+                        setProgressAsyncCompat(progress, downloaded, total)
+                    }
                 }
             }
             auth.addUpdateListener(updateListener)
@@ -110,7 +143,7 @@ class TelegramDownloadWorker(
                         is TdApi.Error -> TelegramTdLibGuard.recordErrorIfFloodWait(result)
                     }
                 }
-                // Use PRIORITY_DOWNLOAD (16) so active video playback (32) always stays smooth.
+                // Use PRIORITY_DOWNLOAD (12) so active video playback (32) always stays smooth.
                 auth.sendRequest(
                     TdApi.AddFileToDownloads(fileId, chatId, messageId, TelegramTdLibGuard.PRIORITY_DOWNLOAD)
                 ) { result ->
@@ -124,7 +157,9 @@ class TelegramDownloadWorker(
                     }
                 }
 
-                val completedFile = withTimeout(6 * 60 * 60 * 1000L) {
+                var lastNotifiedPercent = -1
+                var lastNotifiedWaitNote = ""
+                val completedFile = withTimeout(5 * 60 * 60 * 1000L) {
                     while (true) {
                         coroutineContextEnsureActive()
                         val snapshot = latestFile.get()
@@ -132,14 +167,18 @@ class TelegramDownloadWorker(
                             return@withTimeout snapshot
                         }
                         if (completion.isCompleted) return@withTimeout completion.await()
-                        val total = snapshot?.size?.takeIf { it > 0L } ?: inputData.getLong(KEY_FILE_SIZE, 0L)
+                        val total = snapshot?.size?.takeIf { it > 0L } ?: expectedSize
                         val downloaded = snapshot?.local?.downloadedSize?.coerceAtLeast(0L) ?: 0L
                         val percent = if (total > 0L) (downloaded * 100L / total).toInt().coerceIn(0, 99) else 0
                         val waitNote = if (TelegramTdLibGuard.isFloodWaiting()) {
                             " (paused ${TelegramTdLibGuard.remainingWaitSeconds()}s)"
                         } else ""
-                        setForeground(createForegroundInfo("Downloading ${inputData.getString(KEY_TITLE).orEmpty()}$waitNote", percent))
-                        delay(800)
+                        if (percent != lastNotifiedPercent || waitNote != lastNotifiedWaitNote) {
+                            lastNotifiedPercent = percent
+                            lastNotifiedWaitNote = waitNote
+                            setForeground(createForegroundInfo("Downloading ${inputData.getString(KEY_TITLE).orEmpty()}$waitNote", percent))
+                        }
+                        delay(1000)
                     }
                     throw IllegalStateException("Unreachable")
                 }
@@ -154,6 +193,10 @@ class TelegramDownloadWorker(
                 if (source.canonicalPath != destination.canonicalPath) {
                     source.copyTo(destination, overwrite = true)
                     FileOutputStream(destination, true).use { it.fd.sync() }
+                    // Avoid 2x disk usage: remove TDLib's duplicate cached copy once verified on disk.
+                    if (destination.isFile && destination.length() == source.length()) {
+                        runCatching { auth.sendRequest(TdApi.DeleteFile(fileId)) { } }
+                    }
                 }
                 val record = DownloadedLecture(
                     fileId = inputData.getString(KEY_STABLE_ID) ?: "$chatId:$messageId",
@@ -189,9 +232,17 @@ class TelegramDownloadWorker(
             throw cancelled
         } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
             Result.retry()
+        } catch (error: java.io.IOException) {
+            val msg = error.message.orEmpty()
+            if (msg.contains("ENOSPC", ignoreCase = true) || msg.contains("No space", ignoreCase = true)) {
+                Result.failure(Data.Builder().putString("error", "Not enough storage space.").build())
+            } else {
+                Result.retry()
+            }
         } catch (_: Exception) {
-            Result.retry()
+            if (runAttemptCount >= 3) Result.failure() else Result.retry()
         } finally {
+            TelegramTdLibGuard.unregisterActiveDownload(fileId)
             if (permitAcquired) TelegramTdLibGuard.downloadConcurrencySemaphore.release()
         }
     }
