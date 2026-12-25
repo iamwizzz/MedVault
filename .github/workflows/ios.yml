@@ -4,25 +4,50 @@ on:
   workflow_dispatch:
   push:
     branches: ["ios-fresh"]
+    paths:
+      - "ios/**"
 
 concurrency:
   group: medvault-ios-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: Build & Run XCTest Suite
+  test-and-build:
+    name: Test, Build & Package Unsigned IPA
     runs-on: macos-26
+    timeout-minutes: 20
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
+
+      - name: Validate required Telegram secrets
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          if [ -z "${TELEGRAM_API_ID:-}" ] || [ "${TELEGRAM_API_ID:-0}" = "0" ] || [ -z "${TELEGRAM_API_HASH:-}" ]; then
+            echo "::error::TELEGRAM_API_ID or TELEGRAM_API_HASH secret is missing; refusing to package an invalid release IPA."
+            exit 1
+          fi
 
       - name: Install XcodeGen
         run: |
           if ! command -v xcodegen >/dev/null 2>&1; then
             HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           fi
+
+      - name: Cache Swift Package Manager dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ios/SourcePackages
+            ~/Library/Caches/org.swift.swiftpm
+          key: ${{ runner.os }}-spm-${{ hashFiles('ios/project.yml', '**/Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-
 
       - name: Write test Secrets.xcconfig
         run: |
@@ -61,44 +86,21 @@ jobs:
             -sdk iphonesimulator \
             -destination "id=${{ steps.sim.outputs.id }}" \
             -derivedDataPath ios/DerivedDataTests \
+            -clonedSourcePackagesDirPath ios/SourcePackages \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             test
 
-  build-and-release:
-    name: Build & Package Unsigned IPA
-    needs: test
-    runs-on: macos-26
-    permissions:
-      contents: write
-
-    steps:
-      - name: Checkout source
-        uses: actions/checkout@v4
-
-      - name: Install XcodeGen
-        run: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
-          fi
-
-      - name: Validate & write Secrets.xcconfig
+      - name: Write release Secrets.xcconfig
         env:
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
         run: |
-          if [ -z "${TELEGRAM_API_ID:-}" ] || [ "${TELEGRAM_API_ID:-0}" = "0" ] || [ -z "${TELEGRAM_API_HASH:-}" ]; then
-            echo "::error::TELEGRAM_API_ID or TELEGRAM_API_HASH secret is missing; refusing to package an invalid release IPA."
-            exit 1
-          fi
           cat > ios/Secrets.xcconfig <<EOF
           TELEGRAM_API_ID = ${TELEGRAM_API_ID}
           TELEGRAM_API_HASH = ${TELEGRAM_API_HASH}
           EOF
-
-      - name: Generate Xcode project
-        run: xcodegen generate --spec ios/project.yml
 
       - name: Build unsigned iOS app (arm64)
         run: |
@@ -110,6 +112,8 @@ jobs:
             -sdk iphoneos \
             -destination "generic/platform=iOS" \
             -derivedDataPath ios/DerivedData \
+            -clonedSourcePackagesDirPath ios/SourcePackages \
+            -skipPackageUpdates \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
@@ -151,4 +155,4 @@ jobs:
           name: MedVault-unsigned-ipa
           path: MedVault-unsigned.ipa
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
